@@ -24,7 +24,7 @@ jobs:
       - run: npm test
 
   package:
-    name: the package, installed like a stranger does it
+    name: the package, installed like a stranger does it, and the page
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
@@ -49,6 +49,11 @@ jobs:
         with:
           name: package
           path: howcome.tgz
+      - run: npm run page
+      - uses: actions/upload-artifact@v7
+        with:
+          name: site
+          path: build/site
 
   truth:
     name: answers about generated programs
