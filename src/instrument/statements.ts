@@ -140,7 +140,7 @@ function variables(g: Generator, node: acorn.VariableDeclaration, terminated = t
       parts.push(name);
       if (node.kind !== 'var') {
         parts[parts.length - 1] +=
-          `,${g.shadow(id.name)}=${-g.site(SiteKind.Declaration, id, { t: id.name })}`;
+          `,${g.shadow(id.name)}=${-g.site(SiteKind.Declaration, id, { t: id.name, v: { u: 1 } })}`;
       }
       continue;
     }

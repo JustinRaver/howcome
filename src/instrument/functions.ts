@@ -264,7 +264,7 @@ export function shadowDeclarations(g: Generator, scope: Scope): string[] {
   for (const binding of scope.names.values()) {
     if (binding.kind === 'var') {
       const node = scope.node.type === 'Program' ? { start: 0, end: 0 } : scope.node;
-      const s = g.site(SiteKind.Declaration, binding.value ?? node, { t: binding.name });
+      const s = g.site(SiteKind.Declaration, binding.value ?? node, { t: binding.name, v: { u: 1 } });
       declarations.push(`${g.shadow(binding.name)}=${-s}`);
     } else declarations.push(...replacedFunction(g, binding));
   }
