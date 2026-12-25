@@ -51,8 +51,11 @@ function printed(name: 'stdout' | 'stderr', print: () => unknown): [result: unkn
     const result = print();
     return [result, text === null ? null : (text as string).replace(/\n$/, '')];
   } finally {
-    if (own) Object.defineProperty(stream, 'write', own);
-    else delete (stream as Partial<NodeJS.WriteStream>).write;
+    // While it prints, the program can replace the method itself, for example to stop capturing its output.
+    if (Object.getOwnPropertyDescriptor(stream, 'write')?.value === listen) {
+      if (own) Object.defineProperty(stream, 'write', own);
+      else delete (stream as Partial<NodeJS.WriteStream>).write;
+    }
   }
 }
 

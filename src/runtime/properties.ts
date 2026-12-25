@@ -1,4 +1,5 @@
 import { types } from 'node:util';
+import { compileFunction } from 'node:vm';
 import { AssignmentEffect, ChangeReason, EventKind, ObjectKind } from '../trace/kinds.js';
 import { isObject, NO_TRIGGER } from './core.js';
 import { withRoom } from './messages.js';
@@ -27,13 +28,16 @@ function effectOf(object: object, key: PropertyKey, value: unknown): AssignmentE
   return AssignmentEffect.Ignored;
 }
 
+/** The file name lets these frames be left out of stack traces like those of the rest of the recorder. */
+const sloppy = { filename: import.meta.url };
+
 /** Assignments of code without "use strict" fail silently, so they have to run in such code. */
-const assignSloppily = new Function('o', 'k', 'v', 'o[k]=v') as (
+const assignSloppily = compileFunction('o[k]=v', ['o', 'k', 'v'], sloppy) as (
   o: unknown,
   k: PropertyKey,
   v: unknown,
 ) => void;
-const deleteSloppily = new Function('o', 'k', 'return delete o[k]') as (
+const deleteSloppily = compileFunction('return delete o[k]', ['o', 'k'], sloppy) as (
   o: unknown,
   k: PropertyKey,
 ) => boolean;

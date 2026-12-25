@@ -1,2 +1,4 @@
-const e = new Error("x", { cause: new Error("y") });
-if (1) { throw e; }
+const e = new Error('x', { cause: new Error('y') });
+if (1) {
+  throw e;
+}

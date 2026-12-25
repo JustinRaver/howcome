@@ -1,5 +1,9 @@
 /** Messages of errors that the engine would throw itself if the recorder did not do its work. */
 
+const { apply, construct } = Reflect;
+type Callable = (...args: unknown[]) => unknown;
+type Newable = new (...args: unknown[]) => unknown;
+
 /** Frames of the recorder that can be on top of the ones of the program. */
 const RECORDER_FRAMES = 8;
 
@@ -47,6 +51,17 @@ export const notAsyncIterable = (text: string, value: unknown): string =>
       : 'undefined is not a function';
 
 export const notAFunction = (value: unknown): string => `${described(value)} is not a function`;
+
+/** The error for something that cannot be called where the engine itself uses `Reflect`. */
+export function thrownBy(fn: unknown, args: unknown[], isConstruct: boolean): unknown {
+  return withRoom(() => {
+    try {
+      return isConstruct ? construct(fn as Newable, args) : apply(fn as Callable, undefined, args);
+    } catch (error) {
+      return error;
+    }
+  });
+}
 
 export const notReadable = (value: unknown, key?: string): string =>
   `Cannot read properties of ${String(value)}${key === undefined ? '' : ` (reading '${key}')`}`;

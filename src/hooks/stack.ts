@@ -89,7 +89,12 @@ export function firstPlace(error: unknown): Place | null {
  * which would be the recorder for errors like reading a property of undefined.
  */
 export function crashReport(error: unknown, { name, line, column }: Place, text: string): string | null {
-  if (!(error instanceof Error) || typeof error.stack !== 'string') return null;
-  const pointer = `${' '.repeat(column - 1)}^`;
-  return `${name}:${line}\n${text}\n${pointer}\n\n${inspect(error)}\n\nNode.js ${process.version}\n`;
+  const head = `${name}:${line}\n${text}\n${' '.repeat(column - 1)}^\n`;
+  const end = `\nNode.js ${process.version}\n`;
+  if (error instanceof Error)
+    return typeof error.stack === 'string' ? `${head}\n${inspect(error)}\n${end}` : null;
+  if (Object(error) === error) return `\n${head}${inspect(error)}\n${end}`;
+  // Node prints nothing for a symbol.
+  const value = typeof error === 'symbol' ? '' : String(error);
+  return `\n${head}${value}\n(Use \`node --trace-uncaught ...\` to show where the exception was thrown)\n${end}`;
 }

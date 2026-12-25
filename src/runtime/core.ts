@@ -212,7 +212,8 @@ export class Core {
 
   /** The `throw` statement that threw an error last; 0 when something else did. */
   throwStatement(error: unknown): number {
-    const site = isObject(error) ? (shadowOf(error)?.thrownSite ?? 0) : 0;
+    const thrown = isObject(error) ? 0 : this.thrownAt(error);
+    const site = isObject(error) ? (shadowOf(error)?.thrownSite ?? 0) : thrown && this.log.siteOf(thrown);
     return this.sites[site]?.[0] === SiteKind.Throw ? site : 0;
   }
 

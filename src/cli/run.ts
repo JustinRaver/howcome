@@ -80,10 +80,16 @@ export async function record(command: string[], root: string, options: RunOption
   try {
     const exitCode = await run(command, recordingEnvironment(root, folder, options, command), folder);
     const recorded = hasRecording(folder);
-    if (recorded) {
-      writeResult(folder, { command, exitCode });
-      publishRun(root, id);
-    } else noteSkipped(root, { command, exitCode });
+    try {
+      if (recorded) {
+        writeResult(folder, { command, exitCode });
+        publishRun(root, id);
+      } else noteSkipped(root, { command, exitCode });
+    } catch (error) {
+      // The program has ended already, and its exit code matters more than the recording.
+      const problem = `the recording cannot be written to ${recordings(root)} (${codeOf(error)})`;
+      return { exitCode, recorded: false, problem };
+    }
     return { exitCode, recorded };
   } finally {
     if (!hasRecording(folder)) rmSync(folder, { recursive: true, force: true });

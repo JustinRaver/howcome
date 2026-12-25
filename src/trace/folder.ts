@@ -60,7 +60,12 @@ export function publishRun(root: string, id: string): void {
   const last = lastRun(root);
   const next = `${last}-${id}`;
   symlinkSync(join('runs', id), next, 'junction');
-  renameSync(next, last);
+  try {
+    renameSync(next, last);
+  } catch (error) {
+    rmSync(next, { force: true });
+    throw error;
+  }
   rmSync(skippedFile(root), { force: true });
   const runs = join(recordings(root), 'runs');
   for (const other of readdirSync(runs)) {

@@ -1,0 +1,86 @@
+// Runs random programs with and without howcome and compares everything that they print, and how they end.
+// usage: node bench/behaviour/run.mjs [first seed] [number of programs] [number of programs that die] [differences to print]
+import { spawnSync } from 'node:child_process';
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { crash, program } from './generate.mjs';
+
+const CLI = fileURLToPath(new URL('../../dist/cli/main.js', import.meta.url));
+const first = Number(process.argv[2] ?? 1);
+const count = Number(process.argv[3] ?? 500);
+const deaths = Number(process.argv[4] ?? 100);
+const BATCH = 25;
+const SHOWN = Number(process.argv[5] ?? 12);
+
+const folder = join(tmpdir(), `howcome-behaviour-${process.pid}`);
+rmSync(folder, { recursive: true, force: true });
+mkdirSync(folder, { recursive: true });
+
+const run = (...args) => {
+  const env = { ...process.env, NO_COLOR: '1' };
+  const { status, stdout, stderr } = spawnSync(process.execPath, args, {
+    cwd: folder,
+    encoding: 'utf8',
+    env,
+  });
+  return { status, stdout, stderr };
+};
+const both = (file) => [run(file), run(CLI, '--quiet', 'node', file)];
+
+let different = 0;
+let columns = 0;
+let words = 0;
+/** Leaves the line of a place and drops its column, and the marks under a line of source, which show columns too. */
+const withoutColumns = (text) => text.replace(/(?<=:\d+|\b\d+):\d+\b/g, '').replace(/^ *\^+$/gm, '^');
+let lines = 0;
+/** Also drops the message of a TypeError, which can quote the code; its type and its line stay. */
+const withoutWords = (text) =>
+  withoutColumns(text)
+    .replace(/^TypeError \| .* \| (?=TypeError )/gm, '')
+    .replace(/^TypeError: .*$/gm, 'TypeError');
+/** Prints the first lines that are not the same. */
+function compare(name, plain, recorded) {
+  const [x, y] = [plain.split('\n'), recorded.split('\n')];
+  lines += x.length;
+  if (plain === recorded) return;
+  if (withoutColumns(plain) === withoutColumns(recorded)) return void columns++;
+  if (withoutWords(plain) === withoutWords(recorded)) {
+    const at = x.findIndex((line, i) => withoutColumns(line) !== withoutColumns(y[i]));
+    if (++words <= SHOWN) console.log(`${name}, other words:\n  without: ${x[at]}\n  with:    ${y[at]}`);
+    return;
+  }
+  if (++different > SHOWN) return;
+  const at = x.findIndex((line, i) => withoutColumns(line) !== withoutColumns(y[i] ?? ''));
+  console.log(`${name}, line ${at + 1} of the output\n  without: ${x[at]}\n  with:    ${y[at]}`);
+}
+
+const MARK = '=== program ';
+for (let seed = first; seed < first + count; seed += BATCH) {
+  const seeds = Array.from({ length: Math.min(BATCH, first + count - seed) }, (_, i) => seed + i);
+  const files = seeds.map((s) => `./program${s}.${s % 3 ? 'js' : 'mjs'}`);
+  seeds.forEach((s, i) => writeFileSync(join(folder, files[i]), program(s, s % 3 === 0)));
+  const main = files.map(
+    (file, i) =>
+      `console.log('${MARK}${seeds[i]}');\nawait (await import('${file}')).run();\nawait new Promise(setImmediate);`,
+  );
+  writeFileSync(join(folder, 'main.mjs'), main.join('\n'));
+  const [plain, recorded] = both('main.mjs');
+  const parts = recorded.stdout.split(MARK);
+  plain.stdout
+    .split(MARK)
+    .forEach((part, i) => compare(`program ${part.split('\n')[0]}`, part, parts[i] ?? ''));
+  const end = ({ status, stderr }) => `exit code ${status}\n${stderr}`;
+  compare(`programs ${seed} to ${seeds.at(-1)}`, end(plain), end(recorded));
+}
+for (let seed = first; seed < first + deaths; seed++) {
+  writeFileSync(join(folder, 'program0.js'), crash(seed));
+  const [plain, recorded] = both('program0.js').map((r) => `exit code ${r.status}\n${r.stderr}${r.stdout}`);
+  compare(`dying program ${seed}`, plain, recorded);
+}
+rmSync(folder, { recursive: true, force: true });
+console.log(
+  `${count + deaths} programs from seed ${first}, ${lines} lines of output: ${different} with a difference, ${words} only in the words of a TypeError, ${columns} only in the column of an error`,
+);
+process.exitCode = different ? 1 : 0;

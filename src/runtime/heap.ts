@@ -133,9 +133,7 @@ export class Heap {
   /** An object that was only described as a part of another one is now looked at itself. */
   private deepen(object: object, shadow: Shadow): void {
     shadow.isDeep = true;
-    let count = 0;
-    forEachContent(object, (part) => {
-      if (count++ >= DESCRIBED_PROPERTIES) return;
+    forEachContent(object, DESCRIBED_PROPERTIES, (part) => {
       const known = this.shadow(part);
       if (known.description !== 0 && !known.isBrief) return;
       if (shadow.isReleased && !known.isReleased) this.release(part, shadow.handedTo, shadow.isKept);
@@ -159,7 +157,7 @@ export class Heap {
     }
     if (level === DESCRIBED_LEVELS) return;
     let count = 0;
-    forEachContent(object, (part) => {
+    forEachContent(object, DESCRIBED_PROPERTIES, (part) => {
       if (count++ >= MOST_REFRESHED) return;
       const known = this.shadow(part);
       if (known.description === 0 || (known.isBrief && level + 1 < DESCRIBED_LEVELS)) {
@@ -185,7 +183,7 @@ export class Heap {
       if (shadow.isReleased && (shadow.isKept || !isKept)) continue;
       shadow.isReleased = true;
       shadow.isKept ||= isKept;
-      forEachContent(next, (value) => {
+      forEachContent(next, Infinity, (value) => {
         const known = shadowOf(value);
         if (!known?.isReleased || (isKept && !known.isKept)) list.push(value);
         else if (by) known.handedTo = by;
@@ -350,26 +348,28 @@ const isMadeByProgram = (shadow: Shadow): boolean =>
   shadow.shared !== null ||
   shadow.entries !== null;
 
-/** Calls `visit` with every object that is directly inside another one, without running code of the program. */
-function forEachContent(object: object, visit: (value: object) => void): void {
+/** Calls `visit` with the objects in the first `most` places of another one, without running code of the program. */
+function forEachContent(object: object, most: number, visit: (value: object) => void): void {
   if (types.isProxy(object) || object === env || types.isModuleNamespaceObject(object)) return;
   // Node keeps the exports of every file, and no package looks for the objects in them.
   if (getPrototypeOf(object) === Module.prototype) return;
   if (types.isMap(object) || types.isSet(object))
-    eachEntry(object, types.isMap(object), Infinity, (key, value) => {
+    eachEntry(object, types.isMap(object), most, (key, value) => {
       if (isReference(key)) visit(key);
       if (isReference(value) && value !== key) visit(value);
     });
   if (ArrayBuffer.isView(object)) return;
   if (isArray(object)) {
-    for (let i = 0; i < object.length; i++) {
+    const shown = Math.min(object.length, most);
+    for (let i = 0; i < shown; i++) {
       const value = getOwnPropertyDescriptor(object, i)?.value as unknown;
       if (isReference(value)) visit(value);
     }
     return;
   }
   const names = ownKeys(object);
-  for (let i = 0; i < names.length; i++) {
+  const shown = Math.min(names.length, most);
+  for (let i = 0; i < shown; i++) {
     const value = getOwnPropertyDescriptor(object, names[i]!)?.value as unknown;
     if (isReference(value)) visit(value);
   }

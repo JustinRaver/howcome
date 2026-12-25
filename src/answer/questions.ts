@@ -447,6 +447,11 @@ export class Investigation {
       case 'function':
         if (reached.times === 0) return answer(`The function on line ${line} was never called.`, []);
         return answer(`The function on line ${line} was called${timesText(times ?? reached.times)}.`, []);
+      case 'case': {
+        const { text, roots } = this.reach(file).whyMissed(reached.mark);
+        const space = text && !text.startsWith(':') ? ' ' : '';
+        return answer(`The case on line ${line} was not chosen${space}${text}.`, roots);
+      }
       case 'missed': {
         const { text, roots } = this.reach(file).whyMissed(reached.mark);
         const space = text && !text.startsWith(':') ? ' ' : '';

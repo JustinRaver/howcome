@@ -13,6 +13,8 @@ import type { SourceFile } from './source.js';
 export type Reached =
   /** `times` is how often the code at the start of the line ran. */
   | { kind: 'ran' | 'missed'; mark: number; times: number }
+  /** The line is the head of a case that the switch did not choose, although it may have compared the value. */
+  | { kind: 'case'; mark: number; times: 0 }
   /** The line is the head of a function: it does not run itself. */
   | { kind: 'function'; mark: number; times: number }
   | { kind: 'unrecorded'; part: LeftAlone }
@@ -56,14 +58,31 @@ export class Reach {
     if (part) return { kind: 'unrecorded', part };
     const marks = this.byLine.get(line) ?? [];
     const running = marks.filter((i) => file.marks[i]![0] !== MarkKind.Function);
-    if (running.length > 0) {
-      const outermost = running.reduce((x, y) => (this.isOutside(y, x) ? y : x));
+    const outer = (list: number[]): number => list.reduce((x, y) => (this.isOutside(y, x) ? y : x));
+    // Of a function that was called, the only other code on the line can be a default that was not needed.
+    const isUnusedDefault =
+      marks.length > 0 &&
+      this.file.marks[outer(marks)]![0] === MarkKind.Function &&
+      this.count(outer(marks)) > 0 &&
+      running.every((i) => this.count(i) === 0);
+    if (running.length > 0 && !isUnusedDefault) {
+      const outermost = outer(running);
+      if (this.count(outermost) === 0 && this.isCase(outermost))
+        return { kind: 'case', mark: outermost, times: 0 };
       const mark = this.count(outermost) > 0 ? outermost : running.find((i) => this.count(i) > 0);
       if (mark === undefined) return { kind: 'missed', mark: outermost, times: 0 };
       return { kind: 'ran', mark, times: this.count(mark) };
     }
-    const [head] = marks;
-    return head === undefined ? { kind: 'empty' } : { kind: 'function', mark: head, times: this.count(head) };
+    if (marks.length === 0) return { kind: 'empty' };
+    const head = isUnusedDefault ? outer(marks) : marks[0]!;
+    return { kind: 'function', mark: head, times: this.count(head) };
+  }
+
+  private isCase(mark: number): boolean {
+    const [, start, end] = this.file.marks[mark]!;
+    const node = this.source.nodeAt(start, end);
+    const parent = node?.type === 'SwitchCase' ? this.source.parent(node) : null;
+    return !!parent && !!this.statementCount(parent);
   }
 
   private isOutside(one: number, other: number): boolean {
@@ -129,6 +148,7 @@ export class Reach {
     const { source } = this;
     const parent = source.parent(node);
     if (!parent) return this.program();
+    if (node.type === 'SwitchCase') return this.switchCase(node);
     const list = source.listOf(parent);
     if (list) {
       for (const before of list.slice(0, list.indexOf(node)).reverse())

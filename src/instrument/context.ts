@@ -111,6 +111,15 @@ export class Generator {
     return `${MARK}~${offset};`;
   }
 
+  /** Like `mapTo`, for the operator between two parts of an expression, where the engine reports mistakes. */
+  mapToOperator(left: { end: number }, operator: string): string {
+    const between = /(?:[\s)]|\/\*[^]*?\*\/|\/\/.*)*/y;
+    between.lastIndex = left.end;
+    between.exec(this.source);
+    const at = between.lastIndex;
+    return this.source.startsWith(operator, at) ? this.mapTo(at) : '';
+  }
+
   unique(): string {
     return `${this.prefix}u${this.counter++}`;
   }

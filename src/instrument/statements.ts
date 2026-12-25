@@ -301,6 +301,7 @@ function switchStatement(g: Generator, node: acorn.SwitchStatement, labels: stri
   const cases = g.under(d, () =>
     node.cases
       .map((c) => {
+        const entered = g.mark(MarkKind.Statement, c);
         let head = 'default:';
         if (c.test) {
           const site = g.site(SiteKind.Case, c.test);
@@ -308,7 +309,7 @@ function switchStatement(g: Generator, node: acorn.SwitchStatement, labels: stri
           const matches = () => `${d}=${h}.matches(${site},${d},${value},${origin},${test()}),${h}.v`;
           head = `case ${counted(g, c.test, matches)}:`;
         }
-        return head + statements(g, c.consequent);
+        return `${head}${entered};${statements(g, c.consequent)}`;
       })
       .join(''),
   );

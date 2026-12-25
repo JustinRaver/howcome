@@ -25,6 +25,8 @@ export function read(
   node: acorn.MemberExpression,
   object: Code | null,
   asMethod = false,
+  /** Where the engine reports a mistake. */
+  position = node.property.start,
 ): Code {
   const { h, register: o } = g;
   const s = g.site(SiteKind.Member, node, node.computed ? undefined : { t: propertyName(node) });
@@ -39,7 +41,7 @@ export function read(
     const target = `${s},${g.decision},${t}=${object.c},${object.o}`;
     return { c: `${h}.privateRead(${target},${nameCode(g, node)},${t}.#${node.property.name})`, o };
   }
-  const place = g.mapTo(node.property.start);
+  const place = g.mapTo(position);
   if (node.computed) {
     return { c: `${place}${h}.at(${s},${g.decision},${g.operands(object)},${keyCode(g, node)})`, o };
   }

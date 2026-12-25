@@ -65,7 +65,7 @@ export function reference(g: Generator, node: acorn.MemberExpression, writeNode:
     const name = propertyName(node);
     return {
       setup,
-      read: () => read(g, node, target),
+      read: () => read(g, node, target, false, node.start),
       write: (code) => ({
         c: `${h}.set${suffix}(${writeSite(name)},${g.decision},${value},${origin},${quote(name)},${g.operands(code)})`,
         o,
@@ -80,7 +80,7 @@ export function reference(g: Generator, node: acorn.MemberExpression, writeNode:
   return {
     setup,
     read: () => ({
-      c: `${h}.at(${g.site(SiteKind.Member, node)},${g.decision},${value},${origin},${key}=${h}.keyOf(${value},${key}),${keyOrigin})`,
+      c: `${g.mapTo(node.start)}${h}.at(${g.site(SiteKind.Member, node)},${g.decision},${value},${origin},${key}=${h}.keyOf(${value},${key}),${keyOrigin})`,
       o,
     }),
     write: (code) => ({
@@ -102,6 +102,7 @@ export function writeVariable(
   const { name } = id;
   const binding = g.binding(id);
   const tail = used ? `,${o}=${g.shadow(name)},${name}` : '';
+  const place = site.type === 'AssignmentExpression' ? g.mapToOperator(id, site.operator) : '';
   if (!binding) {
     const s = g.site(SiteKind.Assign, site, { t: name });
     return {
@@ -110,11 +111,11 @@ export function writeVariable(
     };
   }
   if (binding.kind === 'import' || g.staticOrigin(binding)) {
-    return { c: `(${name}=${g.registered(value)})`, o };
+    return { c: `(${name}${place}=${g.registered(value)})`, o };
   }
   const s = g.site(SiteKind.Assign, site, { t: name });
   return {
-    c: `(${name}=${value.c},${g.shadow(name)}=${h}.assign(${s},${g.decision},${name},${value.o})${tail})`,
+    c: `(${name}${place}=${value.c},${g.shadow(name)}=${h}.assign(${s},${g.decision},${name},${value.o})${tail})`,
     o,
   };
 }
@@ -152,7 +153,8 @@ export function assignment(g: Generator, node: acorn.AssignmentExpression, used:
     const object = g.operands(expression(g, member.object));
     const key = member.computed ? keyCode(g, member) : quote(propertyName(member));
     const value = expression(g, node.right);
-    return { c: `${h}.${method}(${s},${g.decision},${object},${key},${g.operands(value)})`, o };
+    const place = g.mapToOperator(left, '=');
+    return { c: `${place}${h}.${method}(${s},${g.decision},${object},${key},${g.operands(value)})`, o };
   }
   const target = reference(g, member, node);
   if (node.operator === '&&=' || node.operator === '||=' || node.operator === '??=') {

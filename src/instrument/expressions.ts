@@ -133,7 +133,8 @@ function translate(g: Generator, node: Node): Code {
       const left = expression(g, node.left);
       const right = expression(g, node.right);
       const method = BINARY_METHODS[node.operator]!;
-      return { c: `${h}.${method}(${s},${g.decision},${g.operands(left)},${g.operands(right)})`, o };
+      const place = g.mapToOperator(node.left, node.operator);
+      return { c: `${place}${h}.${method}(${s},${g.decision},${g.operands(left)},${g.operands(right)})`, o };
     }
     case 'LogicalExpression': {
       const s = g.site(SiteKind.Logical, node, { t: node.operator });

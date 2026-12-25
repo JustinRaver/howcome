@@ -1,4 +1,4 @@
-import { typeError } from './messages.js';
+import { typeError, thrownBy } from './messages.js';
 import { types } from 'node:util';
 import { CallFlag, EventKind } from '../trace/kinds.js';
 import { restoreAssertMessage } from './assertions.js';
@@ -155,7 +155,10 @@ export class Calls extends Literals {
 
   private notCallable(s: number, d: number, fo: number, what: 'function' | 'constructor'): never {
     const text = this.sites[s]![3]?.t ?? '(intermediate value)';
-    const error = typeError(`${text} is not a ${what}`);
+    this.refuse(s, d, fo, typeError(`${text} is not a ${what}`));
+  }
+
+  private refuse(s: number, d: number, fo: number, error: unknown): never {
     this.throws(s, d, error, fo, 0);
     throw error;
   }
@@ -176,6 +179,7 @@ export class Calls extends Literals {
     let args: unknown[] = [];
     let origins: number[] = [];
     this.flatten(flat, args, origins);
+    if (typeof fn !== 'function' && isApplied(flat)) this.refuse(s, d, fo, thrownBy(fn, args, false));
     // `call`, `apply` and bound functions are looked through, so that recorded functions are entered directly.
     for (;;) {
       if (fn === functionCall && typeof self === 'function') {
@@ -221,6 +225,8 @@ export class Calls extends Literals {
     const args: unknown[] = [];
     const origins: number[] = [];
     this.flatten(flat, args, origins);
+    if (isApplied(flat) && !(typeof fn === 'function' && this.canConstruct(fn)))
+      this.refuse(s, d, fo, thrownBy(fn, args, true));
     return this.prepare(s, d, undefined, 0, fn, fo, args, origins, CallFlag.Construct);
   }
 
@@ -602,4 +608,10 @@ export class Spread implements SpreadValues {
     /** What decided how many values there are. */
     readonly end: number,
   ) {}
+}
+
+/** The engine calls with `Reflect` when other arguments follow a spread, and then its messages are different. */
+function isApplied(flat: unknown[]): boolean {
+  for (let i = 0; i < flat.length - 2; i += 2) if (Spread.isSpread(flat[i])) return true;
+  return false;
 }

@@ -1,3 +1,4 @@
+import { inspect } from 'node:util';
 import type { EscapedError } from '../runtime/core.js';
 import type { Recorder } from '../runtime/recorder.js';
 import type { Failure } from '../trace/format.js';
@@ -44,6 +45,10 @@ const isAssertion = ({ error }: EscapedError): boolean =>
   error instanceof Error && (error.name === 'AssertionError' || 'actual' in error);
 
 function describe(event: number, error: unknown, kind: Failure['kind']): Failure {
-  if (!(error instanceof Error)) return { event, name: '', message: String(error), stack: '', kind };
+  if (!(error instanceof Error)) {
+    const isPrimitive = Object(error) !== error;
+    const message = isPrimitive ? String(error) : inspect(error, { customInspect: false });
+    return { event, name: '', message, stack: '', kind };
+  }
   return { event, name: error.name, message: String(error.message), stack: String(error.stack), kind };
 }

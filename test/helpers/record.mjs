@@ -23,6 +23,8 @@ export function howcome(folder, ...args) {
   const env = { ...process.env, NO_COLOR: '1', COLUMNS: '118' };
   // Set by `node --test`; a test runner inside a test would stay silent.
   delete env.NODE_TEST_CONTEXT;
+  // Set by `npm test`; howcome would print its hints with `npx` in front.
+  delete env.npm_command;
   const { status, stdout, stderr } = spawnSync(process.execPath, [CLI, ...args], {
     cwd: folder,
     encoding: 'utf8',
