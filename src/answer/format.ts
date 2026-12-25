@@ -76,6 +76,8 @@ export class Formatter {
         return 'a Promise';
       case ObjectKind.Proxy:
         return 'a Proxy';
+      case ObjectKind.Environment:
+        return 'process.env';
       case ObjectKind.Array:
         if (depth > 1) return `[${state.size} elements]`;
         return this.list('[', ']', state.elements.length, (i) => slot(state.elements[i]), state.size, most);

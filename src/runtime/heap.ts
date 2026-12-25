@@ -1,4 +1,5 @@
 import { isArray, SafeWeakMap } from './safe.js';
+import { env } from 'node:process';
 import { types } from 'node:util';
 import { ObjectKind, Tag } from '../trace/kinds.js';
 import { Log } from './log.js';
@@ -160,9 +161,9 @@ export class Heap {
       const name = getOwnPropertyDescriptor(object, 'name')?.value as unknown;
       className = this.log.string(typeof name === 'string' ? name : '');
     } else {
-      kind = kindOf(object);
+      kind = object === env ? ObjectKind.Environment : kindOf(object);
       className = this.classNameFor(object);
-      if (this.properties < MOST_DESCRIPTIONS) {
+      if (kind !== ObjectKind.Environment && this.properties < MOST_DESCRIPTIONS) {
         if (kind === ObjectKind.Map) {
           size = (object as Map<unknown, unknown>).size;
           for (const [key, value] of mapEntries.call(object as Map<unknown, unknown>)) {

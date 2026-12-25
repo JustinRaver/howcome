@@ -89,5 +89,7 @@ export const ObjectKind = {
   Promise: 8,
   Proxy: 9,
   Other: 10,
+  /** `process.env`: private, so neither its names nor its values are recorded. */
+  Environment: 11,
 } as const;
 export type ObjectKind = (typeof ObjectKind)[keyof typeof ObjectKind];

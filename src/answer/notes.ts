@@ -191,6 +191,7 @@ export class Notes {
       const { size } = state;
       return `${text} is undefined: the index is ${key}, the array has ${size} element${size === 1 ? '' : 's'}`;
     }
+    if (state.kind === ObjectKind.Environment) return `${text} is undefined: process.env has no "${key}"`;
     const names = [...state.named.keys()];
     if (names.length === 0) return `${text} is undefined: nothing was ever stored under "${key}"`;
     const similar = nearest(key, names);
