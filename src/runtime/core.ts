@@ -1,0 +1,141 @@
+import { FUNCTION_MARK, type LiteralValue, type Site, SiteKind } from '../instrument/sites.js';
+import { EventKind } from '../trace/kinds.js';
+import { Heap, type Shadow, shadowOf, siteOfFunction } from './heap.js';
+import type { Log } from './log.js';
+
+/** One call that is being prepared or running. */
+export interface Frame {
+  id: number;
+  site: number;
+  decision: number;
+  fn: unknown;
+  self: unknown;
+  selfOrigin: number;
+  args: unknown[];
+  /** Null when the arguments come from code that is not recorded. */
+  origins: number[] | null;
+  /** Site of the function that may take the arguments; 0 for unrecorded code, -1 for any constructor. */
+  target: number;
+  construct: boolean;
+  /** State of the recorder to return to after the call. */
+  native: number;
+  current: number;
+  cell: import('./heap.js').Cell | null;
+}
+
+export interface EscapedError {
+  /** The throw event. */
+  id: number;
+  error: unknown;
+}
+
+const isObject = (value: unknown): value is object =>
+  (typeof value === 'object' && value !== null) || typeof value === 'function';
+
+/**
+ * State that all parts of the recorder share. Generated code calls the methods of the subclasses. Two registers
+ * connect the calls: `o` is the origin of the value that was computed last, `t` the result of the last test.
+ */
+export class Core {
+  o = 0;
+  t = false;
+  v: unknown = undefined;
+  readonly heap: Heap;
+  readonly log: Log;
+  /** Site id → site. Files add their sites when they are loaded. */
+  readonly sites: Site[] = [];
+
+  /** The innermost running call of unrecorded code, 0 when recorded code runs. */
+  native = 0;
+  /** The call that entered the recorded function that runs now. */
+  current = 0;
+  /** A recorded call whose function has not started yet. */
+  pending: Frame | null = null;
+  /** Counts how often recorded functions were entered. Shows whether a getter or a trap ran. */
+  entered = 0;
+  /** Decision of the latest property access, for getters and setters that it starts. */
+  trigger = 0;
+  /** Errors that left the recorded code and were not caught by it. */
+  readonly escaped: EscapedError[] = [];
+  /** The latest errors that unrecorded code caught: a test runner may have reported them. */
+  readonly swallowed: EscapedError[] = [];
+  private readonly thrownPrimitives: EscapedError[] = [];
+
+  constructor(maxChunks: number) {
+    this.heap = new Heap(maxChunks);
+    this.log = this.heap.log;
+    this.sites.push([SiteKind.Module, 0, 0]);
+  }
+
+  /** Reserves a list in the pool and writes its first values. */
+  protected list(head: readonly number[], tail?: readonly (number | undefined)[]): number {
+    const { pool } = this.log;
+    const start = pool.reserve(head.length + (tail?.length ?? 0));
+    let i = start;
+    for (const value of head) pool.set(i++, value);
+    if (tail) for (const value of tail) pool.set(i++, value ?? 0);
+    return start;
+  }
+
+  /** The value that a static origin stands for, or `undefined` when the source does not tell it. */
+  private literal(origin: number): LiteralValue | undefined {
+    return this.sites[-origin]?.[3]?.v;
+  }
+
+  /** Whether the origin can belong to the value. Only a value that was changed behind our back fails this. */
+  fits(origin: number, value: unknown): boolean {
+    if (origin >= 0) return origin === 0 || this.log.holds(origin, value);
+    const literal = this.literal(origin);
+    if (literal === undefined || (typeof literal === 'object' && literal !== null)) return true;
+    return literal === value;
+  }
+
+  siteOf(fn: object): number {
+    // Hot path: every call asks for the site of its function.
+    const shadow = shadowOf(fn) ?? this.heap.shadow(fn);
+    if (shadow.site === 0) shadow.site = siteOfFunction(fn, FUNCTION_MARK);
+    return shadow.site;
+  }
+
+  // Exceptions
+
+  /** Notes that recorded code, or an operation in it, threw `error`. */
+  protected throws(site: number, decision: number, error: unknown, cause: number, call: number): number {
+    const id = this.log.write(EventKind.Throw, site, decision, cause, call, 0, error);
+    if (isObject(error)) this.heap.shadow(error).thrown = id;
+    else this.thrownPrimitives.push({ id, error });
+    this.escaped.push({ id, error });
+    return id;
+  }
+
+  /** The throw event of an error; 0 when it was thrown by something that is not recorded. */
+  thrownAt(error: unknown): number {
+    if (isObject(error)) return shadowOf(error)?.thrown ?? 0;
+    for (let i = this.thrownPrimitives.length - 1; i >= 0; i--) {
+      if (Object.is(this.thrownPrimitives[i]!.error, error)) return this.thrownPrimitives[i]!.id;
+    }
+    return 0;
+  }
+
+  /** The error reached code that deals with it. */
+  settleError(error: unknown): void {
+    const { escaped } = this;
+    for (let i = escaped.length - 1; i >= 0; i--)
+      if (Object.is(escaped[i]!.error, error)) escaped.splice(i, 1);
+  }
+
+  /** Unrecorded code returned normally, so it dealt with all errors that were thrown while it ran. */
+  protected settleErrorsSince(id: number): void {
+    const { escaped, swallowed } = this;
+    while (escaped.length && escaped[escaped.length - 1]!.id > id) swallowed.push(escaped.pop()!);
+    if (swallowed.length > 100) swallowed.splice(0, 50);
+  }
+
+  /** Origin of a stored value. A value that no longer fits its origin was changed by unrecorded code. */
+  protected verified(origin: number, value: unknown, shadow: Shadow, site: number, decision: number): number {
+    if (origin === 0 || this.fits(origin, value)) return origin;
+    return this.log.write(EventKind.Foreign, site, decision, shadow.handedTo, origin, 0, value);
+  }
+}
+
+export { isObject };

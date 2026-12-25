@@ -1,0 +1,93 @@
+/** What happened. The numbers are part of the trace format. `a`, `b`, `c` are the operands of the event. */
+export const EventKind = {
+  /** A variable got a value. a = origin of the value. */
+  Assign: 1,
+  /** An operator. a, b = operands. */
+  Operation: 2,
+  /** A property with a name in the source was read. a = object, b = origin of the stored value, c = object id. */
+  Read: 3,
+  /** A property with a computed name was read. a, b as above, c = list [object id, key, origin of the key]. */
+  ReadComputed: 4,
+  /** A property was written. a = object, b = value, c = list [object id, key, origin of the key]. */
+  Write: 5,
+  /** Recorded code was called. a = function, b = origin of the result, c = list [flags, receiver, n, arguments…]. */
+  Call: 6,
+  /** Code that is not recorded was called. a, c as above, b = origin of the result when it was only moved. */
+  NativeCall: 7,
+  /** A recorded function gave a result. a = value. */
+  Return: 8,
+  /** A parameter got its value. a = argument, b = the call, c = position. */
+  Param: 9,
+  /** A two-way decision. a = the test. */
+  Branch: 10,
+  /** One of two alternatives became the result. a = the value, b = the decision. */
+  Pick: 11,
+  /** An object or array literal. c = list [object id, n, (key, origin)…]; n = -1 when the source tells it all. */
+  Create: 12,
+  /** A template string. c = list [n, origins…]. */
+  Text: 13,
+  /** An exception started. a = the value or the operand that caused it, b = the call that threw it. */
+  Throw: 14,
+  /** Recorded code was entered by code that is not recorded. a = the unrecorded call that did it, 0 when unknown. */
+  Entry: 15,
+  /** An argument from code that is not recorded. a = the entry, c = position. */
+  ForeignParam: 16,
+  /** An element handed out by a loop or a pattern. a = the collection, b = the stored element, c = position. */
+  Item: 17,
+  /** A loop or a pattern found no further element. a = the collection, c = number of elements handed out. */
+  ItemsEnd: 18,
+  /** An await. a = the promise, b = origin of its result. */
+  Await: 19,
+  /** A generator handed out a value (a), or got one from `next` (b). */
+  Yield: 20,
+  /** A property was deleted. a = object, c = list [object id, key, origin of the key]. */
+  Delete: 21,
+  /** A value turned out to have been changed by code that is not recorded. a = the last call that got the object,
+   *  b = the last recorded value. */
+  Foreign: 22,
+  /** An exception was caught. a = the throw. */
+  Catch: 23,
+  /** A case of a switch was compared. a = subject, b = case. */
+  Case: 24,
+  /** An array was changed in place. c = list [object id, start, removed, n, origins…]. */
+  Splice: 25,
+  /** An array was reordered or refilled. c = list [object id, n, origins…]. */
+  Refill: 26,
+  /** An entry of a Map or Set was written. a = collection, b = value, c = list [object id, key, origin of the key]. */
+  EntryWrite: 27,
+  /** The program printed something. a = the call that did it. */
+  Print: 28,
+} as const;
+export type EventKind = (typeof EventKind)[keyof typeof EventKind];
+
+export const Tag = {
+  Undefined: 0,
+  Null: 1,
+  False: 2,
+  True: 3,
+  Number: 4,
+  String: 5,
+  Object: 6,
+  Symbol: 7,
+  BigInt: 8,
+  /** The operation did not finish: it threw, or the program ended first. */
+  Open: 9,
+} as const;
+export type Tag = (typeof Tag)[keyof typeof Tag];
+
+export const CallFlag = { Construct: 1, Callback: 2 } as const;
+
+export const ObjectKind = {
+  Object: 0,
+  Array: 1,
+  Function: 2,
+  Map: 3,
+  Set: 4,
+  Date: 5,
+  RegExp: 6,
+  Error: 7,
+  Promise: 8,
+  Proxy: 9,
+  Other: 10,
+} as const;
+export type ObjectKind = (typeof ObjectKind)[keyof typeof ObjectKind];

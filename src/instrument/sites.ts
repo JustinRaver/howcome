@@ -1,0 +1,89 @@
+/** What a place in the source does when it runs. Stored in the trace, so the numbers are part of the format. */
+export const SiteKind = {
+  Literal: 1,
+  Constant: 2,
+  Function: 3,
+  Class: 4,
+  Global: 5,
+  This: 6,
+  Declaration: 7,
+  Param: 8,
+  Assign: 9,
+  Binary: 10,
+  Unary: 11,
+  Update: 12,
+  Member: 13,
+  MemberWrite: 14,
+  Delete: 15,
+  Call: 16,
+  New: 17,
+  Object: 18,
+  Array: 19,
+  Template: 20,
+  Logical: 21,
+  Conditional: 22,
+  If: 23,
+  Loop: 24,
+  ForOf: 25,
+  ForIn: 26,
+  Switch: 27,
+  Case: 28,
+  Return: 29,
+  FunctionEnd: 30,
+  Throw: 31,
+  Catch: 32,
+  Await: 33,
+  Yield: 34,
+  Default: 35,
+  Optional: 36,
+  Destructure: 37,
+  Spread: 38,
+  DynamicImport: 39,
+  Module: 40,
+  Import: 41,
+} as const;
+export type SiteKind = (typeof SiteKind)[keyof typeof SiteKind];
+
+/** The value of a literal, encoded so that it survives JSON. */
+export type LiteralValue =
+  string | number | boolean | null | { u: 1 } | { n: string } | { big: string } | { re: string };
+
+export interface SiteExtra {
+  /** Operator, property name, variable name or callee text, depending on the kind. */
+  t?: string;
+  /** Value of a literal or of a constant that is initialised with one. */
+  v?: LiteralValue;
+  /** Object literal, per property: [key, static origin], [key] (dynamic), [null] (computed key), [null, 0] (spread). */
+  p?: (readonly [string | null, number] | readonly [string | null])[];
+  /** Array literal: static origin of each element, 0 for a dynamic one, null for a hole. */
+  e?: (number | null)[];
+  /** Function: the kind of construct ability. Class: whether it has its own constructor and a heritage. */
+  f?: FunctionFacts;
+}
+
+export interface FunctionFacts {
+  name: string;
+  params: number;
+  arrow?: boolean;
+  async?: boolean;
+  generator?: boolean;
+  /** Class without its own constructor: calls go to the constructor of the parent. */
+  defaultConstructor?: boolean;
+  isClass?: boolean;
+}
+
+export type Site = [kind: SiteKind, start: number, end: number, extra?: SiteExtra];
+
+/** Collects the sites of one file. Ids are global for the process, so every file gets its own range. */
+export class SiteTable {
+  readonly sites: Site[] = [];
+  constructor(readonly base: number) {}
+
+  add(kind: SiteKind, node: { start: number; end: number }, extra?: SiteExtra): number {
+    this.sites.push(extra ? [kind, node.start, node.end, extra] : [kind, node.start, node.end]);
+    return this.base + this.sites.length - 1;
+  }
+}
+
+/** Marks the text of an instrumented function, so that the recorder can recognise it later. */
+export const FUNCTION_MARK = '/*howcome#';

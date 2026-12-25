@@ -1,0 +1,85 @@
+import { createRequire, stripTypeScriptTypes } from 'node:module';
+import type { Mapping } from '../instrument/layout.js';
+
+export interface JavaScript {
+  code: string;
+  /** Present when `code` has other lines than the file: [line, column in code, line, column in the file]. */
+  lines?: Mapping[];
+}
+
+const TYPESCRIPT = /\.[cm]?ts$/;
+export const isTypeScript = (path: string): boolean => TYPESCRIPT.test(path);
+
+interface TypeScriptApi {
+  transpileModule?(
+    source: string,
+    options: { compilerOptions: Record<string, unknown>; fileName: string },
+  ): { outputText: string; sourceMapText?: string };
+}
+
+/** JavaScript for a TypeScript file. Usually the types are only blanked out, so all positions stay the same. */
+export function toJavaScript(source: string, path: string, isModule: boolean): JavaScript {
+  try {
+    return { code: stripTypeScriptTypes(source, { mode: 'strip' }) };
+  } catch (error) {
+    const compiled = compileWithProject(source, path, isModule);
+    if (!compiled) throw error;
+    return compiled;
+  }
+}
+
+/** For enums and other syntax that produces code: uses the compiler that the project itself has installed. */
+function compileWithProject(source: string, path: string, isModule: boolean): JavaScript | null {
+  let typescript: TypeScriptApi;
+  try {
+    typescript = createRequire(path)('typescript') as TypeScriptApi;
+  } catch {
+    return null;
+  }
+  if (typeof typescript.transpileModule !== 'function') return null;
+  const { outputText, sourceMapText } = typescript.transpileModule(source, {
+    fileName: path,
+    compilerOptions: {
+      target: 'esnext',
+      module: isModule ? 'esnext' : 'commonjs',
+      sourceMap: true,
+      verbatimModuleSyntax: isModule,
+    },
+  });
+  const code = outputText.replace(/\/\/# sourceMappingURL=.*\s*$/, '');
+  return sourceMapText ? { code, lines: decodeMappings(sourceMapText) } : { code };
+}
+
+const DIGITS = new Map(
+  [...'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'].map((c, i) => [c, i]),
+);
+
+/** The positions of a source map with a single source. */
+export function decodeMappings(map: string): Mapping[] {
+  const { mappings } = JSON.parse(map) as { mappings: string };
+  const result: Mapping[] = [];
+  let sourceLine = 0;
+  let sourceColumn = 0;
+  mappings.split(';').forEach((text, line) => {
+    let column = 0;
+    for (const segment of text ? text.split(',') : []) {
+      const fields: number[] = [];
+      let value = 0;
+      let shift = 0;
+      for (const character of segment) {
+        const digit = DIGITS.get(character)!;
+        value |= (digit & 31) << shift;
+        shift += 5;
+        if (digit & 32) continue;
+        fields.push(value & 1 ? -(value >> 1) : value >> 1);
+        value = shift = 0;
+      }
+      column += fields[0]!;
+      if (fields.length < 4) continue;
+      sourceLine += fields[2]!;
+      sourceColumn += fields[3]!;
+      result.push([line, column, sourceLine, sourceColumn]);
+    }
+  });
+  return result;
+}

@@ -1,0 +1,180 @@
+import type * as acorn from 'acorn';
+import type { Code, Generator } from './context.js';
+import { expression, quote, reference, staticKey, withName, writeVariable } from './expressions.js';
+import type { Node } from './scope.js';
+import { SiteKind } from './sites.js';
+import { printLikeV8 } from './text.js';
+
+/**
+ * One step of a destructuring, in evaluation order: `target = value`. A null target means that the value is
+ * evaluated only for its effect. The steps can be printed as declarators, as a comma expression or as the
+ * elements of a pattern (see `asPattern`).
+ */
+export type Step = [target: string | null, value: string];
+
+type Mode = 'declare' | 'assign';
+
+/** Steps that take the value `value` apart. In mode `declare` they also create the shadow variables. */
+export function patternSteps(
+  g: Generator,
+  pattern: Node,
+  value: Code,
+  mode: Mode,
+  source: Node | null,
+): Step[] {
+  const { h, register: o } = g;
+  switch (pattern.type) {
+    case 'Identifier': {
+      if (mode === 'assign') return [[null, writeVariable(g, pattern, value, pattern, false).c]];
+      const s = g.site(SiteKind.Assign, pattern, { t: pattern.name });
+      return [
+        [g.at(pattern) + pattern.name, value.c],
+        [g.shadow(pattern.name), `${h}.assign(${s},${g.decision},${pattern.name},${value.o})`],
+      ];
+    }
+    case 'MemberExpression': {
+      const target = reference(g, pattern, pattern);
+      const kept = `${g.fn.temporary()}`;
+      const origin = g.fn.temporary();
+      const write = target.write({ c: kept, o: origin });
+      return [[null, `(${target.setup},${kept}=${value.c},${origin}=${value.o},${write.c})`]];
+    }
+    case 'AssignmentPattern':
+      return patternSteps(g, pattern.left, withDefault(g, pattern, value), mode, null);
+    case 'ObjectPattern':
+      return objectSteps(g, pattern, value, mode, source);
+    case 'ArrayPattern': {
+      const [target, from] = arrayPattern(g, pattern, value, mode, source);
+      const rest = pattern.elements[pattern.elements.length - 1];
+      const steps: Step[] = [mode === 'declare' ? [target, from] : [null, `(${target}=${from})`]];
+      if (rest?.type === 'RestElement') {
+        const cells = g.restNames.get(rest)!;
+        steps.push(...patternSteps(g, rest.argument, { c: `${h}.restOf(${cells})`, o }, mode, null));
+      }
+      return steps;
+    }
+    default:
+      throw new Error(`Unexpected ${pattern.type} in a pattern`);
+  }
+}
+
+function withDefault(g: Generator, pattern: acorn.AssignmentPattern, value: Code): Code {
+  const { h, register: o } = g;
+  const s = g.site(SiteKind.Default, pattern, { t: g.text(pattern.left) });
+  const kept = g.fn.temporary();
+  const origin = g.fn.temporary();
+  const d = g.fn.temporary();
+  const test = `${kept}=${value.c},${origin}=${value.o},${d}=${h}.missing(${s},${g.decision},${kept},${origin})`;
+  const fallback = g.under(d, () => expression(g, pattern.right));
+  const code =
+    pattern.left.type === 'Identifier' ? withName(pattern.left.name, pattern.right, fallback.c) : fallback.c;
+  const pick = `${h}.pick(${s},${d},${code},${fallback.o})`;
+  return { c: `(${test},${h}.t?${pick}:(${o}=${origin},${kept}))`, o };
+}
+
+function objectSteps(
+  g: Generator,
+  pattern: acorn.ObjectPattern,
+  value: Code,
+  mode: Mode,
+  source: Node | null,
+): Step[] {
+  const { h, register: o } = g;
+  const object = g.fn.temporary();
+  const origin = g.fn.temporary();
+  const first = pattern.properties[0];
+  const firstKey = first?.type === 'Property' ? staticKey(first) : null;
+  const check = g.site(SiteKind.Destructure, pattern, {
+    t: source ? printLikeV8(source) : '',
+    ...(firstKey === null ? {} : { v: firstKey }),
+  });
+  let setup = `${object}=${value.c},${origin}=${value.o},${h}.coercible(${check},${g.decision},${object},${origin})`;
+  const steps: Step[] = [];
+  const add = (target: Node, part: Code): void => {
+    const code = setup ? `(${setup},${part.c})` : part.c;
+    setup = '';
+    steps.push(...patternSteps(g, target, { c: code, o: part.o }, mode, null));
+  };
+  const keys: string[] = [];
+  for (const property of pattern.properties) {
+    if (property.type === 'RestElement') {
+      const s = g.site(SiteKind.Destructure, property);
+      const rest = `${h}.restProperties(${s},${g.decision},${object},${origin},[${keys.join()}])`;
+      add(property.argument, { c: rest, o });
+      continue;
+    }
+    const s = g.site(SiteKind.Member, property, { t: staticKey(property) ?? '' });
+    const name = staticKey(property);
+    if (name !== null) {
+      keys.push(quote(name));
+      add(property.value, { c: `${h}.get(${s},${g.decision},${object},${origin},${quote(name)})`, o });
+      continue;
+    }
+    const key = g.fn.temporary();
+    const keyOrigin = g.fn.temporary();
+    keys.push(key);
+    const computed = expression(g, property.key);
+    const read = `${h}.at(${s},${g.decision},${object},${origin},${key}=${h}.key(${computed.c}),${keyOrigin}=${computed.o})`;
+    add(property.value, { c: read, o });
+  }
+  if (setup) steps.push([null, `(${setup})`]);
+  return steps;
+}
+
+/**
+ * Array patterns stay array patterns, so that the engine drives the iterator and closes it when a default throws.
+ * The recorder hands out one cell per element: `{ c: the cell itself, v: value, o: origin }`.
+ */
+function arrayPattern(
+  g: Generator,
+  pattern: acorn.ArrayPattern,
+  value: Code,
+  mode: Mode,
+  source: Node | null,
+): [target: string, value: string] {
+  const { h } = g;
+  const s = g.site(SiteKind.Destructure, pattern, { t: source ? printLikeV8(source) : '' });
+  const elements = pattern.elements.map((element) => {
+    if (element?.type === 'RestElement') {
+      const cells = mode === 'declare' ? g.unique() : g.fn.temporary();
+      g.restNames.set(element, cells);
+      return `...${cells}`;
+    }
+    if (!element) return '';
+    const cell = mode === 'declare' ? g.unique() : g.fn.temporary();
+    const steps = patternSteps(g, element, { c: `${cell}.v`, o: `${cell}.o` }, mode, null);
+    return `{c:${cell},${asPattern(g, steps, mode)}}=${h}.absent()`;
+  });
+  const holeAtEnd = pattern.elements.length > 0 && !pattern.elements[pattern.elements.length - 1];
+  const from = `${h}.cells(${s},${g.decision},${g.operands(value)})`;
+  return [`[${elements.join()}${holeAtEnd ? ',' : ''}]`, from];
+}
+
+/**
+ * Prints steps as elements of an object pattern. No object has the property `never`, so every element takes its
+ * default, and defaults are evaluated in order. This allows declarations with initial values in places where the
+ * language only allows a pattern: parameters, and elements of an array pattern.
+ */
+export function asPattern(g: Generator, steps: Step[], mode: Mode): string {
+  return steps
+    .map(([target, value]) => {
+      const name = target ?? (mode === 'declare' ? g.unique() : g.fn.temporary());
+      return `[${g.h}.never]:${name}=${value}`;
+    })
+    .join();
+}
+
+/** Prints steps as declarators of one declaration. */
+export const asDeclarators = (g: Generator, steps: Step[]): string =>
+  steps.map(([target, value]) => `${target ?? g.unique()}=${value}`).join();
+
+export function assignPattern(g: Generator, pattern: Node, right: Node, used: boolean): Code {
+  const { register: o } = g;
+  const value = g.fn.temporary();
+  const origin = g.fn.temporary();
+  const code = expression(g, right);
+  const setup = `${value}=${code.c},${origin}=${code.o}`;
+  const steps = patternSteps(g, pattern, { c: value, o: origin }, 'assign', right);
+  const tail = used ? `,${o}=${origin},${value}` : '';
+  return { c: `(${setup},${steps.map(([, step]) => step).join()}${tail})`, o };
+}

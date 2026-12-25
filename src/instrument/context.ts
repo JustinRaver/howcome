@@ -1,0 +1,238 @@
+import type * as acorn from 'acorn';
+import { type Analysis, type Binding, type Node, children, isFunction } from './scope.js';
+import { type LiteralValue, type SiteExtra, SiteKind, type SiteTable } from './sites.js';
+
+/**
+ * Generated code of an expression. `c` is the code that yields the value. `o` is the code that yields the origin
+ * of that value; it is valid right after `c` was evaluated and has no side effects.
+ */
+export interface Code {
+  c: string;
+  o: string;
+}
+
+/** Local helper variables of one function in the generated code. */
+export class FunctionContext {
+  readonly names: string[] = [];
+  private temporaries = 0;
+  private inUse = 0;
+  private decisions = 0;
+  usesThis = false;
+  /** Has a catch clause, which has to restore what the recorder knew about running calls. */
+  usesCallState = false;
+  /** Returns inside a `try` whose `finally` would overwrite the origin of the returned value. */
+  finalizers = 0;
+  usesReturnOrigin = false;
+
+  constructor(
+    readonly kind: 'program' | 'function' | 'initializer',
+    readonly prefix: string,
+    readonly isAsync = false,
+    readonly isGenerator = false,
+    /** The enclosing function whose `this` an arrow function shares. */
+    readonly thisOwner: FunctionContext | null = null,
+  ) {}
+
+  temporary(): string {
+    const name = `${this.prefix}t${this.inUse++}`;
+    if (this.inUse > this.temporaries) {
+      this.temporaries = this.inUse;
+      this.names.push(name);
+    }
+    return name;
+  }
+
+  /** Runs `generate` and gives its temporaries free afterwards. */
+  scoped<T>(generate: () => T): T {
+    const before = this.inUse;
+    try {
+      return generate();
+    } finally {
+      this.inUse = before;
+    }
+  }
+
+  decision(): string {
+    const name = `${this.prefix}d${this.decisions++}`;
+    this.names.push(name);
+    return name;
+  }
+}
+
+/** Everything that the generator functions share while they translate one file. */
+export class Generator {
+  fn!: FunctionContext;
+  /** Variable that holds the decision under which the current statement runs. */
+  decision = '0';
+  strict: boolean;
+  private counter = 0;
+  /** Name of the recorder in the generated code. */
+  readonly h: string;
+
+  constructor(
+    readonly source: string,
+    readonly analysis: Analysis,
+    readonly table: SiteTable,
+    readonly moduleIndex: number,
+    readonly goal: 'module' | 'commonjs' | 'script',
+    readonly prefix: string,
+  ) {
+    this.h = prefix;
+    this.strict = goal === 'module';
+  }
+
+  /** Origin of the default export when it is known without running the program. */
+  defaultOrigin = '0';
+  /** Name of the variable that collects the cells of a rest element. */
+  readonly restNames = new Map<Node, string>();
+
+  /** Invisible mark that puts what follows on the line of `node` in the output. */
+  at(node: { start: number }): string {
+    return `${MARK}${node.start};`;
+  }
+
+  /** Like `at`, but only for the source map: the output stays on its line. */
+  mapTo(offset: number): string {
+    return `${MARK}~${offset};`;
+  }
+
+  unique(): string {
+    return `${this.prefix}u${this.counter++}`;
+  }
+
+  site(kind: SiteKind, node: { start: number; end: number }, extra?: SiteExtra): number {
+    return this.table.add(kind, node, extra);
+  }
+
+  text(node: { start: number; end: number }): string {
+    return this.source.slice(node.start, node.end);
+  }
+
+  shadow(name: string): string {
+    return `${name}${this.prefix}`;
+  }
+
+  get register(): string {
+    return `${this.h}.o`;
+  }
+
+  /** Code that yields the value and leaves its origin in the register. */
+  registered(code: Code): string {
+    return code.o === this.register ? code.c : `(${this.register}=${code.o},${code.c})`;
+  }
+
+  operands(code: Code): string {
+    return `${code.c},${code.o}`;
+  }
+
+  /** Runs `generate` as if under another decision. */
+  under<T>(decision: string, generate: () => T): T {
+    const before = this.decision;
+    this.decision = decision;
+    try {
+      return generate();
+    } finally {
+      this.decision = before;
+    }
+  }
+
+  inFunction<T>(fn: FunctionContext, decision: string, generate: () => T): T {
+    const before = this.fn;
+    this.fn = fn;
+    try {
+      return this.under(decision, generate);
+    } finally {
+      this.fn = before;
+    }
+  }
+
+  binding(node: acorn.Identifier): Binding | null {
+    return this.analysis.references.get(node as Node) ?? null;
+  }
+
+  /** The variable never changes, so reading it twice yields the same value. */
+  isStable(node: Node): boolean {
+    if (node.type === 'ThisExpression') return true;
+    if (node.type !== 'Identifier') return false;
+    const binding = this.binding(node);
+    return !!binding && !binding.assigned && binding.kind !== 'import';
+  }
+
+  /**
+   * Origin of a variable that never changes and starts with a function, a class or a plain literal.
+   * Such a variable needs no shadow: every read has the same origin.
+   */
+  staticOrigin(binding: Binding): number {
+    if (binding.staticOrigin !== null) return binding.staticOrigin;
+    let origin = 0;
+    const { value, name } = binding;
+    if (value && binding.declarations === 1 && !binding.assigned && binding.kind !== 'var') {
+      if (value.type === 'Literal') {
+        origin = -this.site(SiteKind.Constant, value, { t: name, v: literalValue(value) });
+      } else if (isFunction(value)) origin = -this.site(SiteKind.Function, value, { t: name });
+      else if (value.type === 'ClassDeclaration' || value.type === 'ClassExpression') {
+        origin = -this.site(SiteKind.Class, value, { t: name });
+      }
+    }
+    return (binding.staticOrigin = origin);
+  }
+
+  thisOrigin(): string {
+    let fn = this.fn;
+    while (fn.thisOwner) fn = fn.thisOwner;
+    if (fn.kind !== 'function') return '0';
+    fn.usesThis = true;
+    return `${this.prefix}this`;
+  }
+
+  private readonly jumps = new Map<Node, boolean>();
+
+  /** Whether running `node` can leave it other than by reaching its end (without counting exceptions). */
+  canJump(node: Node): boolean {
+    let known = this.jumps.get(node);
+    if (known === undefined) {
+      known = escapes(node, false, false, []);
+      this.jumps.set(node, known);
+    }
+    return known;
+  }
+}
+
+export function literalValue(node: acorn.Literal): LiteralValue {
+  if (node.regex) return { re: node.raw ?? '' };
+  if (node.bigint != null) return { big: node.bigint };
+  if (typeof node.value === 'number' && !Number.isFinite(node.value)) return { n: String(node.value) };
+  return node.value as LiteralValue;
+}
+
+/** A character of the private use area: it cannot be part of a token outside strings, and files with it are skipped. */
+export const MARK = '\uE0F7';
+
+function escapes(node: Node, inLoop: boolean, inSwitch: boolean, labels: readonly string[]): boolean {
+  switch (node.type) {
+    case 'ReturnStatement':
+    case 'ThrowStatement':
+      return true;
+    case 'BreakStatement':
+      return node.label ? !labels.includes(node.label.name) : !inLoop && !inSwitch;
+    case 'ContinueStatement':
+      return node.label ? !labels.includes(node.label.name) : !inLoop;
+    case 'LabeledStatement':
+      return escapes(node.body, inLoop, inSwitch, [...labels, node.label.name]);
+    case 'ForStatement':
+    case 'ForInStatement':
+    case 'ForOfStatement':
+    case 'WhileStatement':
+    case 'DoWhileStatement':
+      return escapes(node.body, true, inSwitch, labels);
+    case 'SwitchStatement':
+      return node.cases.some((c) => c.consequent.some((s) => escapes(s, inLoop, true, labels)));
+    case 'ExpressionStatement':
+    case 'VariableDeclaration':
+    case 'ClassDeclaration':
+      return false;
+  }
+  if (isFunction(node) || /Expression$/.test(node.type)) return false;
+  for (const child of children(node)) if (escapes(child, inLoop, inSwitch, labels)) return true;
+  return false;
+}
