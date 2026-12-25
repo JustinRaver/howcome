@@ -2,7 +2,7 @@ import { EventKind } from '../trace/kinds.js';
 import { Calls, Spread } from './calls.js';
 import { isObject, NO_TRIGGER } from './core.js';
 import { notAFunction, notAsyncIterable, notIterable, typeError } from './messages.js';
-import { type Cell, type Shadow, shadowOf } from './heap.js';
+import { type Cell, CellState, close, type Shadow, shadowOf } from './heap.js';
 import { types } from 'node:util';
 import { isArray, SafeMap } from './safe.js';
 
@@ -430,6 +430,7 @@ export class Iteration extends Calls {
     this.pending = null;
     const cell = isObject(promise) ? shadowOf(promise)?.cell : null;
     cell?.settle?.(value);
+    if (cell) close(cell, CellState.Resolved, value);
     this.heap.epoch++;
     if (isObject(value) && !cell && !shadowOf(value)?.description) {
       this.heap.release(value, 0, true);

@@ -22,8 +22,9 @@
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "prepare": "tsc -p tsconfig.json",
-    "test": "npm run build && node --test 'test/*.test.mjs'",
-    "format": "prettier --write src test bench"
+    "web": "node tools/web.mjs",
+    "test": "npm run build && npm run web && node --test 'test/*.test.mjs'",
+    "format": "prettier --write src test bench tools"
   },
   "prettier": {
     "singleQuote": true,
@@ -34,6 +35,7 @@
   },
   "devDependencies": {
     "@types/node": "^26.6.12",
+    "esbuild": "0.28.2",
     "prettier": "^3.10.3",
     "typescript": "^7.1.2"
   }

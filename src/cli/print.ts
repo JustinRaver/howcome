@@ -4,7 +4,7 @@ import type { Row } from '../answer/rows.js';
 import { shorten } from '../answer/format.js';
 
 /** Longer lines are hard to read, also in a wide terminal. */
-const MOST_WIDTH = 118;
+export const MOST_WIDTH = 118;
 const LEAST_WIDTH = 60;
 const UNKNOWN_WIDTH = 80;
 const PLACE_COLUMN = 40;
@@ -19,6 +19,14 @@ const NOTE_LINES = 2;
 
 type Style = Parameters<typeof styleText>[0];
 
+/** Where the text goes: a stream of Node, or anything that takes text. */
+export interface Output {
+  write(text: string): unknown;
+  columns?: number;
+  isTTY?: boolean;
+  hasColors?(): boolean;
+}
+
 /** Widths of the columns. */
 interface Layout {
   id: number;
@@ -29,10 +37,10 @@ interface Layout {
 /** Prints answers as annotated source lines. */
 export class Printer {
   constructor(
-    private readonly stream: NodeJS.WriteStream,
+    private readonly stream: Output,
     /** The command that starts howcome, as the user has to write it. */
     private readonly self: string,
-    private readonly colors = stream.isTTY && stream.hasColors(),
+    private readonly colors = !!stream.isTTY && !!stream.hasColors?.(),
   ) {}
 
   private get width(): number {

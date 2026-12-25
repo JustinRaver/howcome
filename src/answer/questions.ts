@@ -125,22 +125,30 @@ export class Investigation {
   }
 
   printed(text: string): Answer | null {
-    const { trace, graph } = this;
+    const { trace } = this;
     for (let id = trace.end - 1; id >= trace.first; id--) {
-      if (trace.kind(id) !== EventKind.Print || !trace.stringOf(trace.value(id))?.includes(text)) continue;
-      const call = trace.a(id);
-      const parts = graph.arguments(call);
-      const matching = parts.filter((part) =>
-        this.notes.format.origin(part, id, 1000).includes(JSON.stringify(text).slice(1, -1)),
-      );
-      const roots = matching.length ? matching : [call];
-      const steps = this.rows.rows([...roots], this.lines);
-      const place = this.explainer.place(call);
-      const where = place ? ` at ${this.rows.path(place.file)}:${place.line}` : '';
-      const summary = `${shorten(JSON.stringify(trace.stringOf(trace.value(id))), 80)} was printed${where} (#${call}).`;
-      return { question: `why was ${JSON.stringify(text)} printed`, summary, steps, remarks: this.remarks() };
+      if (trace.kind(id) === EventKind.Print && trace.stringOf(trace.value(id))?.includes(text))
+        return this.print(id, text);
     }
     return null;
+  }
+
+  /** One print, given by its event. `text` is the part of it that the question is about. */
+  print(id: number, text: string): Answer {
+    const { trace, graph } = this;
+    if (!trace.has(id))
+      throw new NoAnswer(`${JSON.stringify(text)} was printed before the first event that is kept.`);
+    const call = trace.a(id);
+    const parts = graph.arguments(call);
+    const matching = parts.filter((part) =>
+      this.notes.format.origin(part, id, 1000).includes(JSON.stringify(text).slice(1, -1)),
+    );
+    const roots = matching.length ? matching : [call];
+    const steps = this.rows.rows([...roots], this.lines);
+    const place = this.explainer.place(call);
+    const where = place ? ` at ${this.rows.path(place.file)}:${place.line}` : '';
+    const summary = `${shorten(JSON.stringify(trace.stringOf(trace.value(id))), 80)} was printed${where} (#${call}).`;
+    return { question: `why was ${JSON.stringify(text)} printed`, summary, steps, remarks: this.remarks() };
   }
 
   /** Everything that was loaded from a path. A file can be loaded several times, with separate variables. */

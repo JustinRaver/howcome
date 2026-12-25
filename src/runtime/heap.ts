@@ -8,6 +8,8 @@ import { attach, Shadow, shadowOf } from './shadow.js';
 
 export {
   type Cell,
+  CellState,
+  close,
   type EntryOrigins,
   newCell,
   newSlots,

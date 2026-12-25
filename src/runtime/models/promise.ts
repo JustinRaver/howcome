@@ -1,7 +1,7 @@
 import { types } from 'node:util';
 import { EventKind, ThrowWay } from '../../trace/kinds.js';
 import { type Frame, isObject } from '../core.js';
-import { type Cell, newCell, newSlots, shadowOf } from '../heap.js';
+import { type Cell, CellState, close, newCell, newSlots, shadowOf } from '../heap.js';
 import type { Modules } from '../modules.js';
 import { elementOrigins, setElements } from './array.js';
 
@@ -15,6 +15,7 @@ const cellOf = (value: unknown): Cell | null => (isObject(value) ? (shadowOf(val
 
 /** Announces that a promise got its result from `origin`, or from another promise. */
 function resolveCell(cell: Cell, value: unknown, origin: number): void {
+  close(cell, CellState.Resolved, value);
   cell.origin = origin;
   cell.link = cellOf(value);
 }
@@ -33,22 +34,34 @@ function attach(r: Modules, frame: Frame, onValue: number, onError: number): unk
   if (!types.isPromise(source)) return apply(frame.fn as Callback, source, frame.args as [unknown]);
   const result = newCell(frame.id);
   const from = cellOf(source);
-  const finish = (value: unknown): unknown => {
-    resolveCell(result, value, r.o);
-    return value;
+  const goOn = (position: number, value: unknown, origin: number): unknown => {
+    try {
+      const next = runLater(r, frame, position, value, origin);
+      resolveCell(result, next, r.o);
+      return next;
+    } catch (error) {
+      close(result, CellState.Rejected, error);
+      throw error;
+    }
   };
   const fulfilled = (value: unknown): unknown => {
     from?.settle?.(value);
+    if (from) close(from, CellState.Resolved, value);
     const origin = from ? r.cellOrigin(from) : frame.selfOrigin;
-    if (typeof frame.args[onValue] === 'function') return finish(runLater(r, frame, onValue, value, origin));
+    if (typeof frame.args[onValue] === 'function') return goOn(onValue, value, origin);
+    close(result, CellState.Resolved, value);
     result.origin = origin;
     return value;
   };
   const rejected = (error: unknown): unknown => {
     if (r.thrownAt(error) === 0) r.noteRejection(frame, error, frame.selfOrigin, ThrowWay.Rejected);
-    if (typeof frame.args[onError] !== 'function') throw error;
+    if (from) close(from, CellState.Rejected, error);
+    if (typeof frame.args[onError] !== 'function') {
+      close(result, CellState.Rejected, error);
+      throw error;
+    }
     r.settleError(error);
-    return finish(runLater(r, frame, onError, error, r.thrownAt(error)));
+    return goOn(onError, error, r.thrownAt(error));
   };
   const made = run([fulfilled, rejected]);
   if (isObject(made)) r.heap.shadow(made).cell = result;
@@ -84,9 +97,10 @@ function watchResolve(r: Modules, resolve: Callback, cell: Cell): void {
   };
 }
 
-function watchReject(r: Modules, reject: Callback): void {
+function watchReject(r: Modules, reject: Callback, cell: Cell): void {
   r.heap.shadow(reject).model = (_r: unknown, frame: Frame): unknown => {
     const { 0: error } = frame.args;
+    close(cell, CellState.Rejected, error);
     if (r.thrownAt(error) === 0) r.noteRejection(frame, error, frame.origins![0] ?? 0, ThrowWay.Rejects);
     return apply(reject, frame.self, frame.args as [unknown]);
   };
@@ -99,10 +113,11 @@ function construction(r: Modules, frame: Frame): unknown {
   const cell = newCell(frame.id);
   const made = new (frame.fn as PromiseConstructor)((resolve, reject) => {
     watchResolve(r, resolve, cell);
-    watchReject(r, reject);
+    watchReject(r, reject, cell);
     try {
       r.invoke(frame, executor, frame.origins![0]!, undefined, [resolve, reject], [0, 0]);
     } catch (error) {
+      close(cell, CellState.Rejected, error);
       r.keepEscaped(error);
       throw error;
     }
@@ -222,13 +237,15 @@ export function installPromiseModels(recorder: Modules): void {
   model(Promise.reject, (r, frame) => {
     if (r.thrownAt(frame.args[0]) === 0)
       r.noteRejection(frame, frame.args[0], frame.origins![0] ?? 0, ThrowWay.Rejects);
-    return apply(frame.fn as Callback, frame.self, frame.args as [unknown]);
+    const made = apply(frame.fn as Callback, frame.self, frame.args as [unknown]) as object;
+    close((r.heap.shadow(made).cell = newCell(frame.id)), CellState.Rejected, frame.args[0]);
+    return made;
   });
   model(Promise.withResolvers, (r, frame) => {
     const made = apply(frame.fn as () => unknown, frame.self, []) as PromiseWithResolvers<unknown>;
     const cell = (r.heap.shadow(made.promise).cell = newCell(frame.id));
     watchResolve(r, made.resolve, cell);
-    watchReject(r, made.reject);
+    watchReject(r, made.reject, cell);
     return made;
   });
   model(globalThis.setTimeout, (r, frame) => scheduled(r, frame, 2));

@@ -17,15 +17,37 @@ export interface Cell {
   settle: ((value: unknown) => void) | null;
   /** Origin of the value that `next` sent into a generator. */
   sent: number;
+  /** How a promise ended, as far as that is seen. In a browser nothing else tells it when a promise is printed. */
+  state: CellState;
+  /** What it was resolved or rejected with. */
+  value: unknown;
 }
 
-export const newCell = (origin = 0): Cell => ({ origin, link: null, settle: null, sent: 0 });
+export const CellState = { Open: 0, Resolved: 1, Rejected: 2 } as const;
+export type CellState = (typeof CellState)[keyof typeof CellState];
+
+export const newCell = (origin = 0): Cell => ({
+  origin,
+  link: null,
+  settle: null,
+  sent: 0,
+  state: CellState.Open,
+  value: undefined,
+});
+
+export function close(cell: Cell, state: CellState, value: unknown): void {
+  if (cell.state !== CellState.Open) return;
+  cell.state = state;
+  cell.value = value;
+}
 
 /** Origins for an iterator that a builtin made from a known collection. They are looked up at every step. */
 export class StepCell implements Cell {
   link = null;
   sent = 0;
   origin = 0;
+  state = CellState.Open;
+  value = undefined;
   /** Set by the model of `next`: the running call takes a step that this cell has seen. */
   isStepping = false;
   /** Unrecorded code took steps, so nobody knows how far the iterator is. */

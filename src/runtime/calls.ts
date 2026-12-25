@@ -3,7 +3,7 @@ import { types } from 'node:util';
 import { CallFlag, EventKind, type ThrowWay } from '../trace/kinds.js';
 import { restoreAssertMessage } from './assertions.js';
 import { type EscapedError, type Frame, isObject, NO_TRIGGER } from './core.js';
-import { type Cell, newCell, type Shadow, shadowOf, StepCell } from './heap.js';
+import { type Cell, CellState, close, newCell, type Shadow, shadowOf, StepCell } from './heap.js';
 import { SafeMap } from './safe.js';
 import { Literals, type SpreadValues } from './literals.js';
 import { Trust, Trusted } from './trust.js';
@@ -596,6 +596,7 @@ export class Calls extends Literals {
   }
 
   private fulfil(cell: Cell, value: unknown): void {
+    close(cell, CellState.Resolved, value);
     cell.origin = this.o;
     cell.link = isObject(value) ? (shadowOf(value)?.cell ?? null) : null;
   }
