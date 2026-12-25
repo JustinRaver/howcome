@@ -217,6 +217,8 @@ export class Omissions {
     return verdict;
   }
 
+  private readonly members = new Map<Node, { moment: number; objects: Set<number> | null }>();
+
   /** The objects that an expression stood for until some moment; null when that is not known. */
   private objectsIn(node: Node, source: SourceFile, moment: number): ObjectSet | null {
     if (node.type === 'Identifier') {
@@ -229,9 +231,13 @@ export class Omissions {
       };
     }
     if (node.type !== 'MemberExpression' || node.computed || node.property.type !== 'Identifier') return null;
-    const holders = this.holdersIn(node.object, source, moment);
-    if (!holders) return null;
-    const found = this.membersOf(holders, node.property.name, moment);
+    let known = this.members.get(node);
+    if (known?.moment !== moment) {
+      const holders = this.holdersIn(node.object, source, moment);
+      known = { moment, objects: holders && this.membersOf(holders, node.property.name, moment) };
+      this.members.set(node, known);
+    }
+    const found = known.objects;
     return found && { has: (object) => found.has(object), isOnly: found.size === 1 };
   }
 
@@ -253,7 +259,7 @@ export class Omissions {
   private membersOf(holders: Iterable<number>, name: string, moment: number): Set<number> | null {
     const found = new Set<number>();
     for (const holder of holders) {
-      const value = this.graph.objects.stateAt(holder, moment).named.get(name)?.value;
+      const value = this.graph.objects.propertyAt(holder, name, moment)?.value;
       if (value?.tag !== Tag.Object) return null;
       found.add(value.payload);
     }
@@ -289,7 +295,8 @@ export class Omissions {
 
   /** The first event with each object, usually the one that made it. */
   private readonly firstUse = new Map<number, number>();
-  private holdersOf: Map<number, Set<number>> | null = null;
+  /** The sites where each object was stored; nearly always there is only one. */
+  private holdersOf: Map<number, number | Set<number>> | null = null;
   /** The variables and properties that an object was stored in during the run. */
   private holders(object: number): Set<Binding | string> {
     const { trace } = this.graph;
@@ -302,13 +309,16 @@ export class Omissions {
         // The number of a call is older than the object that it returned.
         const isNew = trace.kind(id) !== EventKind.Call && !this.firstUse.has(value.payload);
         if (isNew) this.firstUse.set(value.payload, id);
+        const siteId = trace.siteId(id);
         const sites = this.holdersOf.get(value.payload);
-        if (sites) sites.add(trace.siteId(id));
-        else this.holdersOf.set(value.payload, new Set([trace.siteId(id)]));
+        if (sites === undefined) this.holdersOf.set(value.payload, siteId);
+        else if (typeof sites !== 'number') sites.add(siteId);
+        else if (sites !== siteId) this.holdersOf.set(value.payload, new Set([sites, siteId]));
       }
     }
     const holders = new Set<Binding | string>();
-    for (const siteId of this.holdersOf.get(object) ?? []) {
+    const sites = this.holdersOf.get(object) ?? [];
+    for (const siteId of typeof sites === 'number' ? [sites] : sites) {
       const file = trace.fileOfSite(siteId);
       const source = file && this.graph.source(file);
       const node = source?.node(siteId);
