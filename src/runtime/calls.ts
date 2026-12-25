@@ -174,7 +174,7 @@ export class Calls extends Literals {
 
   /** What a call reaches through a borrowed `call`, `apply` or `Reflect.apply`, if that is not a function. */
   private lostCall(fn: unknown, self: unknown, args: unknown[]): { value: unknown } | null {
-    for (;;) {
+    for (let depth = 0; depth < MOST_BORROWED; depth++) {
       let list: unknown;
       if (fn === functionCall) {
         if (typeof self !== 'function') return { value: self };
@@ -197,6 +197,7 @@ export class Calls extends Literals {
       if (!this.canUnpack(list)) return null;
       args = arrayFrom(list!);
     }
+    return null;
   }
 
   private refuse(s: number, d: number, fo: number, error: unknown): never {
@@ -694,6 +695,8 @@ function notePassed(value: unknown): void {
 const functionCall = Function.prototype.call;
 const functionApply = Function.prototype.apply;
 
+/** Lists that contain themselves lead back to the same call; the engine runs out of stack then. */
+const MOST_BORROWED = 100;
 const isNullish = (value: unknown): value is null | undefined => value === null || value === undefined;
 const isArguments = (value: unknown): value is unknown[] => types.isArgumentsObject(value);
 const makesError = (fn: unknown): boolean =>
