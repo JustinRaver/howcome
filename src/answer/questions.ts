@@ -41,10 +41,12 @@ export interface ValueList {
 }
 
 /** Why nothing is known about the place of an error. */
-const unknownPlace = ({ isHidden }: HiddenFailure): string =>
-  isHidden
-    ? 'was thrown at a place that is not known, because the program has its own Error.prepareStackTrace.'
-    : 'was thrown by code that is not recorded, so its cause is unknown.';
+const unknownPlace = ({ event, isHidden }: HiddenFailure): string =>
+  event > 0
+    ? 'The events that led to this error were dropped.'
+    : isHidden
+      ? 'It is not known where this error was thrown, because the program has its own Error.prepareStackTrace.'
+      : 'This error was thrown by code that is not recorded, so its cause is unknown.';
 
 /** A question that cannot be answered from the trace, with the reason. */
 export class NoAnswer extends Error {}
@@ -107,10 +109,9 @@ export class Investigation {
     const error = { name, message };
     const known = event !== 0 && this.trace.has(event);
     const steps = known ? this.rows.rows([event], this.lines) : [];
-    const summary = known
-      ? `${name || 'The thrown value'}: ${message}`
-      : `${name}: ${message} ${unknownPlace(failure)}`;
+    const summary = `${name || 'The thrown value'}: ${message}`;
     const remarks = this.remarks();
+    if (!known) remarks.unshift(unknownPlace(failure));
     if (failure.kind === 'swallowed' && !/^Assertion/.test(name))
       remarks.unshift(
         'This error was caught by code that is not recorded. If another one matters, see --failure 2.',

@@ -1,5 +1,6 @@
+import { isFunction } from '../instrument/scope.js';
 import { SiteKind } from '../instrument/sites.js';
-import { ObjectKind, Tag } from '../trace/kinds.js';
+import { EventKind, ObjectKind, Tag } from '../trace/kinds.js';
 import type { EncodedValue } from '../trace/read.js';
 import type { Graph } from './graph.js';
 import type { ObjectState, Slot } from './objects.js';
@@ -97,8 +98,31 @@ export class Formatter {
       case ObjectKind.Array:
         return this.array(state, slot, most, depth);
       default:
-        return this.namedObject(state, slot, most, depth);
+        return this.stepper(id, state) ?? this.namedObject(state, slot, most, depth);
     }
+  }
+
+  /** Generators and iterators have nothing inside that can be seen. */
+  private stepper(id: number, { kind, className, isKnown, size, named }: ObjectState): string | null {
+    if (kind !== ObjectKind.Object || !isKnown || size > 0 || named.size > 0) return null;
+    if (className === '') return this.generators().get(id) ?? null;
+    return / Iterator$/.test(className) ? `${/^[AEIOU]/.test(className) ? 'an' : 'a'} ${className}` : null;
+  }
+
+  private known: Map<number, string> | null = null;
+  /** What the calls of recorded generator functions gave. */
+  private generators(): Map<number, string> {
+    if (this.known) return this.known;
+    this.known = new Map();
+    const { trace } = this.graph;
+    for (let id = trace.first; id < trace.end; id++) {
+      const value = trace.kind(id) === EventKind.Call ? trace.value(id) : undefined;
+      if (value?.tag !== Tag.Object || trace.a(id) >= 0) continue;
+      const node = this.graph.node(trace.a(id));
+      if (node && isFunction(node) && node.generator)
+        this.known.set(value.payload, node.async ? 'an async generator' : 'a generator');
+    }
+    return this.known;
   }
 
   private array(

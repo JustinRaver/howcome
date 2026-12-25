@@ -201,6 +201,7 @@ function claims(fact, id, matcher, stated) {
       if (!isThere || fact.how === 'default') return null;
       return [
         [fact.value, record.value],
+        [fact.result, record.result],
         [fact.isTrue, !/^(if|loop)$/.test(fact.how) ? fact.isTrue : record.truth],
       ];
     case 'item':
@@ -458,7 +459,8 @@ function reasons({ key, why }, record) {
   }
 }
 
-function hintClaims(hint, { isArray, callee, other }) {
+function hintClaims(hint, { isArray, callee, other, clock }) {
+  if (clock || hint?.about === 'local time') return [[hint?.local, clock]];
   if (other || hint?.about === 'other type')
     return [[hint?.about === 'other type' && `${hint.wanted}, ${hint.found}`, other?.join(', ')]];
   if (hint?.about === 'text order') return [[isArray && /sort/i.test(callee), true]];

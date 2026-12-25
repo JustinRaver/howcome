@@ -20,7 +20,8 @@ import {
   say,
 } from './facts.js';
 import { Formatter, nearest, oneLine, shorten } from './format.js';
-import type { Graph } from './graph.js';
+import { type Graph, lastBefore } from './graph.js';
+import { isLocalMethod, localTime, timeZoneOf } from './local-time.js';
 
 const OBJECT_NAMES = new Set(Object.getOwnPropertyNames(Object.prototype));
 const ARRAY_NAMES = new Set(Object.getOwnPropertyNames(Array.prototype));
@@ -58,6 +59,7 @@ const INSIDE: Partial<Record<ObjectKind, string>> = {
 
 /** Tells what happened at an event. Everything comes from the trace; nothing is guessed. */
 export class Notes {
+  private timeZone: { name: string | null } | null = null;
   readonly format: Formatter;
   /** For checks of what answers state: gets every fact whose words are printed. */
   onFact: ((stated: Stated) => void) | null = null;
@@ -574,6 +576,7 @@ export class Notes {
     return (
       this.orderHint(id, method) ??
       this.monthHint(id, callee, isNew) ??
+      this.localTimeHint(id, method) ??
       this.lastIndexHint(id, method) ??
       this.otherTypeHint(id) ??
       this.thenHint(id, method)
@@ -621,6 +624,19 @@ export class Notes {
     const value = this.graph.trace.value(month);
     if (value?.tag !== Tag.Number || !MONTHS[value.payload]) return null;
     return { about: 'month', month: value.payload };
+  }
+
+  private localTimeHint(id: number, method: string): Hint | null {
+    // A second argument can name another time zone.
+    if (!isLocalMethod(method) || this.graph.arguments(id).length > 1) return null;
+    const { trace, objects } = this.graph;
+    const receiver = this.graph.objectId(this.graph.receiver(id));
+    if (!receiver || objects.kindOf(receiver) !== ObjectKind.Date) return null;
+    this.timeZone ??= { name: timeZoneOf(trace.header) };
+    const time = objects.stateAt(receiver, id - 1).named.get('time')?.value;
+    if (this.timeZone.name === null || time?.tag !== Tag.Number || Number.isNaN(time.payload)) return null;
+    const local = localTime(time.payload, this.timeZone.name);
+    return local === null ? null : { about: 'local time', local };
   }
 
   /** Only a regular expression with the flag g or y starts at `lastIndex`. */
@@ -685,7 +701,20 @@ export class Notes {
       value,
       isTrue: this.graph.isTrue(id),
       name: how === 'default' ? oneLine(trace.extra(id).t ?? '') : '',
+      ...(how === 'logical' ? this.resultOf(id) : {}),
     };
+  }
+
+  /** What the right side of a logical operator gave after its left side. */
+  private resultOf(decision: number): { result?: string } {
+    const { trace } = this.graph;
+    const events = this.graph.eventsAt(trace.siteId(decision));
+    for (let i = lastBefore(events, decision + 1) + 1; i < events.length; i++) {
+      const id = events[i]!;
+      if (trace.kind(id) === EventKind.Pick && trace.b(id) === decision)
+        return { result: this.format.origin(trace.a(id), id) };
+    }
+    return {};
   }
 
   private itemFact(id: number, value: string): Fact {

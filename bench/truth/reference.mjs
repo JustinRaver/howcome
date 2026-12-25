@@ -105,6 +105,10 @@ export function show(value, most = 60, level = 0) {
     return prefix + list('{ ', members.length, (i) => show(members[i], inner, level + 1), ' }', most);
   }
   const names = Object.keys(value);
+  if (names.length === 0 && types.isGeneratorObject(value))
+    return Symbol.asyncIterator in value ? 'an async generator' : 'a generator';
+  if (names.length === 0 && / Iterator$/.test(className))
+    return `a ${className}`.replace(/^a (?=[AEIOU])/, 'an ');
   const entry = (i) =>
     `${/^[\w$#]+$/.test(names[i]) ? names[i] : JSON.stringify(names[i])}: ${at(value, names[i])}`;
   return prefix + list('{ ', names.length, entry, ' }', most);
