@@ -16,19 +16,6 @@ export interface Item {
   c: Item;
 }
 
-/** Origins for an iterator that a builtin made from a known collection. They are looked up at every step. */
-export class StepCell implements Cell {
-  link = null;
-  sent = 0;
-  origin = 0;
-  readonly settle: (value: unknown) => void;
-  constructor(originOf: (value: unknown) => number) {
-    this.settle = (value) => {
-      this.origin = originOf(value);
-    };
-  }
-}
-
 /** Hands out an array to `for await` one by one, and knows which element was the last one. */
 class Turns {
   position = -1;

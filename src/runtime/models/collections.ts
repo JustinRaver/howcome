@@ -2,8 +2,7 @@ import { types } from 'node:util';
 import { EventKind } from '../../trace/kinds.js';
 import type { Frame } from '../core.js';
 import { eachEntry, isArray, SafeMap, SafeWeakMap } from '../safe.js';
-import { type EntryOrigins, newSlots, type Shadow, shadowOf } from '../heap.js';
-import { StepCell } from '../iteration.js';
+import { type EntryOrigins, newSlots, type Shadow, shadowOf, StepCell } from '../heap.js';
 import type { Modules } from '../modules.js';
 import { elementOrigins } from './array.js';
 
@@ -203,6 +202,7 @@ function next(r: Modules, frame: Frame): unknown {
   cell.sent = frame.origins![0] ?? 0;
   const announce = (result: { value?: unknown; done?: boolean }): void => {
     const shadow = r.heap.shadow(result);
+    if (cell instanceof StepCell) cell.isStepping = true;
     if (!result.done) cell.settle?.(result.value);
     const origin = result.done && cell.settle ? 0 : r.cellOrigin(cell);
     shadow.named = newSlots();

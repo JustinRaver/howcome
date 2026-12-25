@@ -1,8 +1,9 @@
 import { types } from 'node:util';
 import { FUNCTION_MARK, type LiteralValue, type Site, SiteKind } from '../instrument/sites.js';
-import { EventKind } from '../trace/kinds.js';
+import { EventKind, ThrowWay } from '../trace/kinds.js';
 import { Heap, shadowOf, siteOfFunction } from './heap.js';
 import type { Log } from './log.js';
+import { OVERFLOW_MESSAGE } from './messages.js';
 import type { Trust } from './trust.js';
 
 const { defineProperty, is: objectIs } = Object;
@@ -42,7 +43,6 @@ export const NO_TRIGGER = -1;
 
 const ROUNDS = 1 << 16;
 
-const OVERFLOW_MESSAGE = 'Maximum call stack size exceeded';
 /** Nested calls that prove a recursion without end. */
 const FEWEST_CALLS = 200;
 
@@ -85,13 +85,18 @@ export class Core {
     this.sites.push([SiteKind.Module, 0, 0]);
   }
 
-  /** Reserves a list in the pool and writes its first values. */
+  /** A statement that is not recorded has run. */
+  unseen(): void {
+    this.heap.epoch++;
+  }
+
   private rounds = 0;
   /** Called by loops without a condition. They can run forever without any event. */
   alive(): void {
     if (++this.rounds % ROUNDS === 0) this.log.onProgress();
   }
 
+  /** Reserves a list in the pool and writes its first values. */
   protected list(head: readonly number[], tail?: readonly (number | undefined)[]): number {
     const { pool } = this.log;
     const start = pool.reserve(head.length + (tail?.length ?? 0));
@@ -175,9 +180,16 @@ export class Core {
       );
   }
 
-  protected throws(site: number, decision: number, error: unknown, cause: number, call: number): number {
+  protected throws(
+    site: number,
+    decision: number,
+    error: unknown,
+    cause: number,
+    call: number,
+    way: ThrowWay = ThrowWay.Thrown,
+  ): number {
     this.restoreMessage(error);
-    const id = this.log.write(EventKind.Throw, site, decision, cause, call, 0, error);
+    const id = this.log.write(EventKind.Throw, site, decision, cause, call, way, error);
     if (isObject(error)) {
       const shadow = this.heap.shadow(error);
       shadow.thrown = id;
@@ -224,9 +236,9 @@ export class Core {
 
   /** The error reached code that deals with it. */
   settleError(error: unknown): void {
-    const { escaped } = this;
-    for (let i = escaped.length - 1; i >= 0; i--)
-      if (objectIs(escaped[i]!.error, error)) escaped.splice(i, 1);
+    forget(this.escaped, error);
+    // A rejected promise looks at first as if the call that made it had dealt with the error.
+    forget(this.swallowed, error);
   }
 
   /** Unrecorded code returned normally, so it dealt with all errors that were thrown while it ran. */
@@ -235,6 +247,10 @@ export class Core {
     while (escaped.length && escaped[escaped.length - 1]!.id > id) swallowed.push(escaped.pop()!);
     if (swallowed.length > 100) swallowed.splice(0, 50);
   }
+}
+
+function forget(errors: EscapedError[], error: unknown): void {
+  for (let i = errors.length - 1; i >= 0; i--) if (objectIs(errors[i]!.error, error)) errors.splice(i, 1);
 }
 
 export { isObject };

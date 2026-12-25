@@ -28,6 +28,15 @@ const NOT_STORED = 0;
 /** Long texts that are recognised without reading them, for programs that build several in turns. */
 const RECENT_TEXTS = 8;
 
+const CHANGES: Record<number, true> = {
+  [EventKind.Write]: true,
+  [EventKind.Delete]: true,
+  [EventKind.Splice]: true,
+  [EventKind.Refill]: true,
+  [EventKind.EntryWrite]: true,
+  [EventKind.Foreign]: true,
+};
+
 export class Chunk {
   readonly kind = new Uint8Array(CHUNK_SIZE);
   readonly tag = new Uint8Array(CHUNK_SIZE);
@@ -66,6 +75,13 @@ export class IntegerPool {
   /** Writes to a slot of the latest reservation. */
   set(position: number, value: number): void {
     this.block[position - this.start] = value;
+  }
+
+  /** A stored number; the last block is the likely one. */
+  get(position: number): number {
+    let block = this.starts.length - 1;
+    while (this.starts[block]! > position) block--;
+    return this.blocks[block]?.[position - this.starts[block]!] ?? 0;
   }
 
   /** Forgets everything before `position`. */
@@ -155,9 +171,19 @@ export class Log {
       this.chunks.push(this.chunk);
     } else {
       this.chunk = this.chunks[number % this.maxChunks]!;
-      this.pool.dropBefore(this.poolStarts[(number + 1) % this.maxChunks] ?? 0);
+      this.noteLostChanges();
+      // One chunk late, because the list of an event is older than the event.
+      this.pool.dropBefore(this.poolStarts[number % this.maxChunks] ?? 0);
     }
     this.poolStarts[number % this.maxChunks] = this.pool.length;
+  }
+
+  /** The oldest events are about to be overwritten: which objects have they changed? */
+  private noteLostChanges(): void {
+    const { chunk, pool, heap } = this;
+    const first = this.base - this.maxChunks * CHUNK_SIZE;
+    for (let i = first === 0 ? 1 : 0; i < CHUNK_SIZE; i++)
+      if (CHANGES[chunk.kind[i]!]) heap.losesChange(pool.get(chunk.c[i]!), first + i);
   }
 
   private chunkOf(id: number): Chunk | null {

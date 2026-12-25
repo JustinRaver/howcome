@@ -9,6 +9,7 @@ import { Explainer } from './explain.js';
 import { nearest, oneLine, shorten } from './format.js';
 import { Graph } from './graph.js';
 import { Notes } from './notes.js';
+import { OVERFLOW_MESSAGE } from '../runtime/messages.js';
 import { Reach } from './reach.js';
 import { type Row, RowBuilder } from './rows.js';
 
@@ -46,6 +47,8 @@ export interface Location {
 }
 
 const DEFAULT_LINES = 16;
+/** Four times what Node gives a program, in kilobytes; the main thread has 8 MB on Linux and macOS. */
+const ENOUGH_STACK = 3900;
 
 /** Answers questions about the recorded run of one process. */
 export class Investigation {
@@ -71,11 +74,22 @@ export class Investigation {
           'Record with --events and a larger number to keep more.',
       );
     }
+    // Also when the program or a builtin caught the error.
+    if (this.trace.strings.includes(OVERFLOW_MESSAGE))
+      remarks.push(
+        'Recorded calls need three to four times as much stack. If the program works without howcome, ' +
+          `give it more: howcome node --stack-size=${ENOUGH_STACK} app.js`,
+      );
     for (const { path, reason } of header.notRecorded)
       remarks.push(`${this.rows.relative(path)} was not recorded: ${reason}.`);
     for (const file of header.files)
       for (const part of file.leftAlone) remarks.push(`${this.leftAloneText(file, part)}.`);
     return remarks;
+  }
+
+  /** Counts of events do not include those that were dropped. */
+  private keptText(): string {
+    return this.trace.header.firstEvent > 1 ? ' that were kept' : '';
   }
 
   failure(failure: Failure): Answer {
@@ -183,6 +197,10 @@ export class Investigation {
       case 'UpdateExpression':
       case 'AwaitExpression':
         return [[node.argument, a]];
+      case 'ThrowStatement':
+        return trace.kind(id) === EventKind.Throw ? [[node.argument, a]] : [];
+      case 'SwitchStatement':
+        return trace.kind(id) === EventKind.Branch ? [[node.discriminant, a]] : [];
       case 'ReturnStatement':
         return node.argument ? [[node.argument, a]] : [];
       case 'IfStatement':
@@ -371,7 +389,7 @@ export class Investigation {
     if (last > 0 && this.trace.kind(last) === EventKind.Attempt)
       return this.explained(question, this.notes.note(last), [last]);
     const value = this.notes.format.origin(last, last);
-    const times = origins.length > 1 ? ` (the last of ${origins.length} values)` : '';
+    const times = origins.length > 1 ? ` (the last of ${origins.length} values${this.keptText()})` : '';
     const isReturn = !expression && last > 0 && this.trace.kind(last) === EventKind.Return;
     const summary = isReturn
       ? `the function returns ${value}${times}`
@@ -381,12 +399,15 @@ export class Investigation {
 
   values(file: TraceFile, location: Location, expression: string | null, most: number): ValueList {
     const found = expression === null ? this.computed(file, location) : [];
-    const origins = (found.length ? found : this.occurrences(file, location, expression)).filter(
-      (id) => id < 0 || this.trace.kind(id) !== EventKind.Attempt,
-    );
+    const all = found.length ? found : this.occurrences(file, location, expression);
+    const isAttempt = (id: number): boolean => id > 0 && this.trace.kind(id) === EventKind.Attempt;
+    const origins = all.filter((id) => !isAttempt(id));
+    const ran = this.hasEvents(file, location) || this.reach(file).at(location.line).kind === 'ran';
+    const fixed = this.fixedNames(file, location.line).find(({ name }) => name === expression);
+    if (all.length === 0 && ran && fixed) origins.push(fixed.origin);
     const question = `values ${location.path}:${location.line}${expression ? ` ${expression}` : ''}`;
     if (origins.length === 0) {
-      const ran = this.hasEvents(file, location);
+      if (all.length > 0) throw new NoAnswer(`Nothing was stored: ${this.notes.note(all.at(-1)!)}.`);
       throw new NoAnswer(
         ran && expression
           ? this.unmatched(file, location, expression)
@@ -403,7 +424,7 @@ export class Investigation {
         value: this.notes.format.origin(id, id, 100),
       };
     });
-    const summary = `${origins.length} value${origins.length === 1 ? '' : 's'}`;
+    const summary = `${origins.length} value${origins.length === 1 ? '' : 's'}${this.keptText()}`;
     return { question, summary, values, count: origins.length, remarks: this.remarks() };
   }
 
@@ -415,6 +436,10 @@ export class Investigation {
       this.reaches.set(file, reach);
     }
     return reach;
+  }
+
+  hasValues(file: TraceFile, location: Location, expression: string | null): boolean {
+    return this.occurrences(file, location, expression).length > 0;
   }
 
   hasEvents(file: TraceFile, location: Location): boolean {

@@ -24,7 +24,7 @@ export function statements(g: Generator, body: readonly Node[], scope?: Scope): 
 export function statement(g: Generator, node: Node, labels = ''): string {
   const count = isCounted(node) ? `${g.mark(MarkKind.Statement, node)};` : '';
   if (g.analysis.leftAlone.has(node) && node.type !== 'FunctionDeclaration')
-    return `${count}${verbatim(g, node)};`;
+    return `${count}${verbatim(g, node)};${g.h}.unseen();`;
   return g.fn.scoped(() => count + g.at(node) + translate(g, node, labels));
 }
 

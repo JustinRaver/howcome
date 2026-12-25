@@ -5,6 +5,7 @@ import type { LeftAlone } from '../instrument/index.js';
 import type { TraceFile } from '../trace/format.js';
 import { EventKind, Tag } from '../trace/kinds.js';
 import type { Explainer } from './explain.js';
+import { say } from './facts.js';
 import type { Graph } from './graph.js';
 import type { Notes } from './notes.js';
 import type { SourceFile } from './source.js';
@@ -101,7 +102,10 @@ export class Reach {
     const node = this.source.nodeAt(start, end);
     if (kind === MarkKind.Statement && node) return this.statement(node);
     if (decision) {
-      const away = this.graph.eventsAt(decision).at(-1);
+      // The result of the expression is an event of the same place.
+      const away = this.graph
+        .eventsAt(decision)
+        .findLast((id) => this.graph.trace.kind(id) !== EventKind.Pick);
       if (away) return this.decided(away);
     }
     // The part of an expression: it is reached unless something around or in front of it stops.
@@ -265,8 +269,29 @@ export class Reach {
   private decisionText(id: number): string {
     const { trace } = this.graph;
     const test = trace.a(id);
-    const isOperation = test > 0 && trace.has(test) && trace.kind(test) === EventKind.Operation;
-    return this.notes.note(isOperation ? test : id);
+    // The condition itself says more than its value, but only when it is not somewhere else.
+    const isCondition =
+      trace.kind(id) === EventKind.Branch &&
+      test > 0 &&
+      trace.has(test) &&
+      trace.kind(test) === EventKind.Operation &&
+      this.isPartOf(test, id);
+    const fact = this.notes.fact(isCondition ? test : id);
+    this.notes.onFact?.({ event: isCondition ? test : id, parent: 0, fact, note: say(fact) });
+    return say(fact);
+  }
+
+  /** Whether the code of an event is inside that of another one, which ran later. */
+  private isPartOf(id: number, whole: number): boolean {
+    const inner = this.graph.node(id);
+    const outer = this.graph.node(whole);
+    return (
+      !!inner &&
+      !!outer &&
+      this.graph.trace.fileOfSite(this.graph.trace.siteId(id)) === this.file &&
+      inner.start >= outer.start &&
+      inner.end <= outer.end
+    );
   }
 
   /** `node` ran, but what comes after it did not. */

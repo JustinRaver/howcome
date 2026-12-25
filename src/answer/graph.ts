@@ -2,10 +2,13 @@ import type { Node } from '../instrument/scope.js';
 import type { TraceFile } from '../trace/format.js';
 import { CallFlag, EventKind, ObjectKind, Tag } from '../trace/kinds.js';
 import type { EncodedValue, Trace } from '../trace/read.js';
+import { SKIPPED_THROW } from './facts.js';
 import type { Focus } from './focus.js';
 import { Objects } from './objects.js';
 import { decidingNode, Omissions } from './omissions.js';
 import { SourceFile } from './source.js';
+
+type AddEdge = (to: number, kind: EdgeKind, mode?: Mode, skips?: string) => void;
 
 /** Why one event depends on another. */
 export type EdgeKind =
@@ -28,6 +31,8 @@ export interface Edge {
   mode: Mode;
   /** Only a part of the text matters, because the rest is as expected. */
   focus?: Focus;
+  /** For a decision that skipped a change: what would have changed. Undefined when that is not certain. */
+  skips?: string;
   /** Next to an operand with a focus: this one gave another part of the text. */
   isElsewhere?: boolean;
 }
@@ -72,6 +77,25 @@ export class Graph {
     const at = this.trace.c(id);
     const count = this.trace.list(at, 2);
     return Array.from({ length: count }, (_, i) => this.trace.list(at, 3 + i));
+  }
+
+  /** Position of the element that a callback of an array method got; null when it is not known. */
+  element(id: number): number | null {
+    const at = this.trace.c(id);
+    if ((this.trace.list(at, 0) & CallFlag.Element) === 0) return null;
+    return this.trace.list(at, 3 + this.trace.list(at, 2));
+  }
+
+  private throwing: Map<number, number> | null = null;
+  /** The exception that came out of a call or an await; 0 when none did. */
+  throwFrom(id: number): number {
+    if (!this.throwing) {
+      this.throwing = new Map();
+      const { trace } = this;
+      for (let at = trace.first; at < trace.end; at++)
+        if (trace.kind(at) === EventKind.Throw && trace.b(at) > 0) this.throwing.set(trace.b(at), at);
+    }
+    return this.throwing.get(id) ?? 0;
   }
 
   private children: Map<number, number[]> | null = null;
@@ -133,14 +157,16 @@ export class Graph {
   edges(id: number, mode: Mode = 'value'): Edge[] {
     if (id < 0 || !this.trace.has(id)) return [];
     const edges: Edge[] = [];
-    const add = (to: number, kind: EdgeKind, toMode?: Mode): void => {
+    const add: AddEdge = (to, kind, toMode, skips) => {
       if (to === 0 || (to > 0 && !this.trace.has(to))) return;
       const inherited = kind === 'move' && mode !== 'run' ? mode : 'value';
-      edges.push({
+      const edge: Edge = {
         to,
         kind,
         mode: toMode ?? (kind === 'access' && this.objectId(to) ? 'object' : inherited),
-      });
+      };
+      if (skips !== undefined) edge.skips = skips;
+      edges.push(edge);
     };
     this.collect(id, mode, add);
     const decision = this.trace.decision(id);
@@ -148,7 +174,7 @@ export class Graph {
     return edges;
   }
 
-  private collect(id: number, mode: Mode, add: (to: number, kind: EdgeKind, mode?: Mode) => void): void {
+  private collect(id: number, mode: Mode, add: AddEdge): void {
     const { trace } = this;
     const a = trace.a(id);
     const b = trace.b(id);
@@ -216,7 +242,8 @@ export class Graph {
           if (change < id && this.objects.keyOfWrite(change) === 'message') add(change, 'content');
         // `assert.throws` fails with an error of its own when the function threw a wrong one.
         if (b > 0 && trace.has(b)) add(this.lastThrowInside(b, id), 'operand');
-        if (b > 0 && trace.has(b)) for (const to of this.avoidedThrows(id, b)) add(to, 'omission', 'run');
+        if (b > 0 && trace.has(b))
+          for (const to of this.avoidedThrows(id, b)) add(to, 'omission', 'run', SKIPPED_THROW);
         break;
       case EventKind.Entry:
         add(a, 'decision', 'run');
@@ -271,7 +298,7 @@ export class Graph {
     }
   }
 
-  private collectRead(id: number, add: (to: number, kind: EdgeKind, mode?: Mode) => void): void {
+  private collectRead(id: number, add: AddEdge): void {
     const { trace } = this;
     const stored = trace.b(id);
     add(stored, 'move');
@@ -300,11 +327,7 @@ export class Graph {
     );
   }
 
-  private collectNativeCall(
-    id: number,
-    mode: Mode,
-    add: (to: number, kind: EdgeKind, mode?: Mode) => void,
-  ): void {
+  private collectNativeCall(id: number, mode: Mode, add: AddEdge): void {
     const { trace } = this;
     add(trace.a(id), 'access');
     add(trace.b(id), 'move');
@@ -378,27 +401,19 @@ export class Graph {
   }
 
   /** What shaped an object: its creation and the changes to it, without the stored values themselves. */
-  private addStructure(
-    origin: number,
-    moment: number,
-    add: (to: number, kind: EdgeKind, mode?: Mode) => void,
-  ): void {
+  private addStructure(origin: number, moment: number, add: AddEdge): void {
     const object = this.objectId(origin);
     if (!object) return;
     const changes = this.objects.changesOf(object).filter((change) => change <= moment);
     for (const change of changes.slice(-MOST_CONTENTS)) add(change, 'content', 'run');
-    for (const decision of this.omissions.ofContents(object, moment)) add(decision, 'omission', 'run');
+    for (const { to, skips } of this.omissions.ofContents(object, moment)) add(to, 'omission', 'run', skips);
     const { named, kind } = this.objects.stateAt(object, moment);
     if (kind === ObjectKind.Object)
       for (const slot of named.values()) if (slot.origin < 0) add(slot.origin, 'content');
   }
 
   /** Everything inside an object that unrecorded code could see at that moment. */
-  private addContents(
-    origin: number,
-    moment: number,
-    add: (to: number, kind: EdgeKind, mode?: Mode) => void,
-  ): void {
+  private addContents(origin: number, moment: number, add: AddEdge): void {
     const root = this.objectId(origin);
     if (!root) return;
     const seen = new Set<number>([root]);
@@ -408,7 +423,8 @@ export class Graph {
       if (state.kind === ObjectKind.Function) continue;
       for (const change of this.objects.changesOf(object))
         if (change <= moment) add(change, 'content', 'run');
-      for (const decision of this.omissions.ofContents(object, moment)) add(decision, 'omission', 'run');
+      for (const { to, skips } of this.omissions.ofContents(object, moment))
+        add(to, 'omission', 'run', skips);
       for (const slot of [...state.elements, ...state.named.values(), ...state.entries]) {
         if (!slot || ++count > MOST_CONTENTS) continue;
         add(slot.origin, 'content');

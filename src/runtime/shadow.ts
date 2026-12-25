@@ -21,6 +21,28 @@ export interface Cell {
 
 export const newCell = (origin = 0): Cell => ({ origin, link: null, settle: null, sent: 0 });
 
+/** Origins for an iterator that a builtin made from a known collection. They are looked up at every step. */
+export class StepCell implements Cell {
+  link = null;
+  sent = 0;
+  origin = 0;
+  /** Set by the model of `next`: the running call takes a step that this cell has seen. */
+  isStepping = false;
+  /** Unrecorded code took steps, so nobody knows how far the iterator is. */
+  private isLost = false;
+  readonly settle: (value: unknown) => void;
+  constructor(originOf: (value: unknown) => number) {
+    this.settle = (value) => {
+      this.origin = this.isLost ? 0 : originOf(value);
+    };
+  }
+  /** A call that is not recorded had the iterator. */
+  passed(): void {
+    if (this.isStepping) this.isStepping = false;
+    else this.isLost = true;
+  }
+}
+
 export interface EntryOrigins {
   get(key: unknown): { key: number; value: number } | undefined;
   set(key: unknown, origins: { key: number; value: number }): unknown;

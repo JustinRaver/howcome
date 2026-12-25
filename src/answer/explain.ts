@@ -208,15 +208,13 @@ export class Explainer {
     if (id <= 0) return edges;
     if (focus) this.narrow(id, edges, focus);
     const omitted = (from: number, use: number): void => {
-      for (const to of this.graph.omissions.ofVariable(from, use))
-        edges.push({ to, kind: 'omission', mode: 'run' });
+      edges.push(...this.graph.omissions.ofVariable(from, use));
     };
     const kind = trace.kind(id);
     if (kind === EventKind.Read || kind === EventKind.ReadComputed) {
       const key = this.notes.keyOf(id);
       const since = Math.max(trace.b(id), 0);
-      for (const to of this.graph.omissions.ofProperty(key, since, id))
-        edges.push({ to, kind: 'omission', mode: 'run' });
+      edges.push(...this.graph.omissions.ofProperty(key, this.notes.objectOf(id), since, id));
       for (const to of graph.objects.attemptsOn(this.notes.objectOf(id), key))
         if (to > since && to < id) edges.push({ to, kind: 'content', mode: 'value' });
     }
@@ -349,12 +347,10 @@ export class Explainer {
       const [creation = 0] = objects.changesOf(object);
       for (const key of missing) {
         if (state.named.has(key)) continue;
-        const decisions = this.graph.omissions.ofProperty(key, creation, moment);
-        for (const to of decisions) found.push({ to, kind: 'omission', mode: 'run' });
+        found.push(...this.graph.omissions.ofProperty(key, object, creation, moment));
       }
       if (missing.length || left.elements.length !== right.elements.length)
-        for (const to of this.graph.omissions.ofContents(object, moment))
-          found.push({ to, kind: 'omission', mode: 'run' });
+        found.push(...this.graph.omissions.ofContents(object, moment));
     }
     for (const [one, other] of pairs) {
       if (one && other) {

@@ -20,6 +20,7 @@ type Compile = (this: NodeModule, code: string, path: string, ...rest: unknown[]
 /** Rewrites the program's files while Node loads them. */
 export class Loader {
   readonly files: TraceFile[] = [];
+  hasOtherHooks = false;
   readonly notRecorded: { path: string; reason: string }[] = [];
   /** Called with the path of every file that is going to run. */
   onFile: (path: string) => void = () => {};
@@ -46,6 +47,7 @@ export class Loader {
     const { registerHooks } = NodeModule;
     let own = registerHooks(this.hooks);
     NodeModule.registerHooks = (hooks) => {
+      this.hasOtherHooks = true;
       const result = registerHooks(hooks);
       own.deregister();
       own = registerHooks(this.hooks);
@@ -58,16 +60,18 @@ export class Loader {
   private watchCompile(): void {
     const prototype = NodeModule.prototype as unknown as { _compile: Compile };
     const compile = prototype._compile;
-    const rewrite = (code: string, path: string): string => {
+    const rewrite = (code: string, path: string, isMain: boolean): string => {
       const url = pathToFileURL(path).href;
-      const isKnown = code.includes(RECORDER_NAME) || this.notRecorded.some((f) => f.path === path);
-      if (isKnown || !isAbsolute(path) || !this.isRecorded(url)) return code;
-      return this.rewrite(url, path, code, 'commonjs') ?? code;
+      if (code.includes(RECORDER_NAME) || !isAbsolute(path) || !this.isRecorded(url)) return code;
+      const isTried = this.notRecorded.some((f) => f.path === path);
+      if (!isTried) return this.rewrite(url, path, code, 'commonjs') ?? code;
+      // A file with the syntax of a module that is loaded with `require`. Node loads the main file once more itself.
+      return isMain ? code : (this.rewrite(url, path, code, 'module') ?? code);
     };
     // The name appears in stack traces.
     prototype._compile = function _compile(code, path, ...rest) {
       const isCommonJs = typeof code === 'string' && rest[0] !== 'module';
-      return compile.call(this, isCommonJs ? rewrite(code, path) : code, path, ...rest);
+      return compile.call(this, isCommonJs ? rewrite(code, path, this.id === '.') : code, path, ...rest);
     };
   }
 
@@ -130,6 +134,10 @@ export class Loader {
         goal,
         ...(original ? { original } : {}),
       });
+      if (result.leftAlone.length) recorder.heap.isMistrusted = true;
+      // Node first tries files as CommonJS when nothing says that they are modules.
+      const tried = this.notRecorded.findIndex((f) => f.path === path);
+      if (tried >= 0) this.notRecorded.splice(tried, 1);
       this.onFile(path);
       // Stack traces lead to the file, also when a tool has translated it before.
       const mappings = lines
@@ -177,11 +185,16 @@ export class Loader {
     return this.files.find((f) => site >= f.siteBase && site < f.siteBase + f.sites.length)!;
   }
 
-  /** A line of a recorded file; lines count from 1. */
+  /** A line of a file of the program or of a package; lines count from 1. */
   sourceLine(name: string, line: number): string | undefined {
     const path = name.startsWith('file:') ? fileURLToPath(name) : name;
     const file = this.files.find((f) => f.path === path);
-    return (file?.original?.source ?? file?.source)?.split('\n')[line - 1];
+    const source = file
+      ? (file.original?.source ?? file.source)
+      : isAbsolute(path)
+        ? textIn(path)
+        : undefined;
+    return source?.split('\n')[line - 1];
   }
 
   /** What the programmer wrote at a site. */
@@ -189,6 +202,14 @@ export class Loader {
     const file = this.fileOf(site);
     const [, start, end] = file.sites[site - file.siteBase]!;
     return file.source.slice(start, end);
+  }
+}
+
+function textIn(path: string): string | undefined {
+  try {
+    return readFileSync(path, 'utf8');
+  } catch {
+    return undefined;
   }
 }
 

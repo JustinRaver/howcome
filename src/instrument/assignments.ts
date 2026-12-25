@@ -47,7 +47,9 @@ export function reference(
       }),
       write: (code) => {
         const target = `${writeSite()},${g.decision},this,${g.thisOrigin()},${key}`;
-        return { c: `${h}.superWrite(${target},super[${key}]=${code.c},${code.o})`, o };
+        const given = g.fn.temporary();
+        const checked = `${h}.superValue(${g.decision},${code.c},${given}=${code.o})`;
+        return { c: `${h}.superWrite(${target},super[${key}]=${checked},${given})`, o };
       },
     };
   }

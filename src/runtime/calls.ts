@@ -1,9 +1,9 @@
 import { typeError, thrownBy } from './messages.js';
 import { types } from 'node:util';
-import { CallFlag, EventKind } from '../trace/kinds.js';
+import { CallFlag, EventKind, type ThrowWay } from '../trace/kinds.js';
 import { restoreAssertMessage } from './assertions.js';
 import { type EscapedError, type Frame, isObject, NO_TRIGGER } from './core.js';
-import { type Cell, newCell, shadowOf } from './heap.js';
+import { type Cell, newCell, type Shadow, shadowOf, StepCell } from './heap.js';
 import { SafeMap } from './safe.js';
 import { Literals, type SpreadValues } from './literals.js';
 import { Trust, Trusted } from './trust.js';
@@ -76,6 +76,7 @@ export class Calls extends Literals {
     args: unknown[],
     origins: number[],
     flags: number,
+    element = -1,
   ): Frame {
     const isConstruct = (flags & CallFlag.Construct) !== 0;
     if (typeof fn !== 'function' || (isConstruct && !this.canConstruct(fn)))
@@ -83,7 +84,11 @@ export class Calls extends Literals {
     this.lookAt(self, args);
     const target = isConstruct ? this.constructorSite(fn as object) : this.siteOf(fn as object);
     const kind = target > 0 ? EventKind.Call : EventKind.NativeCall;
-    const list = this.list([flags, so, origins.length], origins);
+    const isBuiltin = target <= 0 && this.trustIn(this.heap.shadow(fn), fn) !== Trust.Keeps;
+    const list = this.list(
+      [isBuiltin ? flags | CallFlag.Builtin : flags, so, origins.length],
+      element < 0 ? origins : [...origins, element],
+    );
     const id = this.log.write(kind, s, d, fo, 0, list, undefined);
     this.log.open(id);
     const frame: Frame = {
@@ -183,6 +188,7 @@ export class Calls extends Literals {
     let origins: number[] = [];
     this.flatten(flat, args, origins);
     if (typeof fn !== 'function' && isApplied(flat)) this.refuse(s, d, fo, thrownBy(fn, args, false));
+    let flags = 0;
     // `call`, `apply` and bound functions are looked through, so that recorded functions are entered directly.
     for (;;) {
       if (fn === functionCall && typeof self === 'function') {
@@ -190,6 +196,7 @@ export class Calls extends Literals {
         fo = so;
         self = args.shift();
         so = origins.shift() ?? 0;
+        flags = CallFlag.Unwrapped;
       } else if (fn === functionApply && typeof self === 'function' && this.canUnpack(args[1])) {
         fn = self;
         fo = so;
@@ -198,6 +205,7 @@ export class Calls extends Literals {
         const list = args[1];
         origins = list ? this.originsOf(list, origins[1]!, s, d) : [];
         args = list ? arrayFrom(list) : [];
+        flags = CallFlag.Unwrapped;
       } else {
         const bound = typeof fn === 'function' ? shadowOf(fn)?.bound : null;
         if (!bound) break;
@@ -206,7 +214,7 @@ export class Calls extends Literals {
         origins = [...bound.origins, ...origins];
       }
     }
-    return this.prepare(s, d, self, so, fn, fo, args, origins, 0);
+    return this.prepare(s, d, self, so, fn, fo, args, origins, flags);
   }
 
   private canUnpack(list: unknown): list is unknown[] | null | undefined {
@@ -231,15 +239,40 @@ export class Calls extends Literals {
     return this.prepare(s, d, undefined, 0, fn, fo, args, origins, CallFlag.Construct);
   }
 
-  /** Calls a function on behalf of a builtin, for example the callback of `map`. */
+  /** Calls a function on behalf of a builtin, such as the callback of `then`. */
   invoke(caller: Frame, fn: unknown, fo: number, self: unknown, args: unknown[], origins: number[]): unknown {
+    const frame = this.callback(caller, fn, fo, self, args, origins);
+    return this.done(frame, apply(this.f as () => unknown, this.self, this.a));
+  }
+
+  /**
+   * Prepares such a call, for example of the callback of `map` for the element at a position. The models of arrays
+   * apply it themselves, because recursion through them must not need more stack than necessary.
+   */
+  callback(
+    caller: Frame,
+    fn: unknown,
+    fo: number,
+    self: unknown,
+    args: unknown[],
+    origins: number[],
+    element = -1,
+  ): Frame {
     const bound = typeof fn === 'function' ? shadowOf(fn)?.bound : null;
     if (bound) {
       const all = [...bound.args, ...args];
-      return this.invoke(caller, bound.fn, bound.origin, bound.self, all, [...bound.origins, ...origins]);
+      return this.callback(
+        caller,
+        bound.fn,
+        bound.origin,
+        bound.self,
+        all,
+        [...bound.origins, ...origins],
+        element,
+      );
     }
-    const frame = this.prepare(caller.site, caller.id, self, 0, fn, fo, args, origins, CallFlag.Callback);
-    return this.done(frame, apply(this.f as () => unknown, this.self, this.a));
+    const flags = element < 0 ? CallFlag.Callback : CallFlag.Callback | CallFlag.Element;
+    return this.prepare(caller.site, caller.id, self, 0, fn, fo, args, origins, flags, element);
   }
 
   done(frame: Frame, value: unknown): unknown {
@@ -268,6 +301,8 @@ export class Calls extends Literals {
   /** Notes what a call of unrecorded code means for the objects that took part in it. */
   private settleObjects(frame: Frame, value: unknown, isNew: boolean): void {
     const { trust, id, self, args } = frame;
+    notePassed(self);
+    for (let i = 0; i < args.length; i++) notePassed(args[i]);
     if (trust >= Trust.Changes) this.heap.epoch++;
     // A builtin that keeps nothing has changed them now or never.
     if (trust === Trust.Changes) {
@@ -305,49 +340,66 @@ export class Calls extends Literals {
   /** The source text of a site; set by the loader. */
   codeAt: (site: number) => string = () => '';
 
+  // These two are around every callback of a builtin, so they do all the work in one frame of the stack.
   private readonly runOutside = (): unknown => {
     const frame = this.outside!;
-    const { fn, self, args } = frame;
-    const shadow = this.heap.shadow(fn as object);
-    if (shadow.model === null) shadow.model = this.models.get(fn) ?? false;
+    const { native, nativeTrust } = this;
+    const shadow = this.heap.shadow(frame.fn as object);
+    if (shadow.model === null) shadow.model = this.models.get(frame.fn) ?? false;
     const model = shadow.model as Model | false;
-    return this.guard(frame, model, () =>
-      model ? model(this, frame) : apply(fn as () => unknown, self, args),
-    );
+    this.goOutside(frame, shadow, !model);
+    try {
+      const value = model ? model(this, frame) : apply(frame.fn as () => unknown, frame.self, frame.args);
+      this.nativeTrust = nativeTrust;
+      return value;
+    } catch (error) {
+      this.failedOutside(frame, error, native, nativeTrust, !!model);
+      throw error;
+    }
   };
 
   private readonly constructOutside = constructorThat((): object => {
     const frame = this.outside!;
-    const { fn, args } = frame;
-    const model = this.constructors.get(fn) ?? null;
-    return this.guard(frame, model, () =>
-      model ? model(this, frame) : construct(fn as new () => object, args),
-    ) as object;
-  });
-
-  private guard(frame: Frame, model: Model | false | null, run: () => unknown): unknown {
     const { native, nativeTrust } = this;
-    this.native = frame.id;
-    const shadow = this.heap.shadow(frame.fn as object);
-    if (shadow.trust === Trust.Unknown) shadow.trust = this.trustOf(frame.fn as object);
-    this.nativeTrust = shadow.trust;
-    if (!model) this.handOver(frame, shadow.trust);
-    this.moved = 0;
+    const model = this.constructors.get(frame.fn) ?? null;
+    this.goOutside(frame, this.heap.shadow(frame.fn as object), !model);
     try {
-      const value = run();
+      const value = model ? model(this, frame) : construct(frame.fn as new () => object, frame.args);
       this.nativeTrust = nativeTrust;
-      return value;
+      return value as object;
     } catch (error) {
-      this.nativeTrust = nativeTrust;
-      // The builtin may have done a part of its work, which the model has not noted.
-      if (model) this.handOver(frame, Trust.Changes);
-      this.settleObjects(frame, undefined, false);
-      this.native = native;
-      this.moved = 0;
-      restoreAssertMessage(error, () => this.codeAt(frame.site));
-      if (this.thrownAt(error) <= frame.id) this.throws(frame.site, frame.decision, error, 0, frame.id);
+      this.failedOutside(frame, error, native, nativeTrust, !!model);
       throw error;
     }
+  });
+
+  private goOutside(frame: Frame, shadow: Shadow, isUnknown: boolean): void {
+    this.native = frame.id;
+    this.nativeTrust = this.trustIn(shadow, frame.fn as object);
+    if (isUnknown) this.handOver(frame, shadow.trust);
+    this.moved = 0;
+  }
+
+  private failedOutside(
+    frame: Frame,
+    error: unknown,
+    native: number,
+    nativeTrust: Trust,
+    hasModel: boolean,
+  ): void {
+    this.nativeTrust = nativeTrust;
+    // The builtin may have done a part of its work, which the model has not noted.
+    if (hasModel) this.handOver(frame, Trust.Changes);
+    this.settleObjects(frame, undefined, false);
+    this.native = native;
+    this.moved = 0;
+    restoreAssertMessage(error, () => this.codeAt(frame.site));
+    if (this.thrownAt(error) <= frame.id) this.throws(frame.site, frame.decision, error, 0, frame.id);
+  }
+
+  private trustIn(shadow: Shadow, fn: object): Trust {
+    if (shadow.trust === Trust.Unknown) shadow.trust = this.trustOf(fn);
+    return shadow.trust;
   }
 
   /** What a function may do. A recorded class without a constructor runs the one that it inherits. */
@@ -560,6 +612,7 @@ export class Calls extends Literals {
     this.leave(entry, false);
     this.current = entry;
     this.pending = null;
+    this.setterOrigin = 0;
     this.settleError(error);
     return this.log.write(EventKind.Catch, s, d, this.thrownAt(error), 0, 0, error);
   }
@@ -574,14 +627,20 @@ export class Calls extends Literals {
   }
 
   /** A promise was rejected without a `throw` in recorded code. */
-  noteRejection(frame: Frame, error: unknown, cause: number): void {
-    this.throws(frame.site, frame.decision, error, cause, frame.id);
+  noteRejection(frame: Frame, error: unknown, cause: number, way: ThrowWay): void {
+    this.throws(frame.site, frame.decision, error, cause, frame.id, way);
   }
 
   /** The error of a promise executor is not settled when the constructor returns: it rejects the promise. */
   keepEscaped(error: unknown): void {
     this.rejected.push({ id: this.thrownAt(error), error });
   }
+}
+
+/** An iterator that a builtin got may have moved on. */
+function notePassed(value: unknown): void {
+  const cell = isObject(value) ? shadowOf(value)?.cell : null;
+  if (cell instanceof StepCell) cell.passed();
 }
 
 const functionCall = Function.prototype.call;

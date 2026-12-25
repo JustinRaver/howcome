@@ -36,7 +36,7 @@ Options for questions:
   --lines <number>      source lines in an answer (default 16)
   --failure <number>    which failure, when there are several (default 1)
   --all                 list all values
-  --process <number>    which process a '#123' belongs to, when there are several`;
+  --process <number>    ask about this process, when there are several`;
 
 interface Options {
   json: boolean;
@@ -113,6 +113,7 @@ function parseLocation(text: string | undefined): Location {
 function openRun(options: Options, isJustRecorded = false): Run {
   const root = process.cwd();
   const run = new Run(lastRun(root), isJustRecorded ? null : readSkipped(root), SELF);
+  run.process = options.process;
   if (options.lines) for (const investigation of run.all) investigation.lines = options.lines;
   return run;
 }

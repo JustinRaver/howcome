@@ -8,6 +8,8 @@ import type { TraceFile } from '../trace/format.js';
 export interface Arms {
   yes: Node[];
   no: Node[];
+  /** Parts that only some of the ways through the other arm skip. */
+  unsure?: Set<Node>;
 }
 
 /** Names that a piece of code may change. */
@@ -18,6 +20,8 @@ export interface Changes {
   properties: Set<string>;
   /** Variables and properties that hold an object whose contents the code changes, as in `list.push(x)`. */
   contents: Set<Binding | string>;
+  /** The same with the expression for the object; the key is null when its contents change in another way. */
+  members: { key: string | null; object: Node }[];
   throws: boolean;
 }
 
@@ -168,9 +172,15 @@ export class SourceFile {
       case 'IfStatement': {
         const yes: Node[] = [node.consequent];
         const no: Node[] = node.alternate ? [node.alternate] : [];
-        if (jumps(node.consequent)) no.push(...this.following(node));
-        if (node.alternate && jumps(node.alternate)) yes.push(...this.following(node));
-        return { yes, no };
+        const unsure = new Set<Node>();
+        const skippedBy = (arm: Node): Node[] => {
+          const skipped = this.skippedByJumps(node, arm);
+          if (!alwaysJumps(arm)) for (const part of skipped) unsure.add(part);
+          return skipped;
+        };
+        no.push(...skippedBy(node.consequent));
+        if (node.alternate) yes.push(...skippedBy(node.alternate));
+        return { yes, no, unsure };
       }
       case 'WhileStatement':
         return { yes: [node.body], no: [] };
@@ -190,12 +200,41 @@ export class SourceFile {
     }
   }
 
-  /** The statements that run after `node` when it ends normally, up to the end of its function. */
-  private following(node: Node): Node[] {
+  /** The statements after `node` that do not run when `arm`, a part of it, jumps over them. */
+  private skippedByJumps(node: Node, arm: Node): Node[] {
+    const skipped = new Set<Node>();
+    for (const jump of jumpsIn(arm)) {
+      const end = this.endOfJump(jump);
+      if (end.start <= node.start && end !== node)
+        for (const part of this.following(node, end)) skipped.add(part);
+    }
+    return [...skipped];
+  }
+
+  /** The loop, function or other node behind which (or in whose next round) the program goes on after a jump. */
+  private endOfJump(jump: Node): Node {
+    const label = 'label' in jump && jump.label ? jump.label.name : null;
+    for (let at = jump; ;) {
+      const parent = this.parents.get(at);
+      if (!parent || isFunction(at)) return at;
+      if (jump.type === 'ThrowStatement') {
+        if (parent.type === 'TryStatement' && parent.handler && parent.block === at) return parent;
+      } else if (jump.type !== 'ReturnStatement') {
+        if (label) {
+          if (parent.type === 'LabeledStatement' && parent.label.name === label) return parent;
+        } else if (LOOPS.has(parent.type)) return parent;
+        else if (jump.type === 'BreakStatement' && parent.type === 'SwitchStatement') return parent;
+      }
+      at = parent;
+    }
+  }
+
+  /** The statements that run after `node` when it ends normally, up to the end of a node around it. */
+  private following(node: Node, end: Node): Node[] {
     const result: Node[] = [];
     for (let at = node; ;) {
       const parent = this.parents.get(at);
-      if (!parent || isFunction(at) || at.type === 'Program') return result;
+      if (!parent || at === end) return result;
       const list = this.listOf(parent);
       if (list) result.push(...list.slice(list.indexOf(at) + 1));
       at = parent;
@@ -212,6 +251,7 @@ export class SourceFile {
         bindings: new Set(),
         properties: new Set(),
         contents: new Set(),
+        members: [],
         throws: false,
         followed: new Set(),
       };
@@ -239,12 +279,20 @@ export class SourceFile {
   }
 
   private collectChanges(node: Node, into: Changes): void {
+    const addProperty = (key: string, object: Node): void => {
+      into.properties.add(key);
+      into.members.push({ key, object });
+    };
+    const addContents = (object: Node): void => {
+      into.contents.add(this.holder(object) ?? '');
+      into.members.push({ key: null, object });
+    };
     const target = (pattern: Node): void => {
       if (pattern.type === 'MemberExpression') {
         const { property } = pattern;
-        if (!pattern.computed && property.type === 'Identifier') into.properties.add(property.name);
-        else if (property.type === 'PrivateIdentifier') into.properties.add(`#${property.name}`);
-        else into.contents.add(this.holder(pattern.object) ?? '');
+        if (!pattern.computed && property.type === 'Identifier') addProperty(property.name, pattern.object);
+        else if (property.type === 'PrivateIdentifier') addProperty(`#${property.name}`, pattern.object);
+        else addContents(pattern.object);
         return;
       }
       for (const name of patternNames(pattern)) {
@@ -259,8 +307,7 @@ export class SourceFile {
     else if (node.type === 'UnaryExpression' && node.operator === 'delete') target(node.argument);
     else if (node.type === 'CallExpression' && node.callee.type === 'MemberExpression') {
       const { object, property } = node.callee;
-      if (property.type === 'Identifier' && MUTATORS.has(property.name))
-        into.contents.add(this.holder(object) ?? '');
+      if (property.type === 'Identifier' && MUTATORS.has(property.name)) addContents(object);
     } else if (node.type === 'CallExpression' && node.callee.type === 'Identifier') {
       const called = this.bindings.get(node.callee)?.value;
       if (called && isFunction(called) && !into.followed.has(called)) {
@@ -272,9 +319,18 @@ export class SourceFile {
   }
 }
 
-function jumps(node: Node): boolean {
-  if (/^(Return|Throw|Break|Continue)Statement$/.test(node.type)) return true;
-  if (isFunction(node) || /Expression$/.test(node.type)) return false;
-  for (const child of children(node)) if (jumps(child)) return true;
-  return false;
+const JUMP = /^(Return|Throw|Break|Continue)Statement$/;
+
+function* jumpsIn(node: Node): Generator<Node> {
+  if (JUMP.test(node.type)) yield node;
+  else if (!isFunction(node) && !/Expression$/.test(node.type))
+    for (const child of children(node)) yield* jumpsIn(child);
+}
+
+function alwaysJumps(node: Node): boolean {
+  if (JUMP.test(node.type)) return true;
+  if (node.type === 'BlockStatement') return node.body.some(alwaysJumps);
+  return (
+    node.type === 'IfStatement' && !!node.alternate && [node.consequent, node.alternate].every(alwaysJumps)
+  );
 }

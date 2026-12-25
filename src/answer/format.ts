@@ -72,17 +72,16 @@ export class Formatter {
       case ObjectKind.Function:
         return state.className || 'a function';
       case ObjectKind.Date: {
-        const time = state.named.get('time')?.value?.payload ?? NaN;
+        const time = state.named.get('time')?.value?.payload;
+        if (time === undefined) return 'a Date';
         return Number.isNaN(time) ? 'Invalid Date' : `Date ${new Date(time).toISOString()}`;
       }
       case ObjectKind.RegExp:
-        return shorten(
-          this.graph.trace.strings[state.named.get('source')?.value?.payload ?? 0] ?? 'a RegExp',
-          most,
-        );
+        return shorten(this.graph.trace.stringOf(state.named.get('source')?.value) ?? 'a RegExp', most);
       case ObjectKind.Error: {
         const message = this.graph.trace.stringOf(state.named.get('message')?.value);
-        return shorten(`${state.className || 'Error'}: ${message ?? ''}`, most);
+        const name = state.className || 'Error';
+        return message === null ? name : shorten(`${name}: ${message}`, most);
       }
       case ObjectKind.Promise:
         return 'a Promise';
@@ -106,6 +105,7 @@ export class Formatter {
     depth: number,
   ): string {
     const prefix = state.className && state.className !== 'Array' ? `${state.className} ` : '';
+    if (Number.isNaN(state.size)) return `${prefix}[…]`;
     if (depth > 1 || !state.isKnown) return `${prefix}[${counted(state.size, 'element')}]`;
     return prefix + this.list('[', ']', state.size, (i) => slot(state.elements[i]), state.size, most);
   }

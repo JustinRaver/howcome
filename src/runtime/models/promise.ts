@@ -1,5 +1,5 @@
 import { types } from 'node:util';
-import { EventKind } from '../../trace/kinds.js';
+import { EventKind, ThrowWay } from '../../trace/kinds.js';
 import { type Frame, isObject } from '../core.js';
 import { type Cell, newCell, newSlots, shadowOf } from '../heap.js';
 import type { Modules } from '../modules.js';
@@ -45,7 +45,7 @@ function attach(r: Modules, frame: Frame, onValue: number, onError: number): unk
     return value;
   };
   const rejected = (error: unknown): unknown => {
-    if (r.thrownAt(error) === 0) r.noteRejection(frame, error, frame.selfOrigin);
+    if (r.thrownAt(error) === 0) r.noteRejection(frame, error, frame.selfOrigin, ThrowWay.Rejected);
     if (typeof frame.args[onError] !== 'function') throw error;
     r.settleError(error);
     return finish(runLater(r, frame, onError, error, r.thrownAt(error)));
@@ -87,7 +87,7 @@ function watchResolve(r: Modules, resolve: Callback, cell: Cell): void {
 function watchReject(r: Modules, reject: Callback): void {
   r.heap.shadow(reject).model = (_r: unknown, frame: Frame): unknown => {
     const { 0: error } = frame.args;
-    if (r.thrownAt(error) === 0) r.noteRejection(frame, error, frame.origins![0] ?? 0);
+    if (r.thrownAt(error) === 0) r.noteRejection(frame, error, frame.origins![0] ?? 0, ThrowWay.Rejects);
     return apply(reject, frame.self, frame.args as [unknown]);
   };
 }
@@ -140,6 +140,27 @@ const combineSettled: Combine = (r, value, inputs, origins, call) => {
   });
 };
 
+/** Which input of `race` or `any` came first; -1 as long as that is not known. */
+function firstSettled(r: Modules, inputs: unknown[], isAny: boolean): { position: number } {
+  const first = { position: -1 };
+  // Asking an object with a `then` of its own would run that a second time.
+  const isThenable = (one: unknown): boolean =>
+    isObject(one) && !types.isPromise(one) && (types.isProxy(one) || 'then' in one);
+  if (inputs.some(isThenable)) return first;
+  inputs.forEach((one, i) => {
+    const won = (): void => {
+      if (first.position < 0) first.position = i;
+    };
+    const lost = (error: unknown): void => {
+      if (isAny || first.position >= 0) r.settleError(error);
+      else won();
+    };
+    apply(promiseThen, types.isPromise(one) ? one : resolvePromise(one), [won, lost]);
+  });
+  return first;
+}
+const resolvePromise = Promise.resolve.bind(Promise);
+
 /** `all`, `allSettled`, `race` and `any`. */
 function combination(r: Modules, frame: Frame, combine: Combine | null): unknown {
   const made = apply(frame.fn as Callback, frame.self, frame.args as [unknown]) as object;
@@ -148,12 +169,12 @@ function combination(r: Modules, frame: Frame, combine: Combine | null): unknown
   const list = inputs.slice();
   const origins = elementOrigins(r, inputs);
   const cell = newCell(frame.id);
+  const first = combine ? null : firstSettled(r, list, frame.fn === Promise.any);
   cell.settle = (value) => {
-    if (combine) combine(r, value, list, origins, frame.id);
-    else
-      cell.origin =
-        list.map((one, i) => originOfInput(r, one, origins[i]!)).find((o) => o && r.fits(o, value)) ??
-        frame.id;
+    if (combine) return combine(r, value, list, origins, frame.id);
+    const position = first!.position;
+    const origin = position < 0 ? 0 : originOfInput(r, list[position], origins[position]!);
+    cell.origin = origin && r.fits(origin, value) ? origin : frame.id;
   };
   r.heap.shadow(made).cell = cell;
   return made;
@@ -199,7 +220,8 @@ export function installPromiseModels(recorder: Modules): void {
     return made;
   });
   model(Promise.reject, (r, frame) => {
-    if (r.thrownAt(frame.args[0]) === 0) r.noteRejection(frame, frame.args[0], frame.origins![0] ?? 0);
+    if (r.thrownAt(frame.args[0]) === 0)
+      r.noteRejection(frame, frame.args[0], frame.origins![0] ?? 0, ThrowWay.Rejects);
     return apply(frame.fn as Callback, frame.self, frame.args as [unknown]);
   });
   model(Promise.withResolvers, (r, frame) => {

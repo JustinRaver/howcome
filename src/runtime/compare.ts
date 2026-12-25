@@ -151,8 +151,13 @@ export class Comparison {
   /** Whether a property that does not exist now should exist. */
   private wasThere(shadow: Shadow, name: PropertyKey, row: number): boolean {
     const origin = this.originOf(shadow, name);
-    if (origin >= this.momentOf(shadow)) return this.heap.log.kindOf(origin) !== EventKind.Delete;
+    if (origin >= this.momentOf(shadow)) return !this.isDeletion(origin);
     return row >= 0;
+  }
+
+  /** The value of a deletion is `undefined`, but a property with that value is another thing. */
+  private isDeletion(origin: number): boolean {
+    return origin > 0 && this.heap.log.kindOf(origin) === EventKind.Delete;
   }
 
   private isKnown(shadow: Shadow, name: PropertyKey, now: PropertyDescriptor, row: number): boolean {
@@ -160,7 +165,8 @@ export class Comparison {
     if (isReference(now.value)) this.inside.push(now.value);
     const origin = this.originOf(shadow, name);
     // What was stored after the description, or came from somewhere else in an array, must fit its origin.
-    if (origin >= this.momentOf(shadow) || shadow.isMoved) return this.recalls(origin, now.value);
+    if (origin >= this.momentOf(shadow) || shadow.isMoved)
+      return this.recalls(origin, now.value) && !this.isDeletion(origin);
     return row >= 0 && this.isRow(row, now.value);
   }
 

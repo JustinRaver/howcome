@@ -2,11 +2,12 @@ import { relative } from 'node:path';
 import type { Node } from '../instrument/scope.js';
 import { SiteKind } from '../instrument/sites.js';
 import type { TraceFile } from '../trace/format.js';
-import { EventKind } from '../trace/kinds.js';
+import { EventKind, ThrowWay } from '../trace/kinds.js';
 import { type Cause, type Explainer, lineOf } from './explain.js';
+import { type Fact, say } from './facts.js';
 import { oneLine, shorten } from './format.js';
 import type { EdgeKind, Graph } from './graph.js';
-import type { Notes } from './notes.js';
+import type { Notes, Stated } from './notes.js';
 
 /** One line of the answer: a source line and what happened there. */
 export interface Row {
@@ -30,6 +31,7 @@ interface Draft extends Row {
 }
 
 const MOST_NOTES = 3;
+const NOTHING: Fact = { kind: 'nothing' };
 
 export class RowBuilder {
   constructor(
@@ -106,8 +108,16 @@ export class RowBuilder {
     const here = new Set(causes.map((c) => c.id));
     const notes: string[] = [];
     const telling = new Set<string>();
+    const facts: Stated[] = [];
+    const rejecting = new Set(
+      causes
+        .filter((c) => c.id > 0 && trace.kind(c.id) === EventKind.Throw && trace.c(c.id) === ThrowWay.Rejects)
+        .map((c) => trace.b(c.id)),
+    );
     for (const cause of causes) {
       const { id } = cause;
+      // `reject(error)` is told as the end of the promise; what the call itself returned does not matter.
+      if (rejecting.has(id)) continue;
       if (cause.isAdded || this.isRedundant(id, here) || this.tellsMessage(id, causes)) continue;
       // A call that is on the line for its value and as the caller of another line is told once.
       if (
@@ -115,10 +125,11 @@ export class RowBuilder {
         causes.some((c) => c !== cause && c.id === id && c.edge?.mode !== 'run')
       )
         continue;
-      let note = this.rootNote(cause) ?? this.notes.note(id);
-      if (cause.edge?.mode === 'run' && id > 0) note = this.runNote(cause, note);
+      const fact = this.factOf(cause);
+      const note = say(fact);
       if (!note || notes.includes(note)) continue;
       if (id < 0 && (row.code.includes(note) || isQuotedIn(note, row.code))) continue;
+      facts.push({ event: id, parent: cause.parent?.id ?? 0, fact, note });
       // "x is undefined" says less than "x is undefined: the object has no x".
       const same = notes.findIndex((other) => other.startsWith(note) || note.startsWith(other));
       if (same >= 0) {
@@ -126,17 +137,23 @@ export class RowBuilder {
         continue;
       }
       notes.push(note);
-      if (this.notes.isTelling(id)) telling.add(note);
+      if (this.notes.isTelling(fact)) telling.add(note);
     }
     if (notes.length === 0 && causes.length > 0 && causes[0]!.edge) {
       const { id } = causes[0]!;
-      if (id > 0 && trace.kind(id) !== EventKind.Create) notes.push(this.notes.note(id));
+      if (id > 0 && trace.kind(id) !== EventKind.Create) {
+        const fact = this.notes.fact(id);
+        notes.push(say(fact));
+        facts.push({ event: id, parent: causes[0]!.parent?.id ?? 0, fact, note: say(fact) });
+      }
     }
     const kept = notes.filter(Boolean);
     while (kept.length > MOST_NOTES) {
       const plain = kept.findLastIndex((note) => !telling.has(note));
       kept.splice(plain > 0 ? plain : MOST_NOTES, 1);
     }
+    if (this.notes.onFact)
+      for (const stated of facts) if (kept.includes(stated.note)) this.notes.onFact(stated);
     return kept;
   }
 
@@ -163,42 +180,32 @@ export class RowBuilder {
     }
   }
 
-  private runNote(cause: Cause, note: string): string {
-    const { trace } = this.graph;
+  private factOf(cause: Cause): Fact {
     const { id, edge } = cause;
-    if (trace.kind(id) === EventKind.Call) return this.notes.startNote(id);
-    if (edge!.kind !== 'omission') return note;
-    const parent = cause.parent!.id;
-    const definition = parent > 0 ? this.changedName(id, parent) : '';
-    return `${note}, so ${definition || 'the value'} was not changed here`;
-  }
-
-  /** Name of the variable or property that a skipped piece of code would have changed. */
-  private changedName(branch: number, use: number): string {
-    const kind = this.graph.trace.kind(use);
-    if (kind === EventKind.Read || kind === EventKind.ReadComputed) {
-      const key = this.notes.keyOf(use);
-      const node = this.graph.node(branch);
-      const source = this.graph.source(this.graph.trace.fileOfSite(this.graph.trace.siteId(branch))!);
-      const arms = node && source.arms(node);
-      if (arms && [...arms.yes, ...arms.no].some((part) => source.changes(part).properties.has(key)))
-        return key;
-    }
-    return '';
+    const root = this.rootFact(cause);
+    if (id < 0 || edge?.mode !== 'run') return root ?? this.notes.fact(id);
+    if (this.graph.trace.kind(id) === EventKind.Call) return this.notes.startFact(id);
+    const fact = root ?? this.notes.fact(id);
+    if (edge.kind !== 'omission') return fact;
+    return { kind: 'skipped', decision: fact, what: edge.skips ?? null };
   }
 
   /** For an exception, the first row names the value that broke the operation. */
-  private rootNote(cause: Cause): string | null {
+  private rootFact(cause: Cause): Fact | null {
     const { id, edge } = cause;
     const { trace } = this.graph;
     if (id < 0 || trace.kind(id) !== EventKind.Throw || this.graph.isOverflow(id)) return null;
     const call = trace.b(id);
-    if (call) return trace.has(call) ? `${this.notes.callText(call, 80)} threw` : null;
+    if (call) {
+      if (!trace.has(call)) return null;
+      const fact = this.notes.fact(id);
+      return fact.kind === 'throws' ? { kind: 'call threw', text: this.notes.callText(call, 80) } : fact;
+    }
     const operand = trace.a(id);
     // On the same line, the note of the operand itself tells more.
-    if (cause.children.some((c) => c.id === operand && c.line === cause.line) && operand > 0) return '';
+    if (cause.children.some((c) => c.id === operand && c.line === cause.line) && operand > 0) return NOTHING;
     const siteKind = trace.siteKind(id);
-    if (siteKind === SiteKind.Throw) return edge ? this.notes.note(id) : '';
+    if (siteKind === SiteKind.Throw) return edge ? this.notes.fact(id) : NOTHING;
     if (operand === 0) return null;
     const node = this.graph.node(id);
     const file = trace.fileOfSite(trace.siteId(id));
@@ -208,7 +215,7 @@ export class RowBuilder {
         ? shorten(oneLine(file.source.slice(culprit.start, culprit.end)), 50)
         : trace.extra(id).t;
     const value = this.notes.format.origin(operand, id);
-    return name && name !== value ? `${name} is ${value}` : '';
+    return name && name !== value ? { kind: 'value', name, value, isNullKept: false } : NOTHING;
   }
 }
 

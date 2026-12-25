@@ -25,6 +25,12 @@ export class Failures {
     return isModule && recorder.isLoading ? 0 : recorder.throwStatement(error);
   }
 
+  /** The site of the recorded code that an error came out of; 0 when it is not known. */
+  siteOf(error: unknown): number {
+    const id = this.recorder.thrownAt(error);
+    return id && this.recorder.log.siteOf(id);
+  }
+
   list(): Failure[] {
     if (this.crash) return [this.crash];
     const { escaped, swallowed } = this.recorder;

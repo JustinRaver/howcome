@@ -1,12 +1,12 @@
 import type { Binding, Node } from '../instrument/scope.js';
 import { SiteKind } from '../instrument/sites.js';
-import { EventKind, Tag } from '../trace/kinds.js';
-import { type Graph, lastBefore } from './graph.js';
-import type { SourceFile } from './source.js';
+import { EventKind, ObjectKind, Tag } from '../trace/kinds.js';
+import { type Edge, type Graph, lastBefore } from './graph.js';
+import type { Arms, SourceFile } from './source.js';
 
 interface BranchSite {
   siteId: number;
-  arms: { yes: Node[]; no: Node[] };
+  arms: Arms;
 }
 
 interface Outcomes {
@@ -21,6 +21,10 @@ interface BranchIndex {
   byHolder: Map<Binding | string, BranchSite[]>;
 }
 
+/** Whether skipped code would have changed what is asked for; `maybe` when the source does not tell the object. */
+type Verdict = 'yes' | 'maybe' | 'no';
+type Omission = Edge & { kind: 'omission' };
+
 /** Skipped changes that are listed per decision, latest first. */
 const MOST_OMISSIONS = 40;
 
@@ -33,6 +37,8 @@ const STORES = new Set<EventKind>([
   EventKind.Call,
   EventKind.NativeCall,
 ]);
+const LOOPS = /^(While|DoWhile|For|ForOf|ForIn)Statement$/;
+const COLLECTIONS = new Set<ObjectKind>([ObjectKind.Array, ObjectKind.Map, ObjectKind.Set]);
 const DECIDES = new Set<SiteKind>([
   SiteKind.If,
   SiteKind.Loop,
@@ -93,7 +99,7 @@ export class Omissions {
    * Decisions between `definition` and `use` whose other outcome could have stored another value. They explain
    * values that are wrong because something did not happen.
    */
-  ofVariable(definition: number, use: number): number[] {
+  ofVariable(definition: number, use: number): Omission[] {
     const { trace } = this.graph;
     if (definition === 0 || !trace.has(use)) return [];
     if (definition > 0 && !trace.has(definition)) return [];
@@ -108,7 +114,38 @@ export class Omissions {
     if (!binding) return [];
     const sites = this.branchIndex().byBinding.get(binding);
     const from = definition > 0 ? definition : this.startOfVariable(source, binding, use);
-    return this.skipped(sites, from, use, (part, of) => of.changes(part).bindings.has(binding));
+    const changesIt = (part: Node, of: SourceFile): Verdict =>
+      of.changes(part).bindings.has(binding) ? 'yes' : 'no';
+    const found = this.skipped(sites, from, use, changesIt, binding.name);
+    // The same variable of another call or of another round is not this one.
+    const scope = binding.scope.node;
+    const home = this.homeOf(use, source, scope);
+    for (const edge of found)
+      if (home === null || this.homeOf(edge.to, source, scope) !== home) delete edge.skips;
+    return found;
+  }
+
+  /** The call or the round of a loop that made the variables of a scope for an event; 0 for those of the file. */
+  private homeOf(id: number, source: SourceFile, scope: Node): number | null {
+    const { trace } = this.graph;
+    const isAround = (node: Node | undefined): boolean =>
+      !!node && node.start <= scope.start && node.end >= scope.end;
+    for (let at = id; at > 0;) {
+      const next = trace.decision(at);
+      if (next <= 0) return 0;
+      if (!trace.has(next)) return null;
+      const isHere = trace.fileOfSite(trace.siteId(at)) === source.file;
+      const node = isHere ? this.graph.node(at) : undefined;
+      if (ENTERS.has(trace.kind(next))) {
+        const owner = node && source.enclosingFunction(node);
+        if (owner && owner.type !== 'Program' && isAround(owner)) return next;
+      } else if (trace.fileOfSite(trace.siteId(next)) === source.file) {
+        const loop = this.graph.node(next);
+        if (loop && LOOPS.test(loop.type) && loop !== scope && isAround(loop)) return next;
+      }
+      at = next;
+    }
+    return 0;
   }
 
   /** A variable that starts with a literal has no event of its own: the call of its function is close enough. */
@@ -123,9 +160,72 @@ export class Omissions {
   }
 
   /** The same for a property that was read: decisions that kept it from being written. */
-  ofProperty(key: string, since: number, use: number): number[] {
+  ofProperty(key: string, object: number, since: number, use: number): Omission[] {
     const sites = this.branchIndex().byProperty.get(key);
-    return this.skipped(sites, since, use, (part, of) => of.changes(part).properties.has(key));
+    return this.skipped(sites, since, use, (part, of) => this.changesMember(part, of, key, object, use), key);
+  }
+
+  /** Whether code changes a property of an object, or its contents when `key` is null. */
+  private changesMember(
+    part: Node,
+    of: SourceFile,
+    key: string | null,
+    object: number,
+    moment: number,
+  ): Verdict {
+    // Only these have the methods that the source shows; other classes can call anything `push` or `sort`.
+    const isBuiltin = COLLECTIONS.has(this.graph.objects.kindOf(object));
+    let verdict: Verdict = 'no';
+    for (const member of of.changes(part).members) {
+      if (member.key !== key) continue;
+      const known = this.objectsIn(member.object, of, moment);
+      if (known === null) verdict = 'maybe';
+      else if (known.has(object)) {
+        if (known.size === 1 && (key !== null || isBuiltin)) return 'yes';
+        verdict = 'maybe';
+      }
+    }
+    return verdict;
+  }
+
+  /** The objects that an expression stood for until some moment; null when that is not known. */
+  private objectsIn(node: Node, source: SourceFile, moment: number): Set<number> | null {
+    if (node.type === 'Identifier') {
+      const binding = source.bindings.get(node);
+      const events = binding ? this.valuesOf(source).get(binding) : undefined;
+      if (!events) return null;
+      const found = new Set<number>();
+      for (const id of events) if (id < moment && this.graph.objectId(id)) found.add(this.graph.objectId(id));
+      return found.size ? found : null;
+    }
+    if (node.type !== 'MemberExpression' || node.computed || node.property.type !== 'Identifier') return null;
+    const holders = this.objectsIn(node.object, source, moment);
+    if (!holders) return null;
+    const found = new Set<number>();
+    for (const holder of holders) {
+      const value = this.graph.objects.stateAt(holder, moment).named.get(node.property.name)?.value;
+      if (value?.tag !== Tag.Object) return null;
+      found.add(value.payload);
+    }
+    return found;
+  }
+
+  private readonly values = new Map<SourceFile, Map<Binding, number[]>>();
+  /** The events that gave a value to each variable of a file. */
+  private valuesOf(source: SourceFile): Map<Binding, number[]> {
+    let values = this.values.get(source);
+    if (!values) {
+      values = new Map();
+      this.values.set(source, values);
+      for (let i = 0; i < source.file.sites.length; i++) {
+        const siteId = source.file.siteBase + i;
+        const events = this.graph.eventsAt(siteId);
+        const name = events.length ? source.boundName(siteId) : null;
+        const binding = name && source.bindings.get(name);
+        if (binding) values.set(binding, [...(values.get(binding) ?? []), ...events]);
+      }
+    }
+    return values;
   }
 
   /** The first event with each object, usually the one that made it. */
@@ -164,35 +264,48 @@ export class Omissions {
   }
 
   /** Decisions that kept something from being added to or removed from an object. */
-  ofContents(object: number, moment: number): number[] {
+  ofContents(object: number, moment: number): Omission[] {
     const { byHolder } = this.branchIndex();
-    const found = new Set<number>();
+    const found = new Map<number, Omission>();
     const holders = this.holders(object);
     const start = this.firstUse.get(object) ?? moment;
     for (const holder of holders) {
-      const changesIt = (part: Node, of: SourceFile): boolean => of.changes(part).contents.has(holder);
-      for (const id of this.skipped(byHolder.get(holder), start, moment, changesIt)) found.add(id);
+      const changesIt = (part: Node, of: SourceFile): Verdict =>
+        of.changes(part).contents.has(holder) ? this.changesMember(part, of, null, object, moment) : 'no';
+      const name = typeof holder === 'string' ? holder : holder.name;
+      for (const edge of this.skipped(byHolder.get(holder), start, moment, changesIt, name))
+        if (!found.get(edge.to)?.skips) found.set(edge.to, edge);
     }
-    return [...found];
+    return [...found.values()];
   }
 
   private skipped(
     sites: BranchSite[] | undefined,
     from: number,
     to: number,
-    changesIt: (part: Node, of: SourceFile) => boolean,
-  ): number[] {
-    const found: number[] = [];
+    changesIt: (part: Node, of: SourceFile) => Verdict,
+    name: string,
+  ): Omission[] {
+    const found: Omission[] = [];
     for (const { siteId, arms } of sites ?? []) {
       const source = this.graph.source(this.graph.trace.fileOfSite(siteId)!);
       const { taken, avoided } = this.outcomes(siteId);
-      const add = (events: number[]): void => {
+      const add = (events: number[], parts: Node[]): void => {
+        const verdicts = parts.map((part) => {
+          const one = changesIt(part, source);
+          return one === 'yes' && arms.unsure?.has(part) ? 'maybe' : one;
+        });
+        const verdict = verdicts.find((one) => one === 'yes') ?? verdicts.find((one) => one === 'maybe');
+        if (!verdict) return;
         const last = lastBefore(events, to);
-        for (let i = last; i >= 0 && i > last - MOST_OMISSIONS && events[i]! > from; i--)
-          found.push(events[i]!);
+        for (let i = last; i >= 0 && i > last - MOST_OMISSIONS && events[i]! > from; i--) {
+          const edge: Omission = { to: events[i]!, kind: 'omission', mode: 'run' };
+          if (verdict === 'yes') edge.skips = name;
+          found.push(edge);
+        }
       };
-      if (arms.yes.some((part) => changesIt(part, source))) add(avoided);
-      if (arms.no.some((part) => changesIt(part, source))) add(taken);
+      add(avoided, arms.yes);
+      add(taken, arms.no);
     }
     return found;
   }

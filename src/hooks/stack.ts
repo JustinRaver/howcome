@@ -6,6 +6,8 @@ type Prepare = (error: Error, trace: NodeJS.CallSite[]) => unknown;
 
 /** Node's own limit. `RECORDED_FRAMES` leaves as many of the program after those of the recorder are gone. */
 const FRAMES = 10;
+/** The part of Node that runs the hooks of the loader. */
+const HOOKS_SCRIPT = 'node:internal/modules/customization_hooks';
 
 /**
  * Leaves the frames of the recorder out of stack traces. Node itself restores the positions of the original files
@@ -15,6 +17,8 @@ export function hideRecorderFrames(
   recorderFolder: string,
   isTranslated: (name: string) => boolean,
   onRead: (error: unknown) => void,
+  /** Whether the program has hooks of its own, whose frames belong in its traces. */
+  hasHooks: () => boolean,
 ): void {
   const holder = Error as unknown as { prepareStackTrace: Prepare };
   const standard = holder.prepareStackTrace;
@@ -23,6 +27,7 @@ export function hideRecorderFrames(
     onRead(error);
     const own = trace.filter((frame) => {
       const name = frame.getScriptNameOrSourceURL();
+      if (name === HOOKS_SCRIPT && !hasHooks()) return false;
       return !name?.startsWith(recorderFolder) && name !== RECORDER_SCRIPT;
     });
     if (own.length === 0) return standard(error, trace);
@@ -79,6 +84,15 @@ export interface Place {
   line: number;
   column: number;
 }
+
+/** Node adds where an `error` event was emitted when nothing listened to it. */
+export function addEmitter(error: unknown): void {
+  if (!(error instanceof Error)) return;
+  const symbol = Object.getOwnPropertySymbols(error).find((s) => s.description === ADDS_EMITTER);
+  const add = symbol && (error as unknown as Record<symbol, unknown>)[symbol];
+  if (typeof add === 'function') error.stack = String(add());
+}
+const ADDS_EMITTER = 'kEnhanceStackBeforeInspector';
 
 /** The first place in a stack trace; null when there is none. */
 export function firstPlace(error: unknown): Place | null {

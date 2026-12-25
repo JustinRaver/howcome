@@ -1,0 +1,332 @@
+/**
+ * What an answer states, as data. `Notes` finds the facts in the trace, `say` puts them into words, and
+ * `bench/truth` compares them with what the program does without howcome. Values are texts in the form of the answer.
+ */
+export type Fact =
+  | { kind: 'nothing' }
+  /** A variable, a parameter or a fixed name has a value. `isNullKept`: there is a default, and null does not use it. */
+  | { kind: 'value'; name: string; value: string; isNullKept: boolean }
+  | { kind: 'given'; name: string; value: string; by: string }
+  | { kind: 'not passed'; name: string; passed: number }
+  | { kind: 'declared'; name: string }
+  | { kind: 'fixed'; value: string }
+  /** What a template, a class or another expression gives. */
+  | { kind: 'gives'; value: string }
+  | { kind: 'function'; name: string }
+  | { kind: 'binary'; operator: string; a: string; b: string; value: string; hasThrown: boolean }
+  | { kind: 'unary'; operator: string; a: string; value: string; hasThrown: boolean }
+  | { kind: 'update'; from: string; to: string }
+  | { kind: 'read'; text: string; value: string; key?: string; isNullKept: boolean }
+  | { kind: 'deleted'; text: string; value: string; key: string }
+  /** The object has no such property, neither itself nor from its prototypes. */
+  | { kind: 'missing'; text: string; key: string; why: MissingReason }
+  | { kind: 'write'; target: string; value: string; given?: string; isEnvironment: boolean }
+  | { kind: 'entry'; key: string; value: string }
+  | { kind: 'member added'; value: string }
+  | { kind: 'attempt'; target: string; value: string; effect: 'setter' | 'proxy' | 'none' }
+  | { kind: 'part'; key: string; value: string }
+  | { kind: 'called'; text: string; value: string; isNew: boolean; outcome: Outcome }
+  | { kind: 'gave'; name: string; value: string; args: string[] }
+  | { kind: 'loads'; what: string }
+  | {
+      kind: 'native call';
+      text: string;
+      value: string;
+      isNew: boolean;
+      outcome: Outcome;
+      hint: Hint | null;
+    }
+  | { kind: 'search'; method: string; value: string; accepted: number; count: number; last: LastTest }
+  | { kind: 'creates'; value: string }
+  | { kind: 'returns'; value: string | null }
+  | { kind: 'branch'; how: BranchKind; value: string; isTrue: boolean; name: string }
+  | { kind: 'throws'; value: string }
+  | { kind: 'call threw'; text: string }
+  | { kind: 'rejects'; text: string }
+  | { kind: 'rejected' }
+  | { kind: 'stack is full'; calls: number }
+  /** A function was entered without a call in recorded code: what did it. */
+  | { kind: 'started'; by: string }
+  | { kind: 'item'; name: string | null; value: string; position: number }
+  | { kind: 'key of loop'; value: string }
+  | { kind: 'no more items'; count: number; isLoop: boolean }
+  /** Null when the promise was rejected with an error that is told elsewhere, or did not settle. */
+  | { kind: 'awaited'; value: string | null }
+  | { kind: 'yields'; value: string }
+  | { kind: 'sent'; value: string }
+  | { kind: 'deletes'; key: string; isEntry: boolean }
+  | { kind: 'changed'; what: string; value: string; reason: ChangeCause; call: string }
+  | { kind: 'caught'; value: string }
+  | { kind: 'case'; a: string; b: string; value: string }
+  | { kind: 'array'; value: string }
+  | { kind: 'prints'; value: string }
+  | { kind: 'started here'; text: string }
+  | { kind: 'started by'; name: string; args: string[] }
+  /** A decision that kept some code from running, with what that code would have changed when that is certain. */
+  | { kind: 'skipped'; decision: Fact; what: string | null };
+
+/** Whether a call ended, as far as the recording tells. */
+export type Outcome = 'returned' | 'threw' | 'open';
+export type BranchKind = 'if' | 'switch' | 'default' | 'optional' | 'logical' | 'loop';
+export type ChangeCause = 'unknown' | 'builtin' | 'memory' | 'proxy';
+
+export type MissingReason =
+  | { of: 'promise' }
+  | { of: 'array'; index: number; size: number }
+  /** The element is a hole, or the index is outside of the array. */
+  | { of: 'hole'; index: number }
+  | { of: 'environment' }
+  /** A Map or something like it: `hasEntry` tells that the key is there as an entry. */
+  | { of: 'collection'; className: string; hasEntry: boolean }
+  | { of: 'key object'; given: string; names: string[] }
+  | { of: 'object'; names: string[]; similar?: string }
+  /** The contents of the object are not completely known. */
+  | { of: 'unknown' };
+
+export type Hint =
+  | { about: 'text order'; method: string }
+  | { about: 'then' }
+  | { about: 'month'; month: number }
+  | { about: 'lastIndex'; index: number; isAfterMatch: boolean };
+
+/** The last condition of a search: for which element, when that is known, and how it came out. */
+export interface LastTest {
+  element: number | null;
+  isTrue: boolean;
+  /** The comparisons inside the condition for the first elements. */
+  tests: string[];
+}
+
+/** Stands for a `throw` where a skipped change has the name of a variable or property. */
+export const SKIPPED_THROW = ' throw';
+
+export const MONTHS = [
+  ...['January', 'February', 'March', 'April', 'May', 'June', 'July'],
+  ...['August', 'September', 'October', 'November', 'December'],
+];
+export const COMPARISONS = new Set(['===', '!==', '==', '!=', '<', '<=', '>', '>=', 'in', 'instanceof']);
+
+const shorten = (text: string, most: number): string =>
+  text.length > most ? `${text.slice(0, Math.max(1, most - 1))}…` : text;
+const counted = (count: number, name: string): string => `${count} ${name}${count === 1 ? '' : 's'}`;
+const quoted = (names: string[]): string => shorten(names.map((n) => `"${n}"`).join(', '), 60);
+const nullHint = (isNullKept: boolean): string => (isNullKept ? ', and null does not use the default' : '');
+
+/** The words for a fact; empty when the source line says it all. */
+export function say(fact: Fact): string {
+  switch (fact.kind) {
+    case 'nothing':
+      return '';
+    case 'value':
+      return `${fact.name} is ${fact.value}${nullHint(fact.isNullKept)}`;
+    case 'given':
+      return `${fact.name} is ${fact.value}, passed in by ${fact.by}`;
+    case 'not passed':
+      return `${fact.name} is undefined: the caller passed only ${counted(fact.passed, 'argument')}`;
+    case 'declared':
+      return `${fact.name} is declared without a value`;
+    case 'fixed':
+      return fact.value;
+    case 'gives':
+      return `gives ${fact.value}`;
+    case 'function':
+      return `function ${fact.name}`;
+    case 'binary': {
+      const text = `${fact.a} ${fact.operator} ${fact.b}`;
+      if (fact.hasThrown) return `${text} threw`;
+      return `${text} ${COMPARISONS.has(fact.operator) ? 'is' : '='} ${fact.value}`;
+    }
+    case 'unary':
+      if (fact.hasThrown) return `${fact.operator} ${fact.a} threw`;
+      return `${fact.operator}${/^\w/.test(fact.operator) ? ' ' : ''}${fact.a} is ${fact.value}`;
+    case 'update':
+      return `goes from ${fact.from} to ${fact.to}`;
+    case 'read': {
+      const key = fact.key === undefined ? '' : ` (the key is ${fact.key})`;
+      if (fact.text === fact.value) return '';
+      return `${fact.text} is ${fact.value}${key}${nullHint(fact.isNullKept)}`;
+    }
+    case 'deleted':
+      return `${fact.text} is ${fact.value}: "${fact.key}" was deleted`;
+    case 'missing':
+      return `${fact.text} is undefined${sayMissing(fact.key, fact.why)}`;
+    case 'write': {
+      if (fact.given === undefined) return `${fact.target} becomes ${fact.value}`;
+      const reason = fact.isEnvironment ? 'process.env only holds texts' : `it cannot hold ${fact.given}`;
+      return `${fact.target} becomes ${fact.value}, because ${reason}`;
+    }
+    case 'entry':
+      return `the entry for ${fact.key} becomes ${fact.value}`;
+    case 'member added':
+      return `adds ${fact.value}`;
+    case 'attempt':
+      if (fact.effect === 'setter') return `the setter of ${fact.target} gets ${fact.value}`;
+      if (fact.effect === 'proxy') return `the Proxy gets ${fact.value} for ${fact.target}`;
+      return `the assignment of ${fact.value} to ${fact.target} has no effect: the property cannot be changed`;
+    case 'part':
+      // From an unknown place inside of the object: the step before tells more.
+      if (fact.key === '') return '';
+      return `${/^\d+$/.test(fact.key) ? `element ${fact.key}` : `"${fact.key}"`} is ${fact.value}`;
+    case 'called':
+      if (fact.isNew) return `${/^super/.test(fact.text) ? '' : 'new '}${fact.text}`;
+      return fact.outcome === 'returned' ? `${fact.text} returned ${fact.value}` : ended(fact);
+    case 'gave':
+      return `${fact.name} gave ${fact.value}${fact.args.length ? ` for ${fact.args.join(', ')}` : ''}`;
+    case 'loads':
+      return `loads ${fact.what}`;
+    case 'native call': {
+      const text = `${fact.isNew ? 'new ' : ''}${fact.text}`;
+      if (fact.outcome !== 'returned') return ended({ text, outcome: fact.outcome });
+      if (fact.hint?.about === 'text order') return `gave ${fact.value}${sayHint(fact.hint)}`;
+      return `${text} gave ${fact.value}${fact.hint ? sayHint(fact.hint) : ''}`;
+    }
+    case 'search':
+      return saySearch(fact);
+    case 'creates':
+      return `creates ${fact.value}`;
+    case 'returns':
+      return fact.value === null
+        ? 'the function ends here without returning a value'
+        : `returns ${fact.value}`;
+    case 'branch':
+      return sayBranch(fact);
+    case 'throws':
+      return `throws ${fact.value}`;
+    case 'call threw':
+      return `${fact.text} threw`;
+    case 'rejects':
+      return `${fact.text} rejects the promise`;
+    case 'rejected':
+      return 'the promise was rejected';
+    case 'stack is full':
+      return `the stack is full: ${fact.calls} calls are running inside each other`;
+    case 'started':
+      return `called by ${fact.by}`;
+    case 'item':
+      if (fact.name !== null)
+        return `${fact.name} is ${fact.value}${fact.position >= 0 ? ` (element ${fact.position})` : ''}`;
+      return fact.position >= 0
+        ? `element ${fact.position} is ${fact.value}`
+        : `the element is ${fact.value}`;
+    case 'key of loop':
+      return `the key is ${fact.value}`;
+    case 'no more items':
+      return `${fact.isLoop ? 'the loop ends after' : 'there were only'} ${counted(fact.count, 'element')}`;
+    case 'awaited':
+      return fact.value === null ? 'the promise gave no value' : `the promise gave ${fact.value}`;
+    case 'yields':
+      return `yields ${fact.value}`;
+    case 'sent':
+      return `next() sent ${fact.value}`;
+    case 'deletes':
+      return `deletes ${fact.isEntry ? fact.key : `"${fact.key}"`}`;
+    case 'changed':
+      return sayChange(fact);
+    case 'caught':
+      return `caught ${fact.value}`;
+    case 'case':
+      return `${fact.a} === ${fact.b} is ${fact.value}`;
+    case 'array':
+      return `the array becomes ${fact.value}`;
+    case 'prints':
+      return `prints ${fact.value}`;
+    case 'started here':
+      return fact.text === '' ? 'called here' : `called here: ${fact.text}`;
+    case 'started by':
+      return `called by ${fact.name}${fact.args.length ? ` for ${fact.args.join(', ')}` : ''}`;
+    case 'skipped': {
+      const text = say(fact.decision);
+      if (fact.what === null) return text;
+      return fact.what === SKIPPED_THROW
+        ? `${text}, so nothing was thrown here`
+        : `${text}, so ${fact.what || 'the value'} was not changed here`;
+    }
+  }
+}
+
+const ended = ({ text, outcome }: { text: string; outcome: Outcome }): string =>
+  outcome === 'threw' ? `${text} threw` : `${text} did not return`;
+
+function sayMissing(key: string, why: MissingReason): string {
+  switch (why.of) {
+    case 'promise':
+      return ': this is a Promise, maybe an await is missing';
+    case 'array':
+      return `: the index is ${why.index}, the array has ${counted(why.size, 'element')}`;
+    case 'hole':
+      return `: the array has a hole at ${why.index}`;
+    case 'environment':
+      return `: process.env has no "${key}"`;
+    case 'collection':
+      if (/Set$/.test(why.className))
+        return `: this is a ${why.className}, whose members are found with .has()`;
+      return why.hasEntry
+        ? `: this is a ${why.className}, and the entry "${key}" is read with .get("${key}")`
+        : `: this is a ${why.className}, whose entries are read with .get()`;
+    case 'key object':
+      return `: the key is ${why.given}, not a text${why.names.length ? `; the object has ${quoted(why.names)}` : ''}`;
+    case 'object': {
+      if (why.similar !== undefined) return `: the object has no "${key}", but it has "${why.similar}"`;
+      return `: the object has no "${key}"${why.names.length ? `, it has ${quoted(why.names)}` : ''}`;
+    }
+    case 'unknown':
+      return `: the object has no "${key}"`;
+  }
+}
+
+function sayHint(hint: Hint): string {
+  switch (hint.about) {
+    case 'text order':
+      return `; without a function, ${hint.method}() compares elements as text`;
+    case 'then':
+      return '; then() ignores this argument, because it is not a function';
+    case 'month':
+      return ` (months count from 0: ${hint.month} is ${MONTHS[hint.month]})`;
+    case 'lastIndex':
+      return ` (it started at lastIndex ${hint.index}${hint.isAfterMatch ? ', where the match before ended' : ''})`;
+  }
+}
+
+function saySearch({ method, value, accepted, count, last }: Fact & { kind: 'search' }): string {
+  const elements = counted(count, 'element');
+  let text = `${method}() gave ${value}: the condition was `;
+  if (accepted === 0) text += `false for ${count === 1 ? 'the only element' : `all ${elements}`}`;
+  else if (method === 'filter') text += `true for ${accepted} of ${elements}`;
+  else if (accepted === count && count > 1) text += `true for all ${elements}`;
+  else
+    text += `${String(last.isTrue)} for ${last.element === null ? 'the last element that it saw' : `element ${last.element}`}`;
+  const { tests } = last;
+  return tests.length ? `${text} (${tests.join(', ')}${count > tests.length ? ', …' : ''})` : text;
+}
+
+function sayBranch({ how, value, isTrue, name }: Fact & { kind: 'branch' }): string {
+  switch (how) {
+    case 'switch':
+      return `the value is ${value}`;
+    case 'default':
+      return `there was no value for ${name}, so it gets its default`;
+    case 'optional':
+      return `${value} in front of ?. makes the result undefined`;
+    case 'logical':
+      return `the left side is ${value}`;
+    case 'loop':
+      return isTrue ? `the loop goes on (${value})` : `the loop ends (${value})`;
+    case 'if':
+      return `the condition is ${value === String(isTrue) ? value : `${value}, which counts as ${String(isTrue)}`}`;
+  }
+}
+
+function sayChange({ what, value, reason, call }: Fact & { kind: 'changed' }): string {
+  switch (reason) {
+    case 'builtin':
+      return `${what} is ${value} after ${call}`;
+    case 'memory':
+      return `${what} is ${value}: it was changed through another array for the same memory`;
+    case 'proxy':
+      return `${what} is ${value}: it was changed through the Proxy`;
+    case 'unknown': {
+      const way = call ? `; such code can reach the object through ${call}` : '';
+      return `${what} is ${value}: it was changed by code that is not recorded${way}`;
+    }
+  }
+}

@@ -54,6 +54,7 @@ class Session {
       new URL('..', import.meta.url).href,
       (name) => loader.isTranslated(name),
       (error) => recorder.noteOverflow(error),
+      () => loader.hasOtherHooks,
     );
     // Without that, stack traces are printed as if there were no maps; see `hideRecorderFrames`.
     const isWanted = this.settings.sourceMaps;

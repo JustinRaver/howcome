@@ -19,6 +19,8 @@ export class Run {
   private readonly lost = new Set<string>();
   private readonly remarks: string[] = [];
   private readonly failed: boolean;
+  /** Only this process answers questions about lines, counted from 1. */
+  process: number | null = null;
 
   constructor(
     folder: string,
@@ -69,7 +71,7 @@ export class Run {
 
   /** Every loading of a file, in every process. */
   private entries(path: string): Entry[] {
-    const entries = this.all.flatMap((investigation) =>
+    const entries = this.chosen(this.process).flatMap((investigation) =>
       investigation.files(path).map((file) => ({ investigation, file })),
     );
     if (entries.length > 0) return entries;
@@ -88,12 +90,25 @@ export class Run {
   private lostText = (path: string): string =>
     `Nothing certain is known about ${path}: a process that used it was killed before it could save its recording.`;
 
+  /** The processes that a question is about. */
+  private chosen(number: number | null): Investigation[] {
+    const chosen = number === null ? this.all : this.all.slice(number - 1, number);
+    if (chosen.length === 0)
+      throw new NoAnswer(`The last run had only ${counted(this.all.length, 'process', 'es')}.`);
+    return chosen;
+  }
+
   /** The answer of the first entry that has one. */
   private first<T extends Answer | ValueList>(entries: Entry[], question: (entry: Entry) => T): T {
     let reason: unknown;
     for (const entry of entries) {
       try {
-        return this.finish(question(entry), entry.investigation);
+        const answer = question(entry);
+        const path = pathOf(entry);
+        const others = [...new Set(entries.map(pathOf))].filter((other) => other !== path);
+        if (others.length > 0)
+          answer.remarks.unshift(`This is about ${path}. The same name also fits ${listed(others)}.`);
+        return this.finish(answer, entry.investigation);
       } catch (error) {
         if (!(error instanceof NoAnswer)) throw error;
         reason ??= error;
@@ -102,17 +117,47 @@ export class Run {
     throw reason;
   }
 
+  /** The same with a remark about other processes and loadings of the file in which there is an answer as well. */
+  private firstOfSeveral<T extends Answer | ValueList>(
+    entries: Entry[],
+    question: (entry: Entry) => T,
+    hasAnswer: (entry: Entry) => boolean,
+  ): T {
+    const answering = entries.filter(hasAnswer);
+    const [entry] = answering;
+    const answer = this.first(answering.length ? answering : entries, question);
+    if (!entry) return answer;
+    const path = pathOf(entry);
+    const others = answering.slice(1).filter((other) => pathOf(other) === path);
+    const numberOf = ({ investigation }: Entry): number => this.all.indexOf(investigation) + 1;
+    const processes = [...new Set(others.map(numberOf))].filter((number) => number !== numberOf(entry));
+    if (processes.length > 0)
+      answer.remarks.unshift(
+        `This is about one of ${processes.length + 1} processes in which the line has an answer. ` +
+          `See the others with --process ${listed(processes.map(String), ' or ')}.`,
+      );
+    else if (others.length > 0)
+      answer.remarks.unshift(`${path} was loaded ${others.length + 1} times; this is about the first time.`);
+    return answer;
+  }
+
   at(location: Location, expression: string | null): Answer {
     const entries = this.entries(location.path);
     const ran = entries.filter(({ investigation, file }) => investigation.hasEvents(file, location));
     if (ran.length === 0 && !this.reachedIn(entries, location).length) return this.whyNot(location, 'why');
     const useful = ran.length ? ran : this.reachedIn(entries, location);
-    return this.first(useful, ({ investigation, file }) => investigation.at(file, location, expression));
+    return this.firstOfSeveral(
+      useful,
+      ({ investigation, file }) => investigation.at(file, location, expression),
+      ({ investigation, file }) => investigation.hasValues(file, location, expression),
+    );
   }
 
   values(location: Location, expression: string | null, most: number): ValueList {
-    return this.first(this.entries(location.path), ({ investigation, file }) =>
-      investigation.values(file, location, expression, most),
+    return this.firstOfSeveral(
+      this.entries(location.path),
+      ({ investigation, file }) => investigation.values(file, location, expression, most),
+      ({ investigation, file }) => investigation.hasValues(file, location, expression),
     );
   }
 
@@ -145,7 +190,7 @@ export class Run {
   }
 
   printed(text: string): Answer {
-    for (const investigation of this.all) {
+    for (const investigation of this.chosen(this.process)) {
       const answer = investigation.printed(text);
       if (answer) return this.finish(answer, investigation);
     }
@@ -155,9 +200,7 @@ export class Run {
   }
 
   event(id: number, number: number | null): Answer {
-    const chosen = number === null ? this.all : this.all.slice(number - 1, number);
-    if (chosen.length === 0)
-      throw new NoAnswer(`The last run had only ${counted(this.all.length, 'process', 'es')}.`);
+    const chosen = this.chosen(number);
     let reason: unknown;
     for (const investigation of chosen) {
       try {
@@ -212,6 +255,11 @@ export class Run {
 
 const counted = (count: number, what: string, plural = 's'): string =>
   `${count} ${what}${count === 1 ? '' : plural}`;
+
+const pathOf = ({ investigation, file }: Entry): string => investigation.rows.path(file);
+
+const listed = (names: string[], separator = ', '): string =>
+  names.length > 4 ? `${names.slice(0, 4).join(separator)}, …` : names.join(separator);
 
 function namesIn(folder: string): string[] {
   try {

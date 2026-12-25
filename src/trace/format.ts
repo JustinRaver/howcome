@@ -4,7 +4,7 @@ import type { Mapping } from '../instrument/layout.js';
 
 export const TRACE_MAGIC = 'HOWCOME1';
 /** Goes up with every change of the format. */
-export const TRACE_VERSION = 2;
+export const TRACE_VERSION = 3;
 
 /** A text, or for a long one the number of the text that it starts with and its length. */
 export type StoredString = string | [start: number, length: number];
@@ -69,6 +69,7 @@ export const HEAP_COLUMNS = [
   'values',
   'calls',
   'ends',
+  'lost',
 ] as const;
 export type SectionName =
   (typeof EVENT_COLUMNS)[number] | `heap.${(typeof HEAP_COLUMNS)[number]}` | 'pool' | 'strings';

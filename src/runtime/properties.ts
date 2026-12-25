@@ -2,7 +2,7 @@ import { types } from 'node:util';
 import { AssignmentEffect, ChangeReason, EventKind, ObjectKind } from '../trace/kinds.js';
 import { isObject, NO_TRIGGER } from './core.js';
 import { RECORDER_CODE, withRoom } from './messages.js';
-import { newSlots, type Shadow, shadowOf } from './heap.js';
+import { env, newSlots, type Shadow, shadowOf } from './heap.js';
 import { Operations } from './operations.js';
 
 const { floor } = Math;
@@ -19,8 +19,11 @@ function effectOf(object: object, key: PropertyKey, value: unknown): AssignmentE
   const descriptor = getOwnPropertyDescriptor(object, key);
   if (descriptor && 'value' in descriptor) {
     if (objectIs(descriptor.value, value)) return AssignmentEffect.Stored;
-    // Typed arrays and the length of arrays convert what they get; other properties keep their value or take it.
-    const converts = key === 'length' ? isArray(object) : types.isTypedArray(object) && isIndex(normal(key));
+    // `process.env`, typed arrays and the length of arrays convert what they get; other properties keep their value or take it.
+    const converts =
+      key === 'length'
+        ? isArray(object)
+        : object === env || (types.isTypedArray(object) && isIndex(normal(key)));
     return converts && descriptor.writable ? AssignmentEffect.Converted : AssignmentEffect.Ignored;
   }
   for (let at: object | null = object; at !== null; at = getPrototypeOf(at) as object | null) {
@@ -156,10 +159,10 @@ export class Properties extends Operations {
     if (own !== 0 && this.fits(own, value)) return own;
     if (hasOwn(object, key)) {
       if (own !== 0) return this.partOf(object, shadow, key, value, 0, s, d);
-      if (value === undefined || (key === 'length' && this.isResized(shadow, value))) return 0;
+      if (value === undefined) return this.found(shadow, key, value, s, d);
+      if (key === 'length' && this.isResized(shadow, value)) return 0;
       return this.inherit(shadow.base, value);
     }
-    if (value === undefined) return 0;
     for (
       let at = getPrototypeOf(object) as object | null;
       at !== null && !types.isProxy(at);
@@ -168,9 +171,16 @@ export class Properties extends Operations {
       const above = shadowOf(at);
       if (!hasOwn(at, key)) continue;
       const inherited = above ? this.slot(above, key) : 0;
-      return inherited !== 0 && this.fits(inherited, value) ? inherited : 0;
+      if (inherited !== 0 && this.fits(inherited, value)) return inherited;
+      return value === undefined ? this.found(shadow, key, value, s, d) : 0;
     }
     return 0;
+  }
+
+  /** A property that exists and is undefined. A read without any origin means that there is no such property. */
+  private found(shadow: Shadow, key: PropertyKey, value: undefined, s: number, d: number): number {
+    const list = this.list([shadow.id, this.log.key(key), 0, 0]);
+    return this.log.write(EventKind.Part, s, d, shadow.base, 0, list, value);
   }
 
   /** Whether an array has changed its length since it was last described. */
@@ -469,7 +479,9 @@ export class Properties extends Operations {
 
   privateRead(s: number, d: number, object: object, oo: number, key: string, value: unknown): unknown {
     const shadow = this.heap.shadow(object);
-    this.o = this.log.write(EventKind.Read, s, d, oo, this.slot(shadow, key), this.heap.see(object), value);
+    const id = this.heap.see(object);
+    const from = this.slot(shadow, key) || (value === undefined ? this.found(shadow, key, value, s, d) : 0);
+    this.o = this.log.write(EventKind.Read, s, d, oo, from, id, value);
     return value;
   }
   privateWrite(
@@ -498,11 +510,25 @@ export class Properties extends Operations {
     value: unknown,
     key: PropertyKey,
   ): unknown {
-    const from = this.entered === entered ? 0 : this.o;
-    const list = this.list([this.heap.idOf(self), this.log.key(key), 0]);
+    const shadow = this.heap.shadow(self);
+    // The object itself can have a property of that name, so nothing is said about a missing one.
+    const absent = value === undefined ? this.found(shadow, key, value, s, d) : 0;
+    const from = this.entered === entered ? absent : this.o;
+    const list = this.list([shadow.id, this.log.key(key), 0]);
     this.o = this.log.write(EventKind.ReadComputed, s, d, so, from, list, value);
     return value;
   }
+  /** Before `super[key] = value`: the origin for a setter of the class above. */
+  superValue(d: number, value: unknown, vo: number): unknown {
+    this.superEntered = this.entered;
+    this.trigger = d;
+    this.pending = null;
+    this.setterOrigin = vo;
+    this.setterValue = value;
+    return value;
+  }
+  private superEntered = 0;
+
   superWrite(
     s: number,
     d: number,
@@ -512,7 +538,10 @@ export class Properties extends Operations {
     value: unknown,
     vo: number,
   ): unknown {
-    return this.stored(s, d, self, so, key, 0, value, vo, false);
+    this.trigger = NO_TRIGGER;
+    this.setterValue = undefined;
+    this.setterOrigin = 0;
+    return this.stored(s, d, self, so, key, 0, value, vo, this.entered !== this.superEntered);
   }
 
   /** The initial value of a class field. */

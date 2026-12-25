@@ -10,7 +10,8 @@ export const EventKind = {
   ReadComputed: 4,
   /** A property was written. a = object, b = value, c = list [object id, key, origin of the key]. */
   Write: 5,
-  /** Recorded code was called. a = function, b = origin of the result, c = list [flags, receiver, n, arguments…]. */
+  /** Recorded code was called. a = function, b = origin of the result, c = list [flags, receiver, n, arguments…], and
+   *  behind the arguments the position of the element when the flag `Element` is set. */
   Call: 6,
   /** Code that is not recorded was called. a, c as above, b = origin of the result when it was only moved. */
   NativeCall: 7,
@@ -26,7 +27,7 @@ export const EventKind = {
   Create: 12,
   /** A template string. c = list [n, origins…]. */
   Text: 13,
-  /** An exception started. a = the value or the operand that caused it, b = the call that threw it. */
+  /** An exception started. a = the value or the operand that caused it, b = the call that threw it, c = `ThrowWay`. */
   Throw: 14,
   /** Recorded code was entered by code that is not recorded. a = the unrecorded call that did it, 0 when unknown,
    *  b = 1 when an operator or a property access of recorded code did it. */
@@ -106,7 +107,26 @@ export const ChangeReason = {
   Memory: 2,
 } as const;
 
-export const CallFlag = { Construct: 1, Callback: 2 } as const;
+export const CallFlag = {
+  Construct: 1,
+  Callback: 2,
+  /** A callback for one element of an array, whose position is stored. */
+  Element: 4,
+  /** A builtin of the language was called. */
+  Builtin: 8,
+  /** The source calls the function with its `call` or `apply`. */
+  Unwrapped: 16,
+} as const;
+
+/** How an error came up in a call. */
+export const ThrowWay = {
+  Thrown: 0,
+  /** The call rejected a promise, like `reject(error)`. */
+  Rejects: 1,
+  /** The call waits for a promise that was rejected, like `promise.then(…)`. */
+  Rejected: 2,
+} as const;
+export type ThrowWay = (typeof ThrowWay)[keyof typeof ThrowWay];
 
 export const ObjectKind = {
   Object: 0,

@@ -22,7 +22,7 @@ export interface ObjectState {
   elements: (Slot | null | undefined)[];
   named: Map<string, Slot>;
   entries: Entry[];
-  /** Length or number of properties when that is more than what is known. */
+  /** Length or number of properties when that is more than what is known; NaN when it is not known. */
   size: number;
   /** Whether the contents are known. */
   isKnown: boolean;
@@ -108,6 +108,7 @@ export class Objects {
     const changes = this.changesOf(objectId);
     let state: ObjectState | null = null;
     let next = 0;
+    let used = 0;
     // Even times are just before an event, odd ones just after.
     for (const index of descriptions) {
       const time = moments[index]!;
@@ -116,12 +117,19 @@ export class Objects {
         for (; next < changes.length && 2 * changes[next]! < time; next++) this.apply(state, changes[next]!);
       while (next < changes.length && 2 * changes[next]! < time) next++;
       state = this.described(index, state);
+      used = index;
     }
     if (!state) return this.unknown(descriptions[0]);
+    if (this.misses(objectId, moments[used]!)) return { ...this.unknown(used), size: NaN };
     for (; next < changes.length && changes[next]! <= moment; next++) this.apply(state, changes[next]!);
     if (state.kind === ObjectKind.Array) state.size = state.elements.length;
     else inOrder(state.named);
     return state;
+  }
+
+  /** Whether a change that came after a description was dropped with the oldest events. */
+  private misses(objectId: number, time: number): boolean {
+    return (this.trace.heap.lost[objectId] ?? 0) * 2 >= Math.max(time, 1);
   }
 
   private header(index: number | undefined): ObjectState {

@@ -14,13 +14,14 @@ export {
   type Shadow,
   shadowOf,
   type Slots,
+  StepCell,
 } from './shadow.js';
 
 const { isView } = ArrayBuffer;
 const { min } = Math;
 
 // Importing `node:process` would open the standard input of the program.
-const env = (globalThis.process as NodeJS.Process | undefined)?.env;
+export const env = (globalThis.process as NodeJS.Process | undefined)?.env;
 
 class Column<T extends Int32Array | Uint8Array | Float64Array> {
   constructor(public data: T) {}
@@ -74,6 +75,13 @@ export class Heap {
   results = 0;
   /** Set while the result of a call is looked at: what is seen then belongs to the events before. */
   isAfterCall = false;
+  /** Per object id: the last change of the object whose event was dropped. */
+  readonly lost = new Column(new Int32Array(1024));
+  private hasLost = false;
+  /** Number of rows in `lost`; object ids count from 1. */
+  get ids(): number {
+    return this.count + 1;
+  }
   count = 0;
   descriptions = 0;
   properties = 0;
@@ -121,7 +129,7 @@ export class Heap {
   /** The id of an object that is the value of an event. Its present state is known from now on. */
   see(object: object): number {
     const shadow = this.shadow(object);
-    if (shadow.description === 0 || shadow.isBrief) {
+    if (shadow.description === 0 || shadow.isBrief || (this.hasLost && this.isOutdated(shadow))) {
       // Nobody noticed how it was made, so unrecorded code may have it as well.
       if (shadow.description === 0 && !shadow.isReleased && !isMadeByProgram(shadow))
         this.release(object, 0, true);
@@ -129,6 +137,16 @@ export class Heap {
     } else if (shadow.epoch !== this.epoch) this.refresh(object, shadow, 0);
     else if (!shadow.isDeep) this.deepen(object, shadow);
     return shadow.id;
+  }
+
+  losesChange(objectId: number, event: number): void {
+    this.hasLost = true;
+    this.lost.put(objectId, event);
+  }
+
+  /** Whether the description is older than a change whose event was dropped, so that it has to be made again. */
+  private isOutdated(shadow: Shadow): boolean {
+    return (this.lost.data[shadow.id] ?? 0) * 2 >= this.moments.data[shadow.description]!;
   }
 
   /** Whether something else than recorded assignments and builtins could have changed the object. */
@@ -149,6 +167,10 @@ export class Heap {
 
   /** Looks for changes by unrecorded code, also in the objects inside that an answer shows. */
   private refresh(object: object, shadow: Shadow, level: number): void {
+    if (this.hasLost && this.isOutdated(shadow)) {
+      this.describe(object, shadow, level);
+      return;
+    }
     shadow.epoch = this.epoch;
     const kind = this.kinds.data[shadow.description] as ObjectKind;
     if (shadow.isBrief) {
@@ -228,7 +250,8 @@ export class Heap {
   private describe(object: object, shadow: Shadow, level: number): void {
     const kind = kindOf(object);
     const index = ++this.descriptions;
-    const isBrief = level === DESCRIBED_LEVELS || this.properties >= MOST_DESCRIBED_VALUES;
+    const isSmall = kind === ObjectKind.Date || kind === ObjectKind.RegExp;
+    const isBrief = (level >= DESCRIBED_LEVELS && !isSmall) || this.properties >= MOST_DESCRIBED_VALUES;
     this.objects.put(index, shadow.id);
     this.moments.put(index, this.now());
     this.kinds.put(index, kind);
@@ -249,7 +272,8 @@ export class Heap {
     for (let i = 0; i < inside.length; i++) {
       const part = inside[i]!;
       const known = this.shadow(part);
-      if (known.description !== 0 && !(known.isBrief && level + 1 < DESCRIBED_LEVELS)) {
+      const isUsable = known.description !== 0 && !(this.hasLost && this.isOutdated(known));
+      if (isUsable && !(known.isBrief && level + 1 < DESCRIBED_LEVELS)) {
         if (known.epoch !== this.epoch) this.refresh(part, known, level + 1);
         continue;
       }

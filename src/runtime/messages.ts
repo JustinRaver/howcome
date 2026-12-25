@@ -26,6 +26,8 @@ export function withRoom<T>(make: () => T): T {
 /** The limit while Node's own one is not changed by the program; see `hideRecorderFrames`. */
 export const RECORDED_FRAMES = 60;
 
+export const OVERFLOW_MESSAGE = 'Maximum call stack size exceeded';
+
 export const typeError = (message: string): TypeError => withRoom(() => new TypeError(message));
 
 /** How the engine names a value when it does not name the code. */

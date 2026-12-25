@@ -1,8 +1,7 @@
 import { EventKind } from '../../trace/kinds.js';
 import { type Frame, isObject } from '../core.js';
-import { StepCell } from '../iteration.js';
 import type { Model } from '../calls.js';
-import { shadowOf } from '../heap.js';
+import { shadowOf, StepCell } from '../heap.js';
 import type { Modules } from '../modules.js';
 import { isArray, SafeMap } from '../safe.js';
 import { Trust } from '../trust.js';
@@ -121,31 +120,28 @@ class Reordering {
 
 type Visit = (origin: number, result: unknown, index: number, value: unknown) => void;
 
-/** Runs a builtin with a callback of the form (value, index, array). `visit` sees the result of each call. */
-function eachElement(
-  r: Modules,
-  frame: Frame,
-  self: unknown[],
-  run: (args?: unknown[]) => unknown,
-  visit?: Visit,
-): unknown {
+/** A recorded callback shows the position as its parameter; for others, such as `parseInt`, it needs an event. */
+const positionOrigin = (r: Modules, frame: Frame, callback: object, index: number): number =>
+  r.siteOf(callback) > 0 ? 0 : r.carried(0, index, frame.site, frame.id);
+
+/**
+ * The arguments for a builtin with a callback of the form (value, index, array), whose calls are recorded. `visit`
+ * sees the result of each call.
+ */
+function watched(r: Modules, frame: Frame, self: unknown[], visit?: Visit): unknown[] {
   const { 0: callback, 1: thisArg } = frame.args;
-  if (typeof callback !== 'function') return run();
+  if (typeof callback !== 'function') return frame.args;
   const shadow = r.heap.shadow(self);
   const wrapped = (value: unknown, index: number, list: unknown): unknown => {
     const origin = r.partOf(self, shadow, index, value, 0, frame.site, frame.id);
-    const result = r.invoke(
-      frame,
-      callback,
-      frame.origins![0]!,
-      thisArg,
-      [value, index, list],
-      [origin, 0, frame.selfOrigin],
-    );
+    const args = [value, index, list];
+    const origins = [origin, positionOrigin(r, frame, callback, index), frame.selfOrigin];
+    const call = r.callback(frame, callback, frame.origins![0]!, thisArg, args, origins, index);
+    const result = r.done(call, apply(r.f as Method, r.self, r.a));
     visit?.(origin, result, index, value);
     return result;
   };
-  return run([wrapped as unknown].concat(frame.args.slice(1)));
+  return [wrapped as unknown].concat(frame.args.slice(1));
 }
 
 const reduce =
@@ -162,8 +158,9 @@ const reduce =
         while (first !== index && !(first in self)) first += fromRight ? -1 : 1;
         origin = at(first, total);
       }
-      const origins = [origin, at(index, value), 0, frame.selfOrigin];
-      const result = r.invoke(
+      const position = positionOrigin(r, frame, callback, index);
+      const origins = [origin, at(index, value), position, frame.selfOrigin];
+      const call = r.callback(
         frame,
         callback,
         frame.origins![0]!,
@@ -171,10 +168,12 @@ const reduce =
         [total, value, index, list],
         origins,
       );
+      const result = r.done(call, apply(r.f as Method, r.self, r.a));
       origin = r.o;
       return result;
     };
-    const result = run([wrapped as unknown].concat(frame.args.slice(1)));
+    const args = [wrapped as unknown].concat(frame.args.slice(1));
+    const result = apply(frame.fn as Method, self, args);
     if (origin === -1) {
       // The only element is the result.
       const only = self.findIndex((_, i) => hasOwn(self, i));
@@ -184,16 +183,17 @@ const reduce =
     return result;
   };
 
-const search: ArrayModel = (r, frame, self, run) => {
+const search: ArrayModel = (r, frame, self) => {
   let found = 0;
-  const result = eachElement(r, frame, self, run, (origin, matched) => {
+  const args = watched(r, frame, self, (origin, matched) => {
     if (matched) found = origin;
   });
+  const result = apply(frame.fn as Method, self, args);
   r.moved = found;
   return result;
 };
 
-const test: ArrayModel = (r, frame, self, run) => eachElement(r, frame, self, run);
+const test: ArrayModel = (r, frame, self) => apply(frame.fn as Method, self, watched(r, frame, self));
 
 /** Builtins that make a new array by an operation that works on the origins in the same way. */
 const parallel: ArrayModel = (r, frame, self, run) => {
@@ -323,26 +323,29 @@ const models: Record<string, ArrayModel> = {
       r.moved = r.elementOrigin(self, r.heap.shadow(self), index, result, frame.site, frame.id);
     return result;
   },
-  map(r, frame, self, run) {
+  map(r, frame, self) {
     const origins = new Array<number>(self.length).fill(0);
-    const result = eachElement(r, frame, self, run, (_o, _result, index) => (origins[index] = r.o));
+    const args = watched(r, frame, self, (_o, _result, index) => (origins[index] = r.o));
+    const result = apply(frame.fn as Method, self, args);
     setElements(r, result, origins, frame.id);
     return result;
   },
-  filter(r, frame, self, run) {
+  filter(r, frame, self) {
     const origins: number[] = [];
-    const result = eachElement(r, frame, self, run, (origin, kept) => {
+    const args = watched(r, frame, self, (origin, kept) => {
       if (kept) origins.push(origin);
     });
+    const result = apply(frame.fn as Method, self, args);
     setElements(r, result, origins, frame.id);
     return result;
   },
-  flatMap(r, frame, self, run) {
+  flatMap(r, frame, self) {
     const origins: number[] = [];
-    const result = eachElement(r, frame, self, run, (_o, part) => {
+    const args = watched(r, frame, self, (_o, part) => {
       if (r.isPlainArray(part)) for (const origin of elementOrigins(r, part)) origins.push(origin);
       else origins.push(r.o);
     });
+    const result = apply(frame.fn as Method, self, args);
     setElements(r, result, origins, frame.id);
     return result;
   },
