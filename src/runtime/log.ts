@@ -1,5 +1,6 @@
 import { SafeMap } from './safe.js';
 import { EventKind, Tag } from '../trace/kinds.js';
+import type { StoredString } from '../trace/format.js';
 import type { Heap } from './heap.js';
 
 const CHUNK_BITS = 16;
@@ -13,7 +14,15 @@ const bigIntText = (value: bigint): string =>
 
 /** Longer strings are stored with their beginning only. */
 export const LONGEST_STRING = 4000;
-const MOST_STRING_CHARACTERS = 200_000_000;
+/** V8 allows fewer characters in a string. */
+const LONGER_THAN_ANY_STRING = 2 ** 29;
+/** All texts are saved as one JSON text, which must stay below V8's limit even when many need escapes. */
+const MOST_STRING_CHARACTERS = 80_000_000;
+/** A `Map` holds at most 2 ** 24 entries, and an error of the recorder must never reach the program. */
+const MOST_STRINGS = 4_000_000;
+const NOT_STORED = 0;
+/** Long texts that are recognised without reading them, for programs that build several in turns. */
+const RECENT_TEXTS = 8;
 
 export class Chunk {
   readonly kind = new Uint8Array(CHUNK_SIZE);
@@ -68,7 +77,8 @@ export class IntegerPool {
 export class Log {
   readonly chunks: Chunk[] = [];
   readonly pool = new IntegerPool();
-  readonly strings: string[] = [];
+  /** The first one stands for all texts that came after the limit was reached. */
+  readonly strings: StoredString[] = [[0, 0]];
   private readonly poolStarts: number[] = [];
   private readonly stringIds = new SafeMap<string, number>();
   private stringCharacters = 0;
@@ -82,6 +92,8 @@ export class Log {
   constructor(
     private readonly heap: Heap,
     private readonly maxChunks: number,
+    private readonly mostStrings = MOST_STRINGS,
+    private readonly mostCharacters = MOST_STRING_CHARACTERS,
   ) {
     this.chunks.push(this.chunk);
     this.poolStarts.push(0);
@@ -195,10 +207,12 @@ export class Log {
         return value === true;
       case Tag.Number:
         return payload === value || (typeof value === 'number' && payload !== payload && value !== value);
-      case Tag.String:
-        return (
-          typeof value === 'string' && (value.length > LONGEST_STRING || this.strings[payload] === value)
-        );
+      case Tag.String: {
+        if (typeof value !== 'string') return false;
+        const stored = this.strings[payload]!;
+        if (typeof stored === 'string') return stored === value;
+        return payload === NOT_STORED || stored[1] === value.length;
+      }
       case Tag.Object:
         return (typeof value === 'object' && value !== null) || typeof value === 'function'
           ? this.heap.idOf(value) === payload
@@ -251,18 +265,68 @@ export class Log {
   }
 
   string(text: string): number {
-    const kept =
-      text.length > LONGEST_STRING ? `${text.slice(0, LONGEST_STRING)}… (${text.length} characters)` : text;
-    let id = this.stringIds.get(kept);
+    if (text.length > LONGEST_STRING) return this.longString(text);
+    let id = this.stringIds.get(text);
     if (id === undefined) {
-      const fits = this.stringCharacters < MOST_STRING_CHARACTERS;
-      if (!fits && kept.length > 100) return this.string(`${kept.slice(0, 20)}… (not stored: too much text)`);
-      id = this.strings.length;
-      this.strings.push(kept);
-      this.stringIds.set(kept, id);
-      this.stringCharacters += kept.length;
+      if (this.strings.length >= this.mostStrings) return NOT_STORED;
+      if (text.length > this.mostKept) return this.keepLong(text, this.string(text.slice(0, this.mostKept)));
+      id = this.strings.push(text) - 1;
+      this.stringIds.set(text, id);
+      this.stringCharacters += text.length;
     }
     return id;
+  }
+
+  /** How much of a text is stored; less when all texts together have become large. */
+  private get mostKept(): number {
+    return this.stringCharacters < this.mostCharacters ? LONGEST_STRING : 20;
+  }
+
+  // Reading any character of a string that `+` made copies all of it once. A program that adds to a long text again
+  // and again would become quadratic, so the beginning of such a text comes from the texts that it was made of.
+
+  private readonly recent: string[] = Array.from({ length: RECENT_TEXTS }, () => '');
+  private readonly recentIds = new Int32Array(RECENT_TEXTS);
+  private next = 0;
+  private readonly longIds = new SafeMap<number, number>();
+
+  private longString(text: string): number {
+    // When nothing can be stored any more, the text must not be read either.
+    if (this.strings.length >= this.mostStrings) return NOT_STORED;
+    for (let i = 0; i < RECENT_TEXTS; i++) {
+      const known = this.recent[i]!;
+      if (known.length === text.length && known === text) return this.recentIds[i]!;
+    }
+    return this.keepLong(text, this.string(text.slice(0, this.mostKept)));
+  }
+
+  private keepLong(text: string, start: number): number {
+    const key = start * LONGER_THAN_ANY_STRING + text.length;
+    let id = this.longIds.get(key);
+    if (id === undefined) {
+      if (this.strings.length >= this.mostStrings) return NOT_STORED;
+      id = this.strings.push([start, text.length]) - 1;
+      this.longIds.set(key, id);
+    }
+    this.recent[this.next] = text;
+    this.recentIds[this.next] = id;
+    this.next = (this.next + 1) % RECENT_TEXTS;
+    return id;
+  }
+
+  /** Call this before `text` is written when it was made of `first`, the long text of the event `origin`, and more. */
+  joined(text: string, first: string, origin: number): void {
+    const chunk = origin > 0 ? this.chunkOf(origin) : null;
+    if (chunk?.tag[origin & CHUNK_MASK] !== Tag.String) return;
+    const rest = this.strings[chunk.value[origin & CHUNK_MASK]!]!;
+    if (typeof rest === 'string' || rest[1] <= LONGEST_STRING) return;
+    let [start] = rest;
+    if (first !== '') {
+      let beginning = this.strings[start]!;
+      while (typeof beginning !== 'string') beginning = this.strings[beginning[0]]!;
+      start = this.string((first + beginning).slice(0, this.mostKept));
+    }
+    this.keepLong(text, start);
   }
 
   /** Array positions are stored as negative numbers, other keys as string ids. */

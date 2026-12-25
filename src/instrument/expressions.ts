@@ -254,7 +254,7 @@ function template(g: Generator, node: acorn.TemplateLiteral): Code {
   if (node.expressions.length === 0) {
     return constant(g, node, node.quasis[0]!.value.cooked ?? '', `\`${quasi(0)}\``);
   }
-  const s = g.site(SiteKind.Template, node);
+  const s = g.site(SiteKind.Template, node, { v: node.quasis[0]!.value.cooked! });
   const parts = inPlace(g, node.expressions);
   let text = `\`${quasi(0)}`;
   parts.forEach(({ code }, i) => (text += `\${${code}}${quasi(i + 1)}`));

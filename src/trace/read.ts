@@ -1,7 +1,13 @@
 import { closeSync, fstatSync, openSync, readSync } from 'node:fs';
 import type { LiteralValue, Site, SiteExtra, SiteKind } from '../instrument/sites.js';
 import { LineIndex } from '../instrument/layout.js';
-import { type SectionName, TRACE_MAGIC, type TraceFile, type TraceHeader } from './format.js';
+import {
+  type SectionName,
+  type StoredString,
+  TRACE_MAGIC,
+  type TraceFile,
+  type TraceHeader,
+} from './format.js';
 import { EventKind, Tag } from './kinds.js';
 
 export interface EncodedValue {
@@ -68,7 +74,11 @@ export class Trace {
       values: float64('heap.values'),
     };
     const { offset, length } = section('strings');
-    this.strings = JSON.parse(text(offset, offset + length)) as string[];
+    this.strings = ['… (not stored: too many texts)'];
+    for (const stored of (JSON.parse(text(offset, offset + length)) as StoredString[]).slice(1))
+      this.strings.push(
+        typeof stored === 'string' ? stored : `${this.strings[stored[0]]!}… (${stored[1]} characters)`,
+      );
   }
 
   get first(): number {

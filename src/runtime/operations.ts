@@ -1,5 +1,6 @@
 import { EventKind } from '../trace/kinds.js';
 import { Core } from './core.js';
+import { LONGEST_STRING } from './log.js';
 
 const { Operation } = EventKind;
 
@@ -34,7 +35,18 @@ export class Operations extends Core {
     } catch (error) {
       this.failed(s, d, error, ao, bo);
     }
+    if (typeof value === 'string' && value.length > LONGEST_STRING) this.keepSum(value, a, ao, b, bo);
     return this.result(s, d, value, ao, bo);
+  }
+  /** The sum is a long text: its beginning is known from the operands, so the text need not be read. */
+  private keepSum(value: string, a: unknown, ao: number, b: unknown, bo: number): void {
+    if (typeof a === 'string' && a.length > LONGEST_STRING) this.log.joined(value, '', ao);
+    else if (
+      typeof b === 'string' &&
+      b.length > LONGEST_STRING &&
+      (typeof a === 'string' || typeof a === 'number')
+    )
+      this.log.joined(value, String(a), bo);
   }
   sub(s: number, d: number, a: any, ao: number, b: any, bo: number): unknown {
     let value: unknown;
@@ -264,6 +276,7 @@ export class Operations extends Core {
   /* eslint-enable @typescript-eslint/no-explicit-any */
 
   text(s: number, d: number, value: string, origins: number[]): string {
+    if (value.length > LONGEST_STRING) this.log.joined(value, this.sites[s]![3]!.v as string, origins[0]!);
     this.o = this.log.write(EventKind.Text, s, d, 0, 0, this.list([origins.length], origins), value);
     return value;
   }

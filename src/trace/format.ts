@@ -4,6 +4,9 @@ import type { Mapping } from '../instrument/layout.js';
 export const TRACE_MAGIC = 'HOWCOME1';
 export const TRACE_FOLDER = '.howcome';
 
+/** A text, or for a long one the number of the text that it starts with and its length. */
+export type StoredString = string | [start: number, length: number];
+
 export interface TraceFile {
   path: string;
   /** Text that the site offsets refer to: the source without types when it was TypeScript. */
