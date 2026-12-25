@@ -19,6 +19,8 @@ export interface Fingerprint {
 
 /** Makes texts of values, so that many of them can be compared at once. */
 export class Fingerprints {
+  /** A list can hold the same large object many times. */
+  private readonly latest = new Map<number, { moment: number; found: Fingerprint }>();
   private parts = 0;
   private isCertain = true;
 
@@ -29,10 +31,15 @@ export class Fingerprints {
 
   /** Of a value as it was after the event `moment`. */
   of(value: EncodedValue | undefined, moment: number): Fingerprint {
+    const object = value?.tag === Tag.Object ? value.payload : 0;
+    const known = this.latest.get(object);
+    if (known?.moment === moment) return known.found;
     this.parts = 0;
     this.isCertain = true;
     const text = this.textOf(value, moment, 0);
-    return { text, isCertain: this.isCertain };
+    const found = { text, isCertain: this.isCertain };
+    if (object) this.latest.set(object, { moment, found });
+    return found;
   }
 
   private unknown(text: string): string {
