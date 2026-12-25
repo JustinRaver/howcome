@@ -64,11 +64,13 @@ export class RowBuilder {
     this.rounds = new Rounds(graph, notes);
   }
 
-  /** The answer for a question about some events, with at most `most` source lines. */
-  rows(events: number[], most: number): Row[] {
+  /**
+   * The answer for a question about what some events gave, as it was at `moment`, with at most `most` source lines.
+   */
+  rows(events: number[], most: number, moment = 0): Row[] {
     const drafts: Draft[] = [];
     const byPlace = new Map<string, Draft>();
-    const causes = this.explainer.explain(events);
+    const causes = this.explainer.explain(events, undefined, moment);
     for (const cause of inOrder(causes)) {
       const key = lineOf(cause);
       let draft = byPlace.get(key);
