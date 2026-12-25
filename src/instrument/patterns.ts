@@ -1,6 +1,7 @@
 import type * as acorn from 'acorn';
+import { reference, writeVariable } from './assignments.js';
 import type { Code, Generator } from './context.js';
-import { expression, quote, reference, staticKey, withName, writeVariable } from './expressions.js';
+import { expression, quote, staticKey, withName } from './expressions.js';
 import type { Node } from './scope.js';
 import { SiteKind } from './sites.js';
 import { printLikeV8 } from './text.js';

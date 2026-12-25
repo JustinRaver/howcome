@@ -3,7 +3,7 @@ import type { Mapping } from '../instrument/layout.js';
 
 export interface JavaScript {
   code: string;
-  /** Present when `code` has other lines than the file: [line, column in code, line, column in the file]. */
+  /** Present when `code` may have other lines than the file: [line, column in code, line, column in the file]. */
   lines?: Mapping[];
 }
 
@@ -48,6 +48,16 @@ function compileWithProject(source: string, path: string, isModule: boolean): Ja
   });
   const code = outputText.replace(/\/\/# sourceMappingURL=.*\s*$/, '');
   return sourceMapText ? { code, lines: decodeMappings(sourceMapText) } : { code };
+}
+
+const INLINE_MAP = /\n?\/\/# sourceMappingURL=data:application\/json[^,\n]*;base64,([\w+/=]+)\s*$/;
+
+/** The output of a tool such as tsx or Babel. Its inline source map tells where the code comes from. */
+export function fromTool(output: string): JavaScript {
+  const map = INLINE_MAP.exec(output);
+  if (!map) return { code: output };
+  const lines = decodeMappings(Buffer.from(map[1]!, 'base64').toString());
+  return { code: output.slice(0, map.index), lines };
 }
 
 const DIGITS = new Map(

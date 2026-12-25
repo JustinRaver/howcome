@@ -1,4 +1,3 @@
-import type * as acorn from 'acorn';
 import type { Node } from '../instrument/scope.js';
 import { SiteKind } from '../instrument/sites.js';
 import { CallFlag, EventKind, ObjectKind, Tag } from '../trace/kinds.js';
@@ -76,9 +75,9 @@ export class Notes {
       case EventKind.Throw:
         return `throws ${value}`;
       case EventKind.Entry:
-        return trace.a(id)
-          ? `called by ${this.code(trace.a(id), 50)}`
-          : 'called by code that is not recorded';
+        if (trace.a(id)) return `called by ${this.code(trace.a(id), 50)}`;
+        // Getters, setters and iterators run without a call in the source.
+        return trace.decision(id) ? 'called by the language itself' : 'called by code that is not recorded';
       case EventKind.ForeignParam:
         return `${targetName(trace.extra(id).t)} is ${value}, passed in by code that is not recorded`;
       case EventKind.Item:
@@ -147,12 +146,15 @@ export class Notes {
   private operationNote(id: number, value: string): string {
     const { trace } = this.graph;
     const operator = trace.extra(id).t ?? '';
+    const isOpen = trace.value(id)?.tag === Tag.Open;
     const a = this.format.origin(trace.a(id), id, 32);
     const siteKind = trace.siteKind(id);
+    if (isOpen && siteKind !== SiteKind.Binary) return `${operator} ${a} threw`;
     if (siteKind === SiteKind.Update) return `goes from ${a} to ${value}`;
     if (siteKind === SiteKind.Unary) return `${operator}${/^\w/.test(operator) ? ' ' : ''}${a} is ${value}`;
     if (siteKind !== SiteKind.Binary) return `gives ${value}`;
     const text = `${a} ${operator} ${this.format.origin(trace.b(id), id, 32)}`;
+    if (isOpen) return `${text} threw`;
     return `${text} ${COMPARISONS.has(operator) ? 'is' : '='} ${value}`;
   }
 
@@ -171,9 +173,10 @@ export class Notes {
     const text = isPattern ? key : this.code(id, 40);
     const shownKey =
       trace.kind(id) === EventKind.ReadComputed && this.graph.node(id)?.type === 'MemberExpression';
-    const keyValue = shownKey
-      ? ` (the key is ${this.format.origin(trace.list(trace.c(id), 2), id, 30)})`
-      : '';
+    const keyValue =
+      shownKey && trace.list(trace.c(id), 2) !== 0
+        ? ` (the key is ${this.format.origin(trace.list(trace.c(id), 2), id, 30)})`
+        : '';
     const stored = trace.b(id);
     if (stored > 0 && trace.has(stored) && trace.kind(stored) === EventKind.Delete) {
       return `${text} is ${value}: "${key}" was deleted`;
@@ -219,6 +222,17 @@ export class Notes {
         return `${name} is undefined: the caller passed only ${passed} argument${passed === 1 ? '' : 's'}`;
     }
     return `${name} is ${value}${this.defaultHint(id)}`;
+  }
+
+  /** Whether the note names something surprising, so that it must not be left out of a long list. */
+  isTelling(id: number): boolean {
+    const { trace } = this.graph;
+    if (id < 0) return false;
+    if (trace.kind(id) !== EventKind.NativeCall) return this.isMissing(id) || this.defaultHint(id) !== '';
+    const callee = trace.extra(id).t ?? '';
+    const isNew = (trace.list(trace.c(id), 0) & CallFlag.Construct) !== 0;
+    const method = /\.(\w+)$/.exec(callee)?.[1] ?? '';
+    return this.monthHint(id, callee, isNew) !== '' || this.lastIndexHint(id, method) !== '';
   }
 
   /** A default value is only used for undefined, which surprises when the value is null. */
@@ -368,10 +382,5 @@ export class Notes {
     const by =
       call && trace.has(call) ? `; the last such code that got the object is ${this.code(call, 40)}` : '';
     return `${this.code(id, 40)} is ${value}: it was changed by code that is not recorded${by}`;
-  }
-
-  calleeNode(id: number): acorn.CallExpression | null {
-    const node = this.graph.node(id);
-    return node?.type === 'CallExpression' ? node : null;
   }
 }

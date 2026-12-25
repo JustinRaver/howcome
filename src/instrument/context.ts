@@ -119,6 +119,11 @@ export class Generator {
     return `${name}${this.prefix}`;
   }
 
+  /** Code for the origin of a variable's current value. */
+  originOf(binding: Binding): string {
+    return binding.isUntracked ? '0' : String(this.staticOrigin(binding) || this.shadow(binding.name));
+  }
+
   get register(): string {
     return `${this.h}.o`;
   }
@@ -174,7 +179,7 @@ export class Generator {
     let origin = 0;
     const { value, name } = binding;
     if (value && binding.declarations === 1 && !binding.assigned && binding.kind !== 'var') {
-      if (value.type === 'Literal') {
+      if (value.type === 'Literal' && !value.regex) {
         origin = -this.site(SiteKind.Constant, value, { t: name, v: literalValue(value) });
       } else if (isFunction(value)) origin = -this.site(SiteKind.Function, value, { t: name });
       else if (value.type === 'ClassDeclaration' || value.type === 'ClassExpression') {
@@ -206,7 +211,6 @@ export class Generator {
 }
 
 export function literalValue(node: acorn.Literal): LiteralValue {
-  if (node.regex) return { re: node.raw ?? '' };
   if (node.bigint != null) return { big: node.bigint };
   if (typeof node.value === 'bigint') return { big: String(node.value) };
   if (typeof node.value === 'number' && !Number.isFinite(node.value)) return { n: String(node.value) };

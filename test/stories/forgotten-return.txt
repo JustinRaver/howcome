@@ -1,0 +1,12 @@
+
+TypeError: Cannot read properties of undefined (reading 'toFixed')
+
+#16  forgotten-return.js:7  console.log(first.toFixed(2));   ← first is undefined
+#15  forgotten-return.js:6  const [first] = double([1, 2]);
+                              element 0 is undefined; double([1, 2]) returned [undefined, undefined]
+#5   forgotten-return.js:2  values.map((value) => {
+                              the function gave undefined for 1; [1, 2].map((value) => { value * 2;…) gave [undefined,
+                              undefined]
+#8   forgotten-return.js:4  });                              ← the function ends here without returning a value
+
+Ask about one step: howcome why '#16'

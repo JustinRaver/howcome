@@ -1,0 +1,14 @@
+
+Error: The median is 20
+
+#18  sort-numbers.js:7  if (result !== 9) throw new Error(`The median is ${result}`);
+                          20 !== 9 is true
+#13  sort-numbers.js:6  const result = median([5, 100, 20, 1, 9]);        ← median([5, 100, 20, 1, 9]) returned 20
+#12  sort-numbers.js:3  return sorted[Math.floor(sorted.length / 2)];
+                          sorted[Math.floor(sorted.length / 2)] is 20 (the key is 2); Math.floor(2.5) gave 2; 5 / 2 =
+                          2.5
+#7   sort-numbers.js:2  const sorted = [...values].sort();
+                          gave [1, 100, 20, 5, 9]; without a function, sort() compares elements as text; the array
+                          becomes [1, 100, 20, 5, 9]
+
+Ask about one step: howcome why '#18'

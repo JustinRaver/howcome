@@ -2,6 +2,10 @@ import { inspect } from 'node:util';
 
 type Prepare = (error: Error, trace: NodeJS.CallSite[]) => unknown;
 
+/** Node's own limit, and one that leaves as many frames of the program after those of the recorder are gone. */
+const FRAMES = 10;
+const RECORDED_FRAMES = 60;
+
 /**
  * Leaves the frames of the recorder out of stack traces. Node itself restores the positions of the original files
  * with the source maps that the loader adds.
@@ -9,9 +13,11 @@ type Prepare = (error: Error, trace: NodeJS.CallSite[]) => unknown;
 export function hideRecorderFrames(recorderFolder: string): void {
   const holder = Error as unknown as { prepareStackTrace: Prepare };
   const standard = holder.prepareStackTrace;
+  if (Error.stackTraceLimit === FRAMES) Error.stackTraceLimit = RECORDED_FRAMES;
   holder.prepareStackTrace = function ErrorPrepareStackTrace(error, trace) {
     const own = trace.filter((frame) => !frame.getFileName()?.startsWith(recorderFolder));
-    return standard(error, own.length ? own : trace);
+    if (own.length === 0) return standard(error, trace);
+    return standard(error, Error.stackTraceLimit === RECORDED_FRAMES ? own.slice(0, FRAMES) : own);
   };
 }
 

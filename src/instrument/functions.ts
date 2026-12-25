@@ -11,7 +11,7 @@ import {
   type Node,
   type Scope,
 } from './scope.js';
-import { FUNCTION_MARK, SiteKind } from './sites.js';
+import { FUNCTION_MARK, type FunctionFacts, SiteKind } from './sites.js';
 import { statements } from './statements.js';
 
 interface MethodHead {
@@ -35,6 +35,7 @@ export function functionExpression(g: Generator, node: FunctionNode, method?: Me
       ...(node.generator ? { generator: true } : {}),
     },
   });
+  if (g.analysis.leftAlone.has(node)) return { c: verbatim(g, node), o: String(-s) };
   const mark = `${FUNCTION_MARK}${s}*/`;
   const { params, body } = functionParts(g, node, s, !!method?.head.endsWith('set '));
   const async = node.async ? 'async ' : '';
@@ -44,6 +45,19 @@ export function functionExpression(g: Generator, node: FunctionNode, method?: Me
   else if (node.type === 'ArrowFunctionExpression') c = `(${async}(${mark}${params})=>{${body}})`;
   else c = `${async}function${star}${mark}${name && ` ${name}`}(${params}){${body}}`;
   return { c, o: String(-s) };
+}
+
+/** The original text of a function, which runs without being recorded. */
+function verbatim(g: Generator, node: FunctionNode): string {
+  let offset = node.start;
+  const lines = g.text(node).split(/(?<=\r\n|[\n\u2028\u2029]|\r(?!\n))/);
+  const text = lines.map((line) => {
+    const start = offset;
+    offset += line.length;
+    return g.mapTo(start) + line;
+  });
+  const code = g.at(node) + text.join('');
+  return node.type === 'FunctionDeclaration' ? code : `(${code})`;
 }
 
 /**
@@ -267,12 +281,11 @@ export function classExpression(g: Generator, node: acorn.Class): Code {
     const members = node.body.body;
     const hasConstructor = members.some((m) => m.type === 'MethodDefinition' && m.kind === 'constructor');
     const name = node.id?.name ?? '';
-    const s = g.site(SiteKind.Class, node, {
-      t: name,
-      f: { name, params: 0, isClass: true, ...(hasConstructor ? {} : { defaultConstructor: true }) },
-    });
+    const facts: FunctionFacts = { name, params: 0, isClass: true };
+    if (!hasConstructor) facts.defaultConstructor = true;
+    const s = g.site(SiteKind.Class, node, { t: name, f: facts });
     const heritage = node.superClass ? ` extends (${expression(g, node.superClass).c})` : '';
-    const body = members.map((member) => classMember(g, member)).join('');
+    const body = members.map((member) => classMember(g, member, facts)).join('');
     const code = `class${FUNCTION_MARK}${s}*/${name && ` ${name}`}${heritage}{${body}}`;
     return { c: code, o: String(-s) };
   } finally {
@@ -280,7 +293,7 @@ export function classExpression(g: Generator, node: acorn.Class): Code {
   }
 }
 
-function classMember(g: Generator, member: acorn.ClassBody['body'][number]): string {
+function classMember(g: Generator, member: acorn.ClassBody['body'][number], facts: FunctionFacts): string {
   if (member.type === 'StaticBlock') {
     const fn = new FunctionContext('initializer', g.prefix);
     const scope = g.analysis.scopes.get(member)!;
@@ -304,11 +317,10 @@ function classMember(g: Generator, member: acorn.ClassBody['body'][number]): str
   if (member.type === 'MethodDefinition') {
     const kind = member.kind === 'get' || member.kind === 'set' ? `${member.kind} ` : '';
     const start = member.static ? afterWord(g, member.start) : member.start;
-    return functionExpression(g, member.value, {
-      head: isStatic + kind,
-      key,
-      span: { start, end: member.end },
-    }).c;
+    const span = { start, end: member.end };
+    const { c, o } = functionExpression(g, member.value, { head: isStatic + kind, key, span });
+    if (member.kind === 'constructor') facts.constructorSite = -Number(o);
+    return c;
   }
   const value = member.value;
   if (!value) return `${isStatic}${key};`;

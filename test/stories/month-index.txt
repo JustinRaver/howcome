@@ -1,0 +1,16 @@
+
+Error: Due on 2024-03-15
+
+#16  month-index.js:7  if (text !== '2024-02-15') throw new Error(`Due on ${text}`);
+                         "2024-03-15" !== "2024-02-15" is true
+#11  month-index.js:6  const text = due.toISOString().slice(0, 10);
+                         "2024-03-15T00:00:00.000Z".slice(0, 10) gave "2024-03-15"; Date
+                         2024-03-15T00:00:00.000Z.toISOString() gave "2024-03-15T00:00:00.000Z"
+#8   month-index.js:5  const due = dueDate(2024, 2, 15);
+                         dueDate(2024, 2, 15) returned Date 2024-03-15T00:00:00.000Z
+#7   month-index.js:2  return new Date(Date.UTC(year, month, day));
+                         new Date(1710460800000) gave Date 2024-03-15T00:00:00.000Z; Date.UTC(2024, 2, 15) gave
+                         1710460800000 (months count from 0: 2 is March)
+#2   month-index.js:1  function dueDate(year, month, day) {              ← year is 2024; month is 2; day is 15
+
+Ask about one step: howcome why '#16'

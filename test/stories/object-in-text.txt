@@ -1,0 +1,12 @@
+
+Error: Bad label: Ada, [object Object]
+
+#19  object-in-text.js:9  if (label.includes('[object')) throw new Error(`Bad label: ${label}`);
+                            the condition is true; "Ada, [object Object]".includes("[object") gave true
+#14  object-in-text.js:8  const label = `${customer.name}, ${customer.address}`;
+                            gives "Ada, [object Object]"; customer.address is Address { street: "Main Street 1", city:
+                            "London" }; customer.name is "Ada"
+#1   object-in-text.js:7  const customer = { name: 'Ada', address: new Address('Main Street 1', 'London') };
+                            new Address("Main Street 1", "London"); customer is { name: "Ada", … 1 more }
+
+Ask about one step: howcome why '#19'

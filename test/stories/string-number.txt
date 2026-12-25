@@ -1,0 +1,17 @@
+
+RangeError: Too expensive: 1007.5
+
+#20  string-number.js:13  if (total > 1000) throw new RangeError(`Too expensive: ${total}`);
+                            "1007.5" > 1000 is true
+#15  string-number.js:12  const total = grandTotal(form);
+                            grandTotal(Map { "net" → "100", "tax" → "7.5" }) returned "1007.5"
+#14  string-number.js:9   return net + tax;                                 ← "100" + 7.5 = "1007.5"
+#9   string-number.js:7   const net = fields.get('net');                    ← fields.get("net") gave "100"
+     string-number.js:2   ['net', '100'],
+#5   string-number.js:1   const form = new Map([
+                            new Map([["net", "100"], … 1 more]) gave Map { "net" → "100", "tax" → "7.5" }
+#12  string-number.js:8   const tax = Number(fields.get('tax'));
+                            Number("7.5") gave 7.5; fields.get("tax") gave "7.5"
+     string-number.js:3   ['tax', '7.5'],
+
+Ask about one step: howcome why '#20'

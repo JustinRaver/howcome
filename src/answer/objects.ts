@@ -56,6 +56,12 @@ export class Objects {
     return key < 0 ? String(-key - 1) : (this.trace.strings[key] ?? '?');
   }
 
+  /** The key that a `Write` event stored something under; null for other events. */
+  keyOfWrite(id: number): string | null {
+    const { trace } = this;
+    return trace.kind(id) === EventKind.Write ? this.keyText(trace.list(trace.c(id), 1)) : null;
+  }
+
   stateAt(objectId: number, moment: number): ObjectState {
     const { trace } = this;
     const { heap } = trace;

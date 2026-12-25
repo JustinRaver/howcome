@@ -1,18 +1,21 @@
 import { readFileSync } from 'node:fs';
-import { registerHooks } from 'node:module';
-import { dirname, sep } from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { instrument, NotRecordable } from '../instrument/index.js';
+import NodeModule, { type RegisterHooksOptions, syncBuiltinESMExports } from 'node:module';
+import { dirname, isAbsolute, sep } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { instrument, NotRecordable, RECORDER_KEY } from '../instrument/index.js';
 import { sourceMap } from '../instrument/layout.js';
 import type { Recorder } from '../runtime/recorder.js';
 import type { TraceFile } from '../trace/format.js';
-import { isTypeScript, toJavaScript } from './source.js';
+import { exportHints } from './exports.js';
+import { fromTool, isTypeScript, type JavaScript, toJavaScript } from './source.js';
 
 export interface LoaderOptions {
   root: string;
   /** Packages in `node_modules` that are recorded too. */
   include: string[];
 }
+
+type Compile = (this: NodeModule, code: string, path: string, ...rest: unknown[]) => unknown;
 
 /** Rewrites the program's files while Node loads them. */
 export class Loader {
@@ -29,27 +32,61 @@ export class Loader {
   }
 
   install(): void {
-    registerHooks({
-      resolve: (specifier, context, nextResolve) => {
-        const result = nextResolve(specifier, context);
-        if (context.parentURL) this.resolutions.set(`${context.parentURL}\n${specifier}`, result.url);
-        return result;
-      },
-      load: (url, context, nextLoad) => {
-        const result = nextLoad(url, context);
-        if (!url.startsWith('file:') || !this.isRecorded(url)) return result;
-        const { format } = result;
-        if (format === 'json' || format === 'wasm' || format === 'addon' || format === 'builtin')
-          return result;
-        const path = fileURLToPath(url);
-        const text = result.source ? textOf(result.source) : readFileSync(path, 'utf8');
-        const isModule = format === 'module' || format === 'module-typescript';
-        const code = this.rewrite(url, path, text, isModule ? 'module' : 'commonjs');
-        if (code === null) return result;
-        return { ...result, format: isModule ? 'module' : 'commonjs', source: code, shortCircuit: true };
-      },
-    });
+    this.stayOutermost();
+    this.watchCompile();
   }
+
+  /**
+   * The hooks that were registered last see the final code. Tools such as tsx register theirs later, so these ones
+   * are registered again after each of them.
+   */
+  private stayOutermost(): void {
+    const { registerHooks } = NodeModule;
+    let own = registerHooks(this.hooks);
+    NodeModule.registerHooks = (hooks) => {
+      const result = registerHooks(hooks);
+      own.deregister();
+      own = registerHooks(this.hooks);
+      return result;
+    };
+    syncBuiltinESMExports();
+  }
+
+  /** Tools that replace `require.extensions` read files themselves and hand their result to `_compile`. */
+  private watchCompile(): void {
+    const prototype = NodeModule.prototype as unknown as { _compile: Compile };
+    const compile = prototype._compile;
+    const rewrite = (code: string, path: string): string => {
+      const url = pathToFileURL(path).href;
+      const isKnown = code.includes(RECORDER_KEY) || this.notRecorded.some((f) => f.path === path);
+      if (isKnown || !isAbsolute(path) || !this.isRecorded(url)) return code;
+      return this.rewrite(url, path, code, 'commonjs') ?? code;
+    };
+    prototype._compile = function (code, path, ...rest) {
+      const isCommonJs = typeof code === 'string' && rest[0] !== 'module';
+      return compile.call(this, isCommonJs ? rewrite(code, path) : code, path, ...rest);
+    };
+  }
+
+  private readonly hooks: RegisterHooksOptions = {
+    resolve: (specifier, context, nextResolve) => {
+      const result = nextResolve(specifier, context);
+      if (context.parentURL) this.resolutions.set(`${context.parentURL}\n${specifier}`, result.url);
+      return result;
+    },
+    load: (url, context, nextLoad) => {
+      const result = nextLoad(url, context);
+      if (!url.startsWith('file:') || !this.isRecorded(url)) return result;
+      const { format } = result;
+      if (format === 'json' || format === 'wasm' || format === 'addon' || format === 'builtin') return result;
+      const path = fileURLToPath(url);
+      const text = result.source ? textOf(result.source) : readFileSync(path, 'utf8');
+      const isModule = format === 'module' || format === 'module-typescript';
+      const code = this.rewrite(url, path, text, isModule ? 'module' : 'commonjs');
+      if (code === null) return result;
+      return { ...result, format: isModule ? 'module' : 'commonjs', source: code, shortCircuit: true };
+    },
+  };
 
   private isRecorded(url: string): boolean {
     const path = fileURLToPath(url);
@@ -64,12 +101,17 @@ export class Loader {
   private rewrite(url: string, path: string, text: string, goal: 'module' | 'commonjs'): string | null {
     const { recorder } = this;
     try {
-      const js = isTypeScript(path) ? toJavaScript(text, path, goal === 'module') : { code: text };
+      const onDisk = readFileSync(path, 'utf8');
+      let js: JavaScript = { code: text };
+      if (text !== onDisk) js = fromTool(text);
+      else if (isTypeScript(path)) js = toJavaScript(text, path, goal === 'module');
       const siteBase = recorder.sites.length;
       const result = instrument(js.code, { goal, moduleIndex: recorder.modules.length, siteBase });
       for (const site of result.sites) recorder.sites.push(site);
+      for (const { line, reason } of result.leftAlone)
+        this.notRecorded.push({ path: `${path}:${line}`, reason });
       recorder.addModule(url, result.links);
-      const original = js.lines ? { path, lines: js.lines, source: text } : undefined;
+      const original = js.lines ? { path, lines: js.lines, source: onDisk } : undefined;
       this.files.push({
         path,
         source: js.code,
@@ -79,7 +121,8 @@ export class Loader {
         ...(original ? { original } : {}),
       });
       const map = Buffer.from(sourceMap(url, js.code, result.mappings)).toString('base64');
-      return `${result.code}\n//# sourceMappingURL=data:application/json;base64,${map}`;
+      const hints = goal === 'commonjs' ? exportHints(js.code) : '';
+      return `${result.code}${hints}\n//# sourceMappingURL=data:application/json;base64,${map}`;
     } catch (error) {
       // A file with a syntax error is passed on unchanged: Node reports the error itself.
       const reason =
@@ -96,8 +139,8 @@ export class Loader {
     return (file?.original?.source ?? file?.source)?.split('\n')[line - 1];
   }
 
-  /** What the programmer wrote for the function or class at a site. */
-  functionText(site: number): string {
+  /** What the programmer wrote at a site. */
+  codeAt(site: number): string {
     const file = this.files.find((f) => site >= f.siteBase && site < f.siteBase + f.sites.length)!;
     const [, start, end] = file.sites[site - file.siteBase]!;
     return file.source.slice(start, end);

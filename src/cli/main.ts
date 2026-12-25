@@ -2,6 +2,8 @@
 import { readFileSync } from 'node:fs';
 import {
   type Answer,
+  byFailure,
+  failuresOf,
   Investigation,
   loadTraces,
   type Location,
@@ -9,7 +11,7 @@ import {
   type ValueList,
 } from '../answer/questions.js';
 import { Printer } from './print.js';
-import { lastRun, record } from './run.js';
+import { lastRun, lastRunFailed, record } from './run.js';
 
 /** Exit codes of questions; see docs/JSON.md. A recorded command passes on its own exit code. */
 const EXIT = { answered: 0, usage: 2, noAnswer: 3 } as const;
@@ -32,7 +34,7 @@ Options for recording:
   --quiet               do not explain a failure at the end
 Options for questions:
   --json                print JSON for programs (docs/JSON.md)
-  --lines <number>      source lines in an answer (default 14)
+  --lines <number>      source lines in an answer (default 16)
   --failure <number>    which failure, when there are several (default 1)
   --all                 list all values`;
 
@@ -98,11 +100,10 @@ function parseLocation(text: string | undefined): Location {
 /** The recorded processes, those that failed first. */
 function investigations(options: Options): Investigation[] {
   const traces = loadTraces(lastRun(process.cwd()));
-  if (traces.length === 0)
+  if (traces.length === 0) {
     throw new NoAnswer('Nothing is recorded here yet. Run your program with: howcome <command>');
-  const failed = traces.filter((t) => t.header.failures.length > 0);
-  const others = traces.filter((t) => t.header.failures.length === 0);
-  return [...failed, ...others].map((trace) => {
+  }
+  return byFailure(traces).map((trace) => {
     const investigation = new Investigation(trace);
     if (options.lines) investigation.lines = options.lines;
     return investigation;
@@ -110,21 +111,19 @@ function investigations(options: Options): Investigation[] {
 }
 
 function explainFailure(all: Investigation[], wanted: number): Answer {
-  const failures = all.flatMap((one) => one.trace.header.failures.map((failure) => ({ one, failure })));
-  const known = failures.filter(({ failure }) => failure.event !== 0);
-  const ordered = [...known, ...failures.filter(({ failure }) => failure.event === 0)];
-  const chosen = ordered[wanted - 1];
+  const failures = failuresOf(all, lastRunFailed(process.cwd()));
+  const chosen = failures[wanted - 1];
   if (!chosen) {
     throw new NoAnswer(
       failures.length
         ? `The last run had only ${failures.length} failures.`
-        : 'The last run did not fail. Ask about a line: howcome why file:line',
+        : 'The last run has no recorded failure. Ask about a line: howcome why file:line',
     );
   }
-  const answer = chosen.one.failure(chosen.failure);
-  if (ordered.length > 1 && wanted === 1) {
+  const answer = chosen.investigation.failure(chosen.failure);
+  if (failures.length > 1 && wanted === 1) {
     answer.remarks.unshift(
-      `There were ${ordered.length} failures; this is the first. See others with --failure 2.`,
+      `There were ${failures.length} failures; this is the first. See others with --failure 2.`,
     );
   }
   return answer;
@@ -203,6 +202,13 @@ async function main(args: string[]): Promise<number> {
 }
 
 function explainAfterRun(options: Options): void {
+  if (loadTraces(lastRun(process.cwd())).length === 0) {
+    process.stderr.write(
+      '\nhowcome: no file of this project was recorded. ' +
+        'Jest and Vitest load files through their own module system, which is not supported.\n',
+    );
+    return;
+  }
   try {
     const answer = explainFailure(investigations(options), 1);
     if (options.json) process.stderr.write(`${JSON.stringify(answer, null, 2)}\n`);

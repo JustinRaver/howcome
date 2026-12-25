@@ -14,8 +14,14 @@ export interface Arms {
 export interface Changes {
   bindings: Set<Binding>;
   properties: Set<string>;
+  /** Variables and properties that hold an object whose contents the code changes, as in `list.push(x)`. */
+  contents: Set<Binding | string>;
+  throws: boolean;
 }
 
+const MUTATORS = new Set(
+  'push unshift pop shift splice sort reverse fill set add delete clear append'.split(' '),
+);
 const FUNCTIONS = ['FunctionDeclaration', 'FunctionExpression', 'ArrowFunctionExpression'];
 /** The syntax that a site of each kind stands for, used to find the node again. */
 const NODE_TYPES: Partial<Record<SiteKind, string[]>> = {
@@ -98,8 +104,12 @@ export class SourceFile {
         const left = node.left.type === 'VariableDeclaration' ? node.left.declarations[0]!.id : node.left;
         return left.type === 'Identifier' ? left : null;
       }
-      default:
-        return null;
+      default: {
+        // The literal that a variable starts with.
+        const parent = this.parents.get(node);
+        const isInitial = parent?.type === 'VariableDeclarator' && parent.init === node;
+        return isInitial && parent.id.type === 'Identifier' ? parent.id : null;
+      }
     }
   }
 
@@ -165,11 +175,28 @@ export class SourceFile {
   changes(node: Node): Changes {
     let changes = this.changesOf.get(node);
     if (!changes) {
-      changes = { bindings: new Set(), properties: new Set() };
+      changes = { bindings: new Set(), properties: new Set(), contents: new Set(), throws: false };
       this.changesOf.set(node, changes);
       this.collectChanges(node, changes);
     }
     return changes;
+  }
+
+  /** The variable or the name of the property that an expression reads. */
+  holder(node: Node): Binding | string | null {
+    if (node.type === 'Identifier') return this.bindings.get(node) ?? null;
+    if (node.type !== 'MemberExpression' || node.computed) return null;
+    return node.property.type === 'Identifier' ? node.property.name : null;
+  }
+
+  /** The variable or property that an object literal or the result of a call is stored in. */
+  holderOfValue(node: Node): Binding | string | null {
+    const parent = this.parents.get(node);
+    if (parent?.type === 'VariableDeclarator') return this.holder(parent.id);
+    if (parent?.type === 'AssignmentExpression') return this.holder(parent.left);
+    if (parent?.type === 'Property' && !parent.computed && parent.key.type === 'Identifier')
+      return parent.key.name;
+    return null;
   }
 
   private collectChanges(node: Node, into: Changes): void {
@@ -178,7 +205,7 @@ export class SourceFile {
         const { property } = pattern;
         if (!pattern.computed && property.type === 'Identifier') into.properties.add(property.name);
         else if (property.type === 'PrivateIdentifier') into.properties.add(`#${property.name}`);
-        else into.properties.add('*');
+        else into.contents.add(this.holder(pattern.object) ?? '');
         return;
       }
       for (const name of patternNames(pattern)) {
@@ -191,22 +218,12 @@ export class SourceFile {
     else if (node.type === 'UpdateExpression') target(node.argument);
     else if (node.type === 'VariableDeclarator' && node.init) target(node.id);
     else if (node.type === 'UnaryExpression' && node.operator === 'delete') target(node.argument);
-    else if (node.type === 'CallExpression' && node.callee.type === 'MemberExpression')
-      into.properties.add('*call');
+    else if (node.type === 'CallExpression' && node.callee.type === 'MemberExpression') {
+      const { object, property } = node.callee;
+      if (property.type === 'Identifier' && MUTATORS.has(property.name))
+        into.contents.add(this.holder(object) ?? '');
+    } else if (node.type === 'ThrowStatement') into.throws = true;
     for (const child of children(node)) this.collectChanges(child, into);
-  }
-
-  /** The innermost nodes that start on a line, for questions about a place. `offset` is a position on the line. */
-  statementsOn(start: number, end: number): Node[] {
-    const found: Node[] = [];
-    const visit = (node: Node): void => {
-      if (node.end <= start || node.start >= end) return;
-      if (/Statement$|Declaration$/.test(node.type) && node.type !== 'BlockStatement' && node.start >= start)
-        found.push(node);
-      for (const child of children(node)) visit(child);
-    };
-    visit(this.program);
-    return found;
   }
 }
 

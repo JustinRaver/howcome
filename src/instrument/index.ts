@@ -38,6 +38,8 @@ export interface Instrumented {
   sites: Site[];
   mappings: Mapping[];
   links: ModuleLinks;
+  /** Functions that run without being recorded. */
+  leftAlone: { line: number; reason: string }[];
 }
 
 /** Why a file runs without being recorded. */
@@ -60,8 +62,8 @@ export function instrument(source: string, options: InstrumentOptions): Instrume
     throw new NotRecordable('the file contains a character that howcome uses itself');
   const program = parse(source, options.goal);
   const analysis = analyze(program);
-  if (analysis.hasDirectEval) throw new NotRecordable('the file contains a direct eval');
-  if (analysis.hasWith) throw new NotRecordable('the file contains a with statement');
+  const reason = analysis.leftAlone.get(program);
+  if (reason) throw new NotRecordable(`the file contains ${reason}`);
   let prefix = '$h';
   while (source.includes(prefix)) prefix += '_';
   const table = new SiteTable(options.siteBase);
@@ -82,8 +84,13 @@ export function instrument(source: string, options: InstrumentOptions): Instrume
   prologue += declareLocals(locals);
   if (options.goal === 'commonjs') prologue += `${prefix}.commonjs(${options.moduleIndex},module,require);`;
   if (options.goal === 'module') prologue += moduleExports(g, program, options.moduleIndex);
-  const { code, mappings } = layOut(head + prologue + body, new LineIndex(source));
-  return { code, sites: table.sites, mappings, links };
+  const lines = new LineIndex(source);
+  const { code, mappings } = layOut(head + prologue + body, lines);
+  const leftAlone = [...analysis.leftAlone].map(([node, why]) => ({
+    line: lines.position(node.start).line + 1,
+    reason: `the function contains ${why}`,
+  }));
+  return { code, sites: table.sites, mappings, links, leftAlone };
 }
 
 const exportedName = (node: acorn.Identifier | acorn.Literal): string =>
@@ -97,7 +104,7 @@ function moduleExports(g: Generator, program: acorn.Program, moduleIndex: number
     const binding = scope.names.get(local);
     if (!binding || binding.kind === 'import') return;
     const known = g.staticOrigin(binding);
-    entries.push(`[${JSON.stringify(exported)}]:()=>${known || g.shadow(local)}`);
+    entries.push(`[${JSON.stringify(exported)}]:()=>${known || g.originOf(binding)}`);
   };
   for (const node of program.body) {
     if (node.type === 'ExportDefaultDeclaration') {

@@ -170,7 +170,7 @@ export class Iteration extends Calls {
         ? undefined
         : ((value as { [Symbol.iterator]?: unknown })[Symbol.iterator] as () => AnyIterator);
     if (typeof method !== 'function') {
-      const error = new TypeError(`${text || String(value)} is not iterable`);
+      const error = new TypeError(`${text || (isObject(value) ? 'object' : String(value))} is not iterable`);
       this.throws(s, d, error, origin, 0);
       throw error;
     }
@@ -219,7 +219,7 @@ export class Iteration extends Calls {
   }
 
   cells(s: number, d: number, value: unknown, origin: number): Iterable<Item> {
-    const text = this.sites[s]![3]?.t || String(value);
+    const text = this.sites[s]![3]?.t ?? '';
     return this.items(s, d, value, origin, text);
   }
 

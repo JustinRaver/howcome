@@ -121,8 +121,7 @@ export class Trace {
     if (typeof value === 'string') return { tag: Tag.String, payload: this.addString(value) };
     if ('u' in value) return { tag: Tag.Undefined, payload: 0 };
     if ('n' in value) return { tag: Tag.Number, payload: Number(value.n) };
-    if ('big' in value) return { tag: Tag.BigInt, payload: this.addString(value.big) };
-    return { tag: Tag.Symbol, payload: this.addString(value.re) };
+    return { tag: Tag.BigInt, payload: this.addString(value.big) };
   }
 
   private readonly added = new Map<string, number>();

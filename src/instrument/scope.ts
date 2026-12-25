@@ -20,6 +20,8 @@ export interface Binding {
   value: Node | null;
   /** Origin that is known without running the program; 0 when a shadow variable carries it. Set by the generator. */
   staticOrigin: number | null;
+  /** Code that is left alone may change it, so nothing can be said about where its value came from. */
+  isUntracked: boolean;
 }
 
 export class Scope {
@@ -45,8 +47,8 @@ export interface Analysis {
   scopes: Map<Node, Scope>;
   /** What each identifier refers to; null for a global. */
   references: Map<Node, Binding | null>;
-  hasDirectEval: boolean;
-  hasWith: boolean;
+  /** Functions that stay as they are, with the reason; so does the whole program when it is in here itself. */
+  leftAlone: Map<Node, 'a direct eval' | 'a with statement'>;
   /** Functions and programs that read their own `arguments` object. */
   usesArguments: Set<Node>;
 }
@@ -105,16 +107,20 @@ export function hasUseStrict(body: Node[]): boolean {
   return false;
 }
 
+const CHANGEABLE = new Set<BindingKind>(['var', 'let', 'param', 'function']);
+
 class Analyzer {
   readonly result: Analysis = {
     scopes: new Map(),
     references: new Map(),
-    hasDirectEval: false,
-    hasWith: false,
+    leftAlone: new Map(),
     usesArguments: new Set(),
   };
   private readonly pending: { node: acorn.Identifier; scope: Scope; write: boolean }[] = [];
   private readonly functions: Node[] = [];
+  /** All functions around the current node, also arrow functions. */
+  private readonly around: Node[] = [];
+  private readonly methods = new Set<Node>();
 
   run(program: acorn.Program): Analysis {
     const scope = this.open(null, true, program);
@@ -127,7 +133,31 @@ class Analyzer {
       this.result.references.set(node, binding);
       if (write && binding) binding.assigned = true;
     }
+    for (const [node, reason] of this.result.leftAlone) this.untrack(node, reason === 'a direct eval');
     return this.result;
+  }
+
+  /** Direct eval and `with` make it impossible to know which variables the code around them uses. */
+  private leaveAlone(reason: 'a direct eval' | 'a with statement', program: Node): void {
+    // Methods cannot stand alone, so the function around them has to stay as it is as well.
+    const fn = this.around.findLast((node) => !this.methods.has(node));
+    this.result.leftAlone.set(fn ?? program, reason);
+  }
+
+  /** Finds the variables outside of a function that is left alone that the function may change. */
+  private untrack(fn: Node, isEval: boolean): void {
+    const isInside = (node: Node): boolean => node.start >= fn.start && node.end <= fn.end;
+    const untrack = (binding: Binding): void => {
+      binding.isUntracked = binding.assigned = true;
+    };
+    for (const { node, scope, write } of this.pending) {
+      const binding = write && isInside(node) ? scope.lookup(node.name) : undefined;
+      if (binding && !isInside(binding.scope.node)) untrack(binding);
+    }
+    if (!isEval) return;
+    const start = this.result.scopes.get(fn)?.parent ?? null;
+    for (let scope: Scope | null = start; scope; scope = scope.parent)
+      for (const binding of scope.names.values()) if (CHANGEABLE.has(binding.kind)) untrack(binding);
   }
 
   private open(parent: Scope | null, isFunctionScope: boolean, node: Node): Scope {
@@ -142,7 +172,16 @@ class Analyzer {
       binding.declarations++;
       binding.assigned = true;
     } else {
-      binding = { name: id.name, kind, scope, assigned: false, declarations: 1, value, staticOrigin: null };
+      binding = {
+        name: id.name,
+        kind,
+        scope,
+        assigned: false,
+        declarations: 1,
+        value,
+        staticOrigin: null,
+        isUntracked: false,
+      };
       scope.names.set(id.name, binding);
     }
     this.result.references.set(id, binding);
@@ -230,6 +269,7 @@ class Analyzer {
     const paramScope = hasSimpleParams(node) ? null : new Scope(outer, false, node);
     const inner = this.open(paramScope ?? outer, true, node);
     if (node.type !== 'ArrowFunctionExpression') this.functions.push(node);
+    this.around.push(node);
     for (const param of node.params)
       for (const name of patternNames(param)) this.declare(paramScope ?? inner, name, 'param');
     for (const param of node.params) this.visitPattern(param, paramScope ?? inner, false);
@@ -239,6 +279,7 @@ class Analyzer {
       this.visitAll(node.body.body, inner);
     } else this.visit(node.body, inner);
     if (node.type !== 'ArrowFunctionExpression') this.functions.pop();
+    this.around.pop();
   }
 
   private visitClass(node: acorn.Class, scope: Scope): void {
@@ -254,6 +295,7 @@ class Analyzer {
         continue;
       }
       if (member.computed) this.visit(member.key as Node, inner);
+      if (member.type === 'MethodDefinition') this.methods.add(member.value as Node);
       if (member.value) this.visit(member.value, inner);
     }
   }
@@ -313,6 +355,7 @@ class Analyzer {
         return;
       case 'Property':
         if (node.computed) this.visit(node.key, scope);
+        if (node.method || node.kind !== 'init') this.methods.add(node.value);
         return this.visit(node.value, scope);
       case 'LabeledStatement':
         return this.visit(node.body, scope);
@@ -328,11 +371,11 @@ class Analyzer {
           for (const { local } of node.specifiers) if (local.type === 'Identifier') this.visit(local, scope);
         return;
       case 'WithStatement':
-        this.result.hasWith = true;
-        return;
+        this.leaveAlone('a with statement', this.functions[0]!);
+        break;
       case 'CallExpression':
         if (node.callee.type === 'Identifier' && node.callee.name === 'eval')
-          this.result.hasDirectEval = true;
+          this.leaveAlone('a direct eval', this.functions[0]!);
         break;
     }
     this.visitAll(children(node), scope);

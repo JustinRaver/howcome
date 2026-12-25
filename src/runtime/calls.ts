@@ -1,5 +1,6 @@
 import { types } from 'node:util';
 import { CallFlag, EventKind, ObjectKind } from '../trace/kinds.js';
+import { restoreAssertMessage } from './assertions.js';
 import { type EscapedError, type Frame, isObject } from './core.js';
 import { type Cell, newCell, shadowOf } from './heap.js';
 import { SafeMap } from './safe.js';
@@ -43,7 +44,7 @@ export class Calls extends Properties {
   private flatten(flat: unknown[], args: unknown[], origins: number[]): void {
     for (let i = 0; i < flat.length; i += 2) {
       const value = flat[i];
-      if (value instanceof Spread) {
+      if (Spread.isSpread(value)) {
         const { values } = value;
         for (let j = 0; j < values.length; j++) {
           args.push(values[j]);
@@ -126,7 +127,7 @@ export class Calls extends Properties {
       if (site < 0) return at === fn ? -1 : site;
       const facts = this.sites[site]?.[3]?.f;
       if (!facts?.isClass) return site;
-      if (!facts.defaultConstructor) return site;
+      if (facts.constructorSite) return facts.constructorSite;
     }
     return this.siteOf(fn);
   }
@@ -202,7 +203,8 @@ export class Calls extends Properties {
       if (this.escaped.length) this.settleErrorsSince(id);
       if (this.rejected.length) this.escaped.push(...this.rejected.splice(0));
     } else {
-      this.log.finish(id, frame.construct ? 0 : this.o, value);
+      // The result of an async function or a generator comes later, through its cell.
+      this.log.finish(id, frame.construct || frame.cell ? 0 : this.o, value);
       if (frame.cell && isObject(value)) this.heap.shadow(value).cell = frame.cell;
       if (frame.construct && isObject(value)) this.adopt(value, id);
     }
@@ -221,6 +223,9 @@ export class Calls extends Properties {
   }
 
   // Unrecorded code
+
+  /** The source text of a site; set by the loader. */
+  codeAt: (site: number) => string = () => '';
 
   private readonly runOutside = (): unknown => {
     const frame = this.outside!;
@@ -252,6 +257,7 @@ export class Calls extends Properties {
     } catch (error) {
       this.native = native;
       this.moved = 0;
+      restoreAssertMessage(error, () => this.codeAt(frame.site));
       if (this.thrownAt(error) <= frame.id) this.throws(frame.site, frame.decision, error, 0, frame.id);
       throw error;
     }
@@ -260,7 +266,11 @@ export class Calls extends Properties {
   /** Remembers which unrecorded call got an object, because it may change the object unseen. */
   private handOver(frame: Frame): void {
     if (isObject(frame.self)) this.heap.shadow(frame.self).handedTo = frame.id;
-    for (const arg of frame.args) if (isObject(arg)) this.heap.shadow(arg).handedTo = frame.id;
+    const { args } = frame;
+    for (let i = 0; i < args.length; i++) {
+      const arg = args[i];
+      if (isObject(arg)) this.heap.shadow(arg).handedTo = frame.id;
+    }
   }
 
   // `super(...)`
@@ -364,13 +374,13 @@ export class Calls extends Properties {
   }
 
   returned(s: number, d: number, value: unknown, origin: number, cell?: Cell): unknown {
-    this.o = this.log.write(EventKind.Return, s, d, origin, 0, 0, value);
+    this.o = this.log.write(EventKind.Return, s, d, origin, this.current, 0, value);
     if (cell) this.fulfil(cell, value);
     return value;
   }
 
   end(s: number, d: number, cell?: Cell): void {
-    this.o = this.log.write(EventKind.Return, s, d, 0, 0, 0, undefined);
+    this.o = this.log.write(EventKind.Return, s, d, 0, this.current, 0, undefined);
     if (cell) this.fulfil(cell, undefined);
   }
 
@@ -431,6 +441,11 @@ function constructorThat(make: () => object): new () => object {
 
 /** Marks the values of a spread argument inside a flat argument list. */
 export class Spread implements SpreadValues {
+  // `instanceof` would run the traps of a proxy among the arguments.
+  readonly #isSpread = true;
+  static isSpread(value: unknown): value is Spread {
+    return isObject(value) && #isSpread in value;
+  }
   constructor(
     readonly values: unknown[],
     readonly origins: (number | undefined)[],

@@ -1,0 +1,19 @@
+
+Error: Total is NaN
+
+#37  wrong-key.js:12  if (Number.isNaN(total)) throw new Error(`Total is ${total}`);
+                        the condition is true; Number.isNaN(NaN) gave true
+#32  wrong-key.js:11  const total = orders.reduce((sum, order) => sum + priceOf(order), 0);
+                        [{ size: "small", … 1 more }, … 1 more].reduce((sum, order) => sum + p…, 0) gave NaN; 8 + NaN
+                        = NaN; priceOf({ size: "Medium", count: 1 }) returned NaN
+#6   wrong-key.js:7   const orders = [
+                        orders is [{ size: "small", count: 2 }, { size: "Medium", count: 1 }]
+#29  wrong-key.js:4   return prices[order.size] * order.count;
+                        undefined * 1 = NaN; prices[order.size] is undefined: the object has no "Medium", but it has
+                        "medium"; order.size is "Medium"
+#4   wrong-key.js:9   { size: 'Medium', count: 1 },
+#2   wrong-key.js:1   const prices = { small: 4, medium: 6, large: 9 };
+                        prices is { small: 4, medium: 6, large: 9 }
+#3   wrong-key.js:8   { size: 'small', count: 2 },
+
+Ask about one step: howcome why '#37'

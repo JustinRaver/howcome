@@ -1,6 +1,7 @@
 import type * as acorn from 'acorn';
+import { writeVariable } from './assignments.js';
 import type { Code, Generator } from './context.js';
-import { discard, expression, withName, writeVariable } from './expressions.js';
+import { discard, expression, withName } from './expressions.js';
 import { classExpression, functionExpression, replacedFunction, returned } from './functions.js';
 import { asDeclarators, patternSteps } from './patterns.js';
 import { type Node, patternNames, type Scope } from './scope.js';

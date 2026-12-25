@@ -1,11 +1,22 @@
 import { styleText } from 'node:util';
 import type { Answer, ValueList } from '../answer/questions.js';
+import type { Row } from '../answer/rows.js';
 import { shorten } from '../answer/format.js';
 
 const WIDTH = 118;
-const CODE_WIDTH = 58;
+const CODE_COLUMN = 48;
+/** Steps after the most important ones get only one line of output. */
+const MOST_DETAILED = 8;
+const NOTE_LINES = 2;
 
 type Style = Parameters<typeof styleText>[0];
+
+/** Widths of the columns. */
+interface Layout {
+  id: number;
+  place: number;
+  code: number;
+}
 
 /** Prints answers as annotated source lines. */
 export class Printer {
@@ -20,33 +31,40 @@ export class Printer {
 
   answer(answer: Answer): void {
     const { steps } = answer;
-    const output: string[] = ['', this.style('bold', limitLines(answer.summary)), ''];
-    const place = (i: number): string => `${steps[i]!.file}:${steps[i]!.line}`;
-    const idWidth = Math.max(...steps.map((s) => String(s.event).length), 1) + 1;
-    const placeWidth = Math.max(...steps.map((_, i) => place(i).length), 0);
-    const code = steps.map((s) => shorten(s.code, CODE_WIDTH));
-    const codeWidth = Math.max(...code.map((c) => c.length), 0);
-    const left = idWidth + placeWidth + 4;
-    steps.forEach((step, i) => {
-      const id = step.event ? `#${step.event}` : '';
-      const start = `${this.style('dim', id.padEnd(idWidth))}  ${this.style('cyan', place(i).padEnd(placeWidth))}  `;
-      const notes = step.notes.join('; ');
-      if (!notes) output.push(start + code[i]!);
-      else if (left + codeWidth + 5 + notes.length <= WIDTH) {
-        output.push(`${start}${code[i]!.padEnd(codeWidth)}  ${this.style('yellow', `← ${notes}`)}`);
-      } else {
-        output.push(start + code[i]!);
-        for (const line of wrap(notes, WIDTH - left - 4))
-          output.push(`${' '.repeat(left + 2)}${this.style('yellow', line)}`);
-      }
-    });
-    if (steps.length)
-      output.push(
-        '',
-        this.style('dim', `Ask about one step: howcome why '#${steps.find((s) => s.event)?.event ?? 1}'`),
-      );
+    const places = steps.map(({ file, line }) => `${file}:${line}`);
+    const layout: Layout = {
+      id: Math.max(0, ...steps.map((step) => String(step.event).length)) + 1,
+      place: Math.max(0, ...places.map((place) => place.length)),
+      code: Math.min(CODE_COLUMN, Math.max(0, ...steps.map((step) => step.code.length))),
+    };
+    const output = ['', this.style('bold', limitLines(answer.summary)), ''];
+    steps.forEach((step, i) => output.push(...this.step(step, places[i]!, layout)));
+    const asked = steps.find((step) => step.event);
+    if (asked) output.push('', this.style('dim', `Ask about one step: howcome why '#${asked.event}'`));
     for (const remark of answer.remarks) output.push(this.style('dim', remark));
     this.stream.write(`${output.join('\n')}\n`);
+  }
+
+  /** A source line with its notes, beside it when they fit. Less important steps get only one line of output. */
+  private step(step: Row, place: string, layout: Layout): string[] {
+    const id = (step.event ? `#${step.event}` : '').padEnd(layout.id);
+    const start = `${this.style('dim', id)}  ${this.style('cyan', place.padEnd(layout.place))}  `;
+    const left = layout.id + layout.place + 4;
+    const beside = WIDTH - left - layout.code - 4;
+    const notes = step.notes.join('; ');
+    if (!notes) return [start + shorten(step.code, WIDTH - left)];
+    const isDetailed = step.rank <= MOST_DETAILED;
+    if (!isDetailed || (notes.length <= beside && step.code.length <= layout.code)) {
+      const note = notes.length <= beside ? notes : shorten(step.notes[0]!, Math.max(beside, 20));
+      const code = shorten(step.code, layout.code).padEnd(layout.code);
+      return [`${start}${code}  ${this.style('yellow', `← ${note}`)}`];
+    }
+    const lines = wrap(notes, WIDTH - left - 2);
+    if (lines.length > NOTE_LINES) lines.splice(NOTE_LINES - 1, Infinity, `${lines[NOTE_LINES - 1]!} …`);
+    return [
+      start + shorten(step.code, WIDTH - left),
+      ...lines.map((line) => `${' '.repeat(left + 2)}${this.style('yellow', line)}`),
+    ];
   }
 
   values(list: ValueList): void {

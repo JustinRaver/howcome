@@ -1,8 +1,7 @@
 // Runs test262 with and without instrumentation and lists every test whose result differs.
-// usage: node bench/test262/run.mjs [path filter] [--jobs 8] [--verbose]
+// usage: node bench/test262/run.mjs [path filter] [--jobs 3] [--verbose]
 import { execFileSync, spawn } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs';
-import { cpus } from 'node:os';
 import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -30,7 +29,7 @@ const option = (name, otherwise) => {
   const at = args.indexOf(name);
   return at < 0 ? otherwise : args.splice(at, 2)[1];
 };
-const jobs = Number(option('--jobs', Math.min(8, cpus().length)));
+const jobs = Number(option('--jobs', 3));
 const verbose = args.includes('--verbose');
 const filter = args.find((a) => !a.startsWith('--')) ?? '';
 
@@ -65,7 +64,6 @@ const collect = (folder) => {
 for (const folder of FOLDERS) collect(join(suite, 'test', folder));
 const selected = tests.filter((t) => t.includes(filter)).sort();
 
-const started = Date.now();
 const totals = { files: selected.length, runs: 0, passBefore: 0, notRecorded: 0, changed: [] };
 let next = 0;
 const BATCH = 50;
@@ -117,6 +115,4 @@ console.log(
   `${totals.files} files, ${totals.runs} runs (strict and sloppy count separately), ${totals.passBefore} pass without howcome`,
 );
 console.log(`${totals.notRecorded} runs contain eval or with and are left alone`);
-console.log(
-  `${totals.changed.length} runs change their result (${((Date.now() - started) / 1000).toFixed(0)} s)`,
-);
+console.log(`${totals.changed.length} runs change their result`);

@@ -1,0 +1,16 @@
+
+Error: Found 2 numbers
+
+#31  last-index.js:12  if (count !== 3) throw new Error(`Found ${count} numbers`);
+                         2 !== 3 is true
+#26  last-index.js:11  const count = countNumbers(['12', '34', 'x', '56']);
+                         countNumbers(["12", "34", "x", "56"]) returned 2
+#23  last-index.js:6   if (isNumber.test(word)) count++;
+                         goes from 1 to 2; the condition is true; isNumber.test("34") gave false (it started at
+                         lastIndex 2, where the match before ended)
+#2   last-index.js:1   const isNumber = /\d+/g;                          ← isNumber is /\d+/g
+#19  last-index.js:5   for (const word of words) {
+                         word is "56" (element 3); word is "12" (element 0); word is "34" (element 1)
+#6   last-index.js:4   let count = 0;                                    ← count is 0
+
+Ask about one step: howcome why '#31'

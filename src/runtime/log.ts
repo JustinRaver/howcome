@@ -183,8 +183,8 @@ export class Log {
           typeof value === 'string' && (value.length > LONGEST_STRING || this.strings[payload] === value)
         );
       case Tag.Object:
-        return typeof value === 'object' || typeof value === 'function'
-          ? this.heap.idOf(value!) === payload
+        return (typeof value === 'object' && value !== null) || typeof value === 'function'
+          ? this.heap.idOf(value) === payload
           : false;
       default:
         return true;

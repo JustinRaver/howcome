@@ -2,6 +2,7 @@ import { SiteKind } from '../instrument/sites.js';
 import type { TraceFile } from '../trace/format.js';
 import { EventKind, ObjectKind, Tag } from '../trace/kinds.js';
 import type { EncodedValue } from '../trace/read.js';
+import { difference, type Focus, partsOf } from './focus.js';
 import { nearest } from './format.js';
 import type { Edge, Graph } from './graph.js';
 import type { Notes } from './notes.js';
@@ -14,24 +15,56 @@ export interface Cause {
   /** How far the event is from the question; small numbers are more likely to matter. */
   cost: number;
   children: Cause[];
+  /** The place was already shown for another event, and the price for that is paid. */
+  isRepeated: boolean;
+  /** Only hands a value on: worth telling when the line is shown anyway, but not a line of its own. */
+  isPassedOn: boolean;
   file: TraceFile;
   line: number;
   column: number;
 }
 
-/** Prices of one step through the graph. Tuned with `bench/faults`. */
-const PRICE: Record<Edge['kind'], number> = {
-  move: 0.1,
-  operand: 1,
-  access: 1.4,
-  content: 2,
-  decision: 1.5,
-  omission: 2,
-};
-/** An event at a place that the answer already shows, such as an earlier round of a loop, tells little new. */
-const REPEATED = 3;
+const DEPTHS: Edge['mode'][] = ['run', 'object', 'value'];
 const FIXED_VALUES = new Set<SiteKind>([SiteKind.Literal, SiteKind.Constant, SiteKind.Declaration]);
 const MOST_VISITED = 20_000;
+/** Source lines that are looked at before the important ones are chosen. */
+const LINES_EXPLORED = 80;
+/** At this price a cause counts 1/e of one that costs nothing. */
+const REACH = 5;
+
+export const lineOf = (cause: Cause): string => `${cause.file.path}:${cause.line}`;
+
+/** Prices of one step through the graph. Tuned with `bench/faults`. */
+export const PRICE = {
+  move: 0.1,
+  operand: 0.8,
+  access: 2,
+  content: 2.5,
+  decision: 1,
+  omission: 2,
+  /** The operand that already had the problem. */
+  carrier: 0.15,
+  /** Other operands next to a carrier, in addition. */
+  notCarrier: 1.5,
+  /** Pieces of a text outside of the part that differs, in addition. */
+  elsewhere: 5,
+  /** Which function was called is seldom the question. */
+  callee: 10,
+  /** A function that was started by unrecorded code, such as a test by its runner. */
+  entry: 8,
+  /** Loops always end, so this says less than a condition that was false. */
+  loopEnd: 2,
+  /** A decision about a decision, and the elements of a loop as a reason; in addition. */
+  indirect: 0.8,
+  /** When code gives a fixed value or throws an error, the interesting question is why it got there. */
+  onlyReason: 0.3,
+  /** The other keys of an object that lacks one. */
+  otherKey: 4,
+  /** A fixed value in the source ends the search; relative. */
+  fixed: 0.6,
+  /** Another event at a place that the answer already shows, such as an earlier round of a loop; in addition. */
+  repeated: 3,
+};
 
 /** Selects the causes of an event that belong in a short answer. */
 export class Explainer {
@@ -59,39 +92,65 @@ export class Explainer {
   }
 
   /**
+   * The source lines that belong in an answer, the most important one first. A line counts more when it is close to
+   * the question, and when it is on many ways to it.
+   */
+  importantLines(causes: Cause[], most: number): string[] {
+    const weights = new Map<string, number>();
+    const visit = (cause: Cause): void => {
+      const weight = cause.edge ? Math.exp(-cause.cost / REACH) : Infinity;
+      if (!cause.isPassedOn) weights.set(lineOf(cause), (weights.get(lineOf(cause)) ?? 0) + weight);
+      cause.children.forEach(visit);
+    };
+    causes.forEach(visit);
+    return [...weights]
+      .toSorted(([, x], [, y]) => (x === y ? 0 : y - x))
+      .slice(0, most)
+      .map(([line]) => line);
+  }
+
+  /**
    * Walks from the question to its causes, the most telling ones first, until `lines` different source lines are
    * found. The events that carry the problem (an undefined, a NaN) are followed before all others.
    */
-  explain(roots: number[], lines: number): Cause[] {
+  explain(roots: number[], lines = LINES_EXPLORED): Cause[] {
     const queue: Cause[] = [];
     const result: Cause[] = [];
     const seen = new Set<string>();
-    const places = new Map<string, number>();
+    const places = new Set<string>();
     const sites = new Set<number>();
-    const push = (id: number, edge: Edge | null, parent: Cause | null, cost: number): void => {
+    const push = (
+      id: number,
+      edge: Edge | null,
+      parent: Cause | null,
+      cost: number,
+      isRepeated = false,
+    ): void => {
       // Names of functions, classes and globals tell nothing about where a value came from.
       if (id < 0 && !FIXED_VALUES.has(this.graph.trace.siteKind(id) ?? SiteKind.Module)) return;
       const place =
         this.place(id) ?? (parent && { file: parent.file, line: parent.line, column: parent.column });
-      if (place) insert(queue, { id, edge, parent, cost, children: [], ...place });
+      const isPassedOn = edge !== null && edge.mode !== 'run' && this.isPassedOn(id);
+      const state = { children: [], isRepeated, isPassedOn };
+      if (place) insert(queue, { id, edge, parent, cost, ...state, ...place });
     };
     roots.forEach((id, i) => push(id, null, null, i * 0.01));
     for (let visited = 0; queue.length && visited < MOST_VISITED; visited++) {
       const cause = queue.shift()!;
-      const key = `${cause.id}${cause.edge?.mode === 'run' ? 'r' : ''}`;
+      const key = `${cause.id}${cause.edge?.mode ?? 'value'}`;
       if (seen.has(key)) continue;
-      const siteId = this.graph.trace.siteId(cause.id);
-      if (sites.has(siteId) && cause.cost < 1e6 && !this.isPaid(cause)) {
-        push(cause.id, { ...cause.edge!, paid: true } as Edge, cause.parent, cause.cost + REPEATED);
+      const outcome = this.outcome(cause.id);
+      if (sites.has(outcome) && cause.edge && !cause.isRepeated) {
+        push(cause.id, cause.edge, cause.parent, cause.cost + PRICE.repeated, true);
         continue;
       }
       seen.add(key);
-      const line = `${cause.file.path}:${cause.line}`;
-      if (!places.has(line)) {
+      const line = lineOf(cause);
+      if (!places.has(line) && !cause.isPassedOn) {
         if (places.size >= lines) break;
-        places.set(line, cause.id);
+        places.add(line);
       }
-      sites.add(siteId);
+      sites.add(outcome);
       if (cause.parent) cause.parent.children.push(cause);
       else result.push(cause);
       for (const [edge, price] of this.priced(cause)) push(edge.to, edge, cause, cause.cost + price);
@@ -99,37 +158,48 @@ export class Explainer {
     return result;
   }
 
-  private isPaid(cause: Cause): boolean {
-    return !cause.edge || (cause.edge as Edge & { paid?: boolean }).paid === true;
+  /** Stands for a place in the source; a condition that went both ways counts as two. */
+  private outcome(id: number): number {
+    const { trace } = this.graph;
+    const isTaken = trace.kind(id) === EventKind.Branch && this.graph.isTrue(id);
+    return trace.siteId(id) * 2 + Number(isTaken);
   }
 
   /** The direct causes of an event with their prices. */
   private priced(cause: Cause): [Edge, number][] {
     const { graph } = this;
     const { id } = cause;
-    const edges = this.edges(id, cause.edge?.mode ?? 'value');
+    const edges = this.edges(id, cause.edge?.mode ?? 'value', cause.edge?.focus);
     const carrier = this.carrier(id);
+    const isFixed = !edges.some(({ to, kind }) => to > 0 && kind !== 'decision' && kind !== 'omission');
     return edges.map((edge) => {
-      let price = PRICE[edge.kind];
-      if (edge.to === carrier) price = 0.15;
-      else if (carrier && edge.kind !== 'decision') price += 1.5;
-      if (edge.to < 0) price *= 0.6;
-      // For an error that the program throws itself, the interesting question is why it got there.
-      if (edge.kind === 'decision' && this.isOwnThrow(id)) price = 0.5;
-      // A decision that is itself one of the reasons for a decision is further away.
-      if (edge.kind === 'decision' && cause.edge?.kind === 'decision') price += 0.8;
-      if (edge.to > 0 && graph.trace.kind(edge.to) === EventKind.Item && edge.kind === 'decision')
-        price += 0.8;
+      const { to, kind, focus } = edge;
+      let price = PRICE[kind];
+      if (edge.isElsewhere) price += PRICE.elsewhere;
+      else if (focus && kind !== 'move') price = PRICE.carrier;
+      if (to === carrier) price = PRICE.carrier;
+      else if (carrier && kind !== 'decision') price += PRICE.notCarrier;
+      if (kind === 'access' && this.isFunction(to)) price = PRICE.callee;
+      if (to < 0) return [edge, kind === 'content' ? PRICE.otherKey : price * PRICE.fixed];
+      const reason = graph.trace.kind(to);
+      if (kind === 'decision') {
+        if (isFixed || this.isOwnThrow(id) || this.isCallForEffect(cause)) price = PRICE.onlyReason;
+        if (cause.edge?.kind === 'decision') price += PRICE.indirect;
+        if (reason === EventKind.Item) price += PRICE.indirect;
+        if (reason === EventKind.Entry) price = PRICE.entry;
+      }
+      if (kind === 'omission' && this.isLoop(to)) price = PRICE.loopEnd;
       return [edge, price];
     });
   }
 
   /** All causes, including decisions that kept a variable or a property from being changed. */
-  edges(id: number, mode: Edge['mode']): Edge[] {
+  edges(id: number, mode: Edge['mode'], focus?: Focus): Edge[] {
     const { graph } = this;
     const { trace } = graph;
     const edges = this.differences(id) ?? graph.edges(id, mode);
     if (id <= 0) return edges;
+    if (focus) this.narrow(id, edges, focus);
     const omitted = (from: number, use: number): void => {
       for (const to of graph.omissions(from, use)) edges.push({ to, kind: 'omission', mode: 'run' });
     };
@@ -142,6 +212,17 @@ export class Explainer {
     }
     for (const edge of [...edges]) if (edge.to > 0 && edge.kind !== 'decision') omitted(edge.to, id);
     return edges;
+  }
+
+  /** Hands the part of a text that matters on to the values that it came from. */
+  private narrow(id: number, edges: Edge[], focus: Focus): void {
+    const parts = partsOf(this.graph, id, focus);
+    for (const edge of edges) {
+      if (edge.kind === 'move') edge.focus = focus;
+      const part = parts?.find(({ origin }) => origin === edge.to);
+      if (part) edge.focus = part.focus;
+      else if (parts && edge.kind !== 'decision') edge.isElsewhere = true;
+    }
   }
 
   /** The operand that carries the problem of a value: the one that already was undefined, NaN or malformed. */
@@ -207,6 +288,11 @@ export class Explainer {
     if (id < 0 || trace.kind(id) !== EventKind.NativeCall) return null;
     if (!/deep|equal|same|like|eql|\.is$/i.test(trace.extra(id).t ?? '')) return null;
     const [first = 0, second = 0] = graph.arguments(id);
+    const texts = [first, second].map((origin) => trace.stringOf(trace.value(origin)));
+    if (texts[0] && texts[1]) {
+      const focuses = difference(texts[0], texts[1]);
+      return focuses && graph.edges(id).map((edge) => withFocus(edge, [first, second], focuses));
+    }
     const a = graph.objectId(first);
     const b = graph.objectId(second);
     if (!a || !b) return null;
@@ -240,6 +326,21 @@ export class Explainer {
         if (change <= moment) found.push({ to: change, kind: 'content', mode: 'run' });
       }
     }
+    const missing = [...keys].filter((key) => !left.named.has(key) || !right.named.has(key));
+    for (const [object, state] of [
+      [a, left],
+      [b, right],
+    ] as const) {
+      const [creation = 0] = objects.changesOf(object);
+      for (const key of missing) {
+        if (state.named.has(key)) continue;
+        const decisions = this.graph.propertyOmissions(key, creation, moment);
+        for (const to of decisions) found.push({ to, kind: 'omission', mode: 'run' });
+      }
+      if (missing.length || left.elements.length !== right.elements.length)
+        for (const to of this.graph.contentOmissions(object, moment))
+          found.push({ to, kind: 'omission', mode: 'run' });
+    }
     for (const [one, other] of pairs) {
       if (one && other) {
         if (one.value.tag === Tag.Object && other.value.tag === Tag.Object) {
@@ -253,11 +354,14 @@ export class Explainer {
             : Object.is(one.value.payload, other.value.payload));
         if (same) continue;
       }
-      for (const slot of [one, other]) {
-        if (slot && (slot.origin < 0 || trace.has(slot.origin)) && slot.origin !== 0) {
-          found.push({ to: slot.origin, kind: 'operand', mode: 'value' });
-        }
-      }
+      const texts = [one, other].map((slot) => trace.stringOf(slot?.value));
+      const focuses = texts[0] && texts[1] ? difference(texts[0], texts[1]) : null;
+      [one, other].forEach((slot, i) => {
+        if (!slot || slot.origin === 0 || (slot.origin > 0 && !trace.has(slot.origin))) return;
+        const edge: Edge = { to: slot.origin, kind: 'operand', mode: 'value' };
+        if (focuses) edge.focus = focuses[i]!;
+        found.push(edge);
+      });
     }
     if (found.length === 0 && depth > 0) {
       for (const change of objects.changesOf(a))
@@ -268,16 +372,18 @@ export class Explainer {
   /** Every event that the given ones depend on, directly or not. */
   slice(roots: number[], most = 2_000_000): { events: Set<number>; complete: boolean } {
     const events = new Set<number>(roots);
-    const visited = new Set<number>();
+    const visited = [new Set<number>(), new Set<number>(), new Set<number>()];
+    let count = 0;
     const queue: [number, Edge['mode']][] = roots.map((id) => [id, 'value']);
     let complete = true;
     while (queue.length) {
       const [id, mode] = queue.pop()!;
-      const key = mode === 'run' ? id * 2 + 1 : id * 2;
-      if (visited.has(key)) continue;
-      visited.add(key);
+      const depth = DEPTHS.indexOf(mode);
+      // An event that was followed for more already includes everything that matters for less.
+      if (visited.some((set, i) => i >= depth && set.has(id))) continue;
+      visited[depth]!.add(id);
       events.add(id);
-      if (visited.size > most) {
+      if (++count > most) {
         complete = false;
         break;
       }
@@ -286,9 +392,38 @@ export class Explainer {
     return { events, complete };
   }
 
+  private isFunction(id: number): boolean {
+    const object = this.graph.objectId(id);
+    return object !== 0 && this.graph.trace.heap.kinds[object] === ObjectKind.Function;
+  }
+
+  private isLoop(id: number): boolean {
+    const kind = this.graph.trace.siteKind(id);
+    return kind === SiteKind.Loop || kind === SiteKind.ForOf || kind === SiteKind.ForIn;
+  }
+
+  /** Whether an event only hands a value on that another line of the answer shows. */
+  private isPassedOn(id: number): boolean {
+    const { trace } = this.graph;
+    if (id < 0) return false;
+    const kind = trace.kind(id);
+    if (kind === EventKind.Call) return trace.has(trace.b(id));
+    if (kind !== EventKind.Param && kind !== EventKind.Return && kind !== EventKind.Assign) return false;
+    return trace.has(trace.a(id));
+  }
+
+  private isCallForEffect({ id, edge }: Cause): boolean {
+    return edge?.mode === 'run' && this.graph.trace.kind(id) === EventKind.Call;
+  }
+
   private isOwnThrow(id: number): boolean {
     return id > 0 && this.graph.trace.siteKind(id) === SiteKind.Throw;
   }
+}
+
+function withFocus(edge: Edge, operands: number[], focuses: Focus[]): Edge {
+  const at = operands.indexOf(edge.to);
+  return at < 0 || edge.kind === 'decision' ? edge : { ...edge, focus: focuses[at]! };
 }
 
 /** Keeps the queue ordered by cost; equal costs stay in the order of arrival. */

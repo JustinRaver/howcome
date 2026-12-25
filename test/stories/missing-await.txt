@@ -1,0 +1,9 @@
+
+TypeError: Cannot read properties of undefined (reading 'toUpperCase')
+
+#8  missing-await.js:8   return `Hello ${user.name.toUpperCase()}`;
+                           user.name is undefined: this is a Promise, an await is missing
+#6  missing-await.js:7   const user = loadUser(id);                  ← loadUser(7) returned a Promise
+#1  missing-await.js:11  greet(7);                                   ← called here: greet(7)
+
+Ask about one step: howcome why '#8'

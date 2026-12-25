@@ -14,7 +14,7 @@ export const EventKind = {
   Call: 6,
   /** Code that is not recorded was called. a, c as above, b = origin of the result when it was only moved. */
   NativeCall: 7,
-  /** A recorded function gave a result. a = value. */
+  /** A recorded function gave a result. a = value, b = the call or entry that it ends. */
   Return: 8,
   /** A parameter got its value. a = argument, b = the call, c = position. */
   Param: 9,

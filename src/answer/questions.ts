@@ -39,7 +39,7 @@ export interface Location {
   column: number | null;
 }
 
-const DEFAULT_LINES = 14;
+const DEFAULT_LINES = 16;
 
 /** Answers questions about the recorded run of one process. */
 export class Investigation {
@@ -77,7 +77,12 @@ export class Investigation {
     const summary = known
       ? `${name || 'The thrown value'}: ${message}`
       : `${name}: ${message} was thrown by code that is not recorded, so its cause is unknown.`;
-    return { question: 'why did it fail', summary, error, steps, remarks: this.remarks() };
+    const remarks = this.remarks();
+    if (failure.kind === 'swallowed' && !/^Assertion/.test(name))
+      remarks.unshift(
+        'This error was caught by code that is not recorded. If another one matters, see --failure 2.',
+      );
+    return { question: 'why did it fail', summary, error, steps, remarks };
   }
 
   event(id: number): Answer {
@@ -219,7 +224,11 @@ export class Investigation {
         found.set(id, id);
     }
     const origins = [...found].sort(([x], [y]) => x - y).map(([, origin]) => origin);
-    return origins.filter((origin, i) => origin !== origins[i - 1]);
+    // `const x = f()` has one value, although the call and the assignment are two events.
+    const moved = new Set(
+      origins.flatMap((id) => this.graph.edges(id).filter((e) => e.kind === 'move')).map(({ to }) => to),
+    );
+    return origins.filter((origin, i) => origin !== origins[i - 1] && !moved.has(origin));
   }
 
   at(location: Location, expression: string | null): Answer {
@@ -289,8 +298,8 @@ export class Investigation {
     }
     const target = this.nodeOnLine(file, location.line);
     if (!target) throw new NoAnswer(`Line ${location.line} has no code that could run.`);
-    // From the inside out: the first decision that was made and went the other way is the answer.
-    const deciding: { id: number; node: Node }[] = [];
+    // The answer is the innermost decision that went the other way.
+    const deciding: { id: number; node: Node; size: number }[] = [];
     file.sites.forEach((_site, i) => {
       const siteId = file.siteBase + i;
       const events = graph.eventsAt(siteId).filter((id) => DECISION_KINDS.has(trace.kind(id)));
@@ -298,16 +307,17 @@ export class Investigation {
       const owner = node && (source.parent(node)?.type === 'SwitchCase' ? source.parent(node)! : node);
       const arms = owner && source.arms(owner);
       if (!arms || !node) return;
-      const inYes = arms.yes.some((part) => contains(part, target));
-      const inNo = arms.no.some((part) => contains(part, target));
-      if (inYes === inNo) return;
-      const away = events.findLast((id) => graph.isTrue(id) !== inYes);
-      if (away) deciding.push({ id: away, node });
+      const inYes = arms.yes.find((part) => contains(part, target));
+      const inNo = arms.no.find((part) => contains(part, target));
+      const part = inYes ?? inNo;
+      if (!part || (inYes && inNo)) return;
+      const away = events.findLast((id) => graph.isTrue(id) !== Boolean(inYes));
+      if (away) deciding.push({ id: away, node, size: node.end - node.start });
     });
     const outer = source.enclosingFunction(target);
     const last = deciding
       .filter(({ node }) => source.enclosingFunction(node) === outer)
-      .reduce<number>((x, y) => Math.max(x, y.id), 0);
+      .toSorted((x, y) => x.size - y.size)[0]?.id;
     if (last) {
       const place = this.explainer.place(last)!;
       return answer(
@@ -332,7 +342,7 @@ export class Investigation {
   ): Answer {
     const { trace } = this;
     if (fn.type === 'Program') {
-      const thrown = trace.header.failures.find((f) => f.event !== 0);
+      const thrown = trace.header.failures.find((f) => f.event !== 0 && f.kind !== 'swallowed');
       if (thrown)
         return answer(`Line ${location.line} did not run because the program stopped before it.`, [
           thrown.event,
@@ -396,4 +406,39 @@ export function loadTraces(folder: string): Trace[] {
   return names
     .map((name) => new Trace(join(folder, name)))
     .sort((x, y) => x.header.startedAt - y.header.startedAt || x.header.pid - y.header.pid);
+}
+
+/**
+ * Processes that failed come first. When a process and another one that it started both failed, the inner one
+ * goes before: its failure is usually the cause of the outer one.
+ */
+export function byFailure(traces: Trace[]): Trace[] {
+  const failed = new Map(traces.filter((t) => t.header.failures.length > 0).map((t) => [t.header.pid, t]));
+  const depth = (trace: Trace): number => {
+    let count = 0;
+    for (let at = failed.get(trace.header.parent); at && count < 10; at = failed.get(at.header.parent))
+      count++;
+    return count;
+  };
+  const rank = (trace: Trace): number => {
+    if (trace.header.failures.some(isCertain)) return -depth(trace);
+    return failed.has(trace.header.pid) ? 1 : 2;
+  };
+  return traces.toSorted((x, y) => rank(x) - rank(y));
+}
+
+const isCertain = (failure: Failure): boolean => failure.kind !== 'swallowed';
+
+/** The failures of a run in the order in which they are explained: those with a known place first. */
+export function failuresOf(
+  all: Investigation[],
+  runFailed: boolean,
+): { investigation: Investigation; failure: Failure }[] {
+  const failures = all.flatMap((investigation) =>
+    investigation.trace.header.failures.map((failure) => ({ investigation, failure })),
+  );
+  const certain = all.flatMap((one) => one.trace.header.failures).some(isCertain);
+  // Without any other explanation of a failed run, an assertion that a test runner caught is the reason.
+  const chosen = failures.filter(({ failure }) => isCertain(failure) || (runFailed && !certain));
+  return chosen.toSorted((x, y) => Number(x.failure.event === 0) - Number(y.failure.event === 0));
 }

@@ -14,49 +14,144 @@ export class Operations extends Core {
     return value;
   }
 
+  /** An operator threw, for example because it mixes a BigInt with a number. */
+  protected failed(s: number, d: number, error: unknown, a: number, b: number): never {
+    // Otherwise the error comes from recorded code that converts the operand, such as `toString`.
+    if (this.thrownAt(error) === 0) {
+      const operation = this.log.write(Operation, s, d, a, b, 0, undefined);
+      this.log.open(operation);
+      this.throws(s, d, error, operation, 0);
+    }
+    throw error;
+  }
+
   // Loose types: the operators have to accept every value, exactly as in the language.
   /* eslint-disable @typescript-eslint/no-explicit-any */
   add(s: number, d: number, a: any, ao: number, b: any, bo: number): unknown {
-    return this.result(s, d, a + b, ao, bo);
+    let value: unknown;
+    try {
+      value = a + b;
+    } catch (error) {
+      this.failed(s, d, error, ao, bo);
+    }
+    return this.result(s, d, value, ao, bo);
   }
   sub(s: number, d: number, a: any, ao: number, b: any, bo: number): unknown {
-    return this.result(s, d, a - b, ao, bo);
+    let value: unknown;
+    try {
+      value = a - b;
+    } catch (error) {
+      this.failed(s, d, error, ao, bo);
+    }
+    return this.result(s, d, value, ao, bo);
   }
   mul(s: number, d: number, a: any, ao: number, b: any, bo: number): unknown {
-    return this.result(s, d, a * b, ao, bo);
+    let value: unknown;
+    try {
+      value = a * b;
+    } catch (error) {
+      this.failed(s, d, error, ao, bo);
+    }
+    return this.result(s, d, value, ao, bo);
   }
   div(s: number, d: number, a: any, ao: number, b: any, bo: number): unknown {
-    return this.result(s, d, a / b, ao, bo);
+    let value: unknown;
+    try {
+      value = a / b;
+    } catch (error) {
+      this.failed(s, d, error, ao, bo);
+    }
+    return this.result(s, d, value, ao, bo);
   }
   mod(s: number, d: number, a: any, ao: number, b: any, bo: number): unknown {
-    return this.result(s, d, a % b, ao, bo);
+    let value: unknown;
+    try {
+      value = a % b;
+    } catch (error) {
+      this.failed(s, d, error, ao, bo);
+    }
+    return this.result(s, d, value, ao, bo);
   }
   pow(s: number, d: number, a: any, ao: number, b: any, bo: number): unknown {
-    return this.result(s, d, a ** b, ao, bo);
+    let value: unknown;
+    try {
+      value = a ** b;
+    } catch (error) {
+      this.failed(s, d, error, ao, bo);
+    }
+    return this.result(s, d, value, ao, bo);
   }
   and(s: number, d: number, a: any, ao: number, b: any, bo: number): unknown {
-    return this.result(s, d, a & b, ao, bo);
+    let value: unknown;
+    try {
+      value = a & b;
+    } catch (error) {
+      this.failed(s, d, error, ao, bo);
+    }
+    return this.result(s, d, value, ao, bo);
   }
   or(s: number, d: number, a: any, ao: number, b: any, bo: number): unknown {
-    return this.result(s, d, a | b, ao, bo);
+    let value: unknown;
+    try {
+      value = a | b;
+    } catch (error) {
+      this.failed(s, d, error, ao, bo);
+    }
+    return this.result(s, d, value, ao, bo);
   }
   xor(s: number, d: number, a: any, ao: number, b: any, bo: number): unknown {
-    return this.result(s, d, a ^ b, ao, bo);
+    let value: unknown;
+    try {
+      value = a ^ b;
+    } catch (error) {
+      this.failed(s, d, error, ao, bo);
+    }
+    return this.result(s, d, value, ao, bo);
   }
   shl(s: number, d: number, a: any, ao: number, b: any, bo: number): unknown {
-    return this.result(s, d, a << b, ao, bo);
+    let value: unknown;
+    try {
+      value = a << b;
+    } catch (error) {
+      this.failed(s, d, error, ao, bo);
+    }
+    return this.result(s, d, value, ao, bo);
   }
   shr(s: number, d: number, a: any, ao: number, b: any, bo: number): unknown {
-    return this.result(s, d, a >> b, ao, bo);
+    let value: unknown;
+    try {
+      value = a >> b;
+    } catch (error) {
+      this.failed(s, d, error, ao, bo);
+    }
+    return this.result(s, d, value, ao, bo);
   }
   ushr(s: number, d: number, a: any, ao: number, b: any, bo: number): unknown {
-    return this.result(s, d, a >>> b, ao, bo);
+    let value: unknown;
+    try {
+      value = a >>> b;
+    } catch (error) {
+      this.failed(s, d, error, ao, bo);
+    }
+    return this.result(s, d, value, ao, bo);
   }
   eq(s: number, d: number, a: any, ao: number, b: any, bo: number): unknown {
-    return this.result(s, d, a == b, ao, bo);
+    let value: unknown;
+    try {
+      value = a == b;
+    } catch (error) {
+      this.failed(s, d, error, ao, bo);
+    }
+    return this.result(s, d, value, ao, bo);
   }
   ne(s: number, d: number, a: any, ao: number, b: any, bo: number): unknown {
-    return this.result(s, d, a != b, ao, bo);
+    let value: unknown;
+    try {
+      value = a != b;
+    } catch (error) {
+      this.failed(s, d, error, ao, bo);
+    }
+    return this.result(s, d, value, ao, bo);
   }
   seq(s: number, d: number, a: any, ao: number, b: any, bo: number): unknown {
     return this.result(s, d, a === b, ao, bo);
@@ -65,34 +160,88 @@ export class Operations extends Core {
     return this.result(s, d, a !== b, ao, bo);
   }
   lt(s: number, d: number, a: any, ao: number, b: any, bo: number): unknown {
-    return this.result(s, d, a < b, ao, bo);
+    let value: unknown;
+    try {
+      value = a < b;
+    } catch (error) {
+      this.failed(s, d, error, ao, bo);
+    }
+    return this.result(s, d, value, ao, bo);
   }
   le(s: number, d: number, a: any, ao: number, b: any, bo: number): unknown {
-    return this.result(s, d, a <= b, ao, bo);
+    let value: unknown;
+    try {
+      value = a <= b;
+    } catch (error) {
+      this.failed(s, d, error, ao, bo);
+    }
+    return this.result(s, d, value, ao, bo);
   }
   gt(s: number, d: number, a: any, ao: number, b: any, bo: number): unknown {
-    return this.result(s, d, a > b, ao, bo);
+    let value: unknown;
+    try {
+      value = a > b;
+    } catch (error) {
+      this.failed(s, d, error, ao, bo);
+    }
+    return this.result(s, d, value, ao, bo);
   }
   ge(s: number, d: number, a: any, ao: number, b: any, bo: number): unknown {
-    return this.result(s, d, a >= b, ao, bo);
+    let value: unknown;
+    try {
+      value = a >= b;
+    } catch (error) {
+      this.failed(s, d, error, ao, bo);
+    }
+    return this.result(s, d, value, ao, bo);
   }
   has(s: number, d: number, a: any, ao: number, b: any, bo: number): unknown {
-    return this.result(s, d, a in b, ao, bo);
+    let value: unknown;
+    try {
+      value = a in b;
+    } catch (error) {
+      this.failed(s, d, error, ao, bo);
+    }
+    return this.result(s, d, value, ao, bo);
   }
   inst(s: number, d: number, a: any, ao: number, b: any, bo: number): unknown {
-    return this.result(s, d, a instanceof b, ao, bo);
+    let value: unknown;
+    try {
+      value = a instanceof b;
+    } catch (error) {
+      this.failed(s, d, error, ao, bo);
+    }
+    return this.result(s, d, value, ao, bo);
   }
   not(s: number, d: number, a: unknown, ao: number): unknown {
     return this.result(s, d, !a, ao, 0);
   }
   neg(s: number, d: number, a: any, ao: number): unknown {
-    return this.result(s, d, -a, ao, 0);
+    let value: unknown;
+    try {
+      value = -a;
+    } catch (error) {
+      this.failed(s, d, error, ao, 0);
+    }
+    return this.result(s, d, value, ao, 0);
   }
   pos(s: number, d: number, a: any, ao: number): unknown {
-    return this.result(s, d, +a, ao, 0);
+    let value: unknown;
+    try {
+      value = +a;
+    } catch (error) {
+      this.failed(s, d, error, ao, 0);
+    }
+    return this.result(s, d, value, ao, 0);
   }
   inv(s: number, d: number, a: any, ao: number): unknown {
-    return this.result(s, d, ~a, ao, 0);
+    let value: unknown;
+    try {
+      value = ~a;
+    } catch (error) {
+      this.failed(s, d, error, ao, 0);
+    }
+    return this.result(s, d, value, ao, 0);
   }
   type(s: number, d: number, a: unknown, ao: number): unknown {
     return this.result(s, d, typeof a, ao, 0);

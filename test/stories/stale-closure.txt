@@ -1,0 +1,14 @@
+
+Error: Label is "count: 0"
+
+#26  stale-closure.js:15  if (counter.label() !== 'count: 2') throw new Error(`Label is "${counter.label()}"`);
+                            counter.label() returned "count: 0"; counter.label is function label; "count: 0" !==
+                            "count: 2" is true
+#4   stale-closure.js:3   const label = `count: ${count}`;                  ← gives "count: 0"
+#2   stale-closure.js:2   let count = 0;                                    ← count is 0
+#1   stale-closure.js:12  const counter = createCounter();
+                            createCounter() returned { increment: function increment, label: function label }
+#6   stale-closure.js:4   return {
+                            returns { increment: function increment, label: function label }
+
+Ask about one step: howcome why '#26'

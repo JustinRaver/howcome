@@ -3,7 +3,7 @@ import type { Node } from '../instrument/scope.js';
 import { SiteKind } from '../instrument/sites.js';
 import type { TraceFile } from '../trace/format.js';
 import { EventKind } from '../trace/kinds.js';
-import type { Cause, Explainer } from './explain.js';
+import { type Cause, type Explainer, lineOf } from './explain.js';
 import { oneLine, shorten } from './format.js';
 import type { EdgeKind, Graph } from './graph.js';
 import type { Notes } from './notes.js';
@@ -17,6 +17,8 @@ export interface Row {
   column: number;
   code: string;
   notes: string[];
+  /** 1 for the most important line of the answer. */
+  rank: number;
   /** How the row before leads here. */
   relation: EdgeKind | 'start';
 }
@@ -40,7 +42,7 @@ export class RowBuilder {
     const drafts: Draft[] = [];
     const byPlace = new Map<string, Draft>();
     const visit = (cause: Cause): void => {
-      const key = `${cause.file.path}:${cause.line}`;
+      const key = lineOf(cause);
       let draft = byPlace.get(key);
       if (!draft) {
         draft = this.draft(cause);
@@ -51,8 +53,12 @@ export class RowBuilder {
       if (draft.event === 0 && cause.id > 0) draft.event = cause.id;
       for (const child of cause.children) visit(child);
     };
-    for (const cause of this.explainer.explain(events, most)) visit(cause);
-    return drafts.map(({ events: list, ...row }) => ({ ...row, notes: this.notesFor(row, list) }));
+    const causes = this.explainer.explain(events);
+    for (const cause of causes) visit(cause);
+    this.explainer.importantLines(causes, most).forEach((line, i) => (byPlace.get(line)!.rank = i + 1));
+    return drafts
+      .filter(({ rank }) => rank > 0)
+      .map(({ events: list, ...row }) => ({ ...row, notes: this.notesFor(row, list) }));
   }
 
   path(file: TraceFile): string {
@@ -68,6 +74,7 @@ export class RowBuilder {
       column: cause.column,
       code: oneLine(this.graph.trace.lineText(cause.file, cause.line)),
       notes: [],
+      rank: 0,
       relation: cause.edge?.kind ?? 'start',
       events: [],
     };
@@ -87,6 +94,7 @@ export class RowBuilder {
     const { trace } = this.graph;
     const here = new Set(causes.map((c) => c.id));
     const notes: string[] = [];
+    const telling = new Set<string>();
     for (const cause of causes) {
       const { id } = cause;
       if (this.isRedundant(id, here) || this.tellsMessage(id, causes)) continue;
@@ -107,13 +115,18 @@ export class RowBuilder {
         continue;
       }
       notes.push(note);
-      if (notes.length === MOST_NOTES) break;
+      if (this.notes.isTelling(id)) telling.add(note);
     }
     if (notes.length === 0 && causes.length > 0 && causes[0]!.edge) {
       const { id } = causes[0]!;
       if (id > 0 && trace.kind(id) !== EventKind.Create) notes.push(this.notes.note(id));
     }
-    return notes.filter(Boolean);
+    const kept = notes.filter(Boolean);
+    while (kept.length > MOST_NOTES) {
+      const plain = kept.findLastIndex((note) => !telling.has(note));
+      kept.splice(plain > 0 ? plain : MOST_NOTES, 1);
+    }
+    return kept;
   }
 
   /** Whether another event on the same line already tells the same. */
@@ -127,6 +140,11 @@ export class RowBuilder {
       case EventKind.Assign:
       case EventKind.Return:
         return from > 0 && here.has(from) && trace.kind(from) !== EventKind.Create;
+      case EventKind.Call: {
+        // `(x) => x.price * 2` as a callback: the calculation tells what the function gave.
+        const result = trace.b(id);
+        return this.graph.isCallback(id) && result > 0 && here.has(trace.a(result)) && trace.a(result) > 0;
+      }
       case EventKind.Branch:
         return from > 0 && here.has(from) && trace.kind(from) === EventKind.Operation;
       default:

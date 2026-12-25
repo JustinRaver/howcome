@@ -1,0 +1,16 @@
+
+TypeError: Cannot read properties of undefined (reading 'name')
+
+#19  deleted-property.js:10  console.log(session.user.name);
+                               session.user is undefined: "user" was deleted
+#11  deleted-property.js:5   if (key.length < 5) delete target[key];
+                               deletes "user"; 4 < 5 is true; key.length is 4
+#7   deleted-property.js:4   for (const key of Object.keys(target)) {
+                               key is "user" (element 0); Object.keys({ user: { name: "Ada" }, … 1 more }) gave
+                               ["user", "token"]
+#4   deleted-property.js:9   clean(session);
+                               called here: clean({ user: { name: "Ada" }, … 1 more })
+#1   deleted-property.js:1   const session = { user: { name: 'Ada' }, token: 'abc' };
+                               session is { user: { name: "Ada" }, token: "abc" }
+
+Ask about one step: howcome why '#19'

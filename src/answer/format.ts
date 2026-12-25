@@ -30,11 +30,8 @@ export class Formatter {
         return Object.is(value.payload, -0) ? '-0' : String(value.payload);
       case Tag.String:
         return shorten(JSON.stringify(trace.strings[value.payload]!), most);
-      case Tag.Symbol: {
-        // Regular expressions in the source are stored in the same way as symbols.
-        const text = trace.strings[value.payload]!;
-        return text.startsWith('/') ? text : `Symbol(${text})`;
-      }
+      case Tag.Symbol:
+        return `Symbol(${trace.strings[value.payload]!})`;
       case Tag.BigInt:
         return `${trace.strings[value.payload]!}n`;
       case Tag.Open:

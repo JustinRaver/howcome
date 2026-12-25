@@ -19,8 +19,9 @@ function start(settings: RecordSettings): void {
   const failures = new Failures(recorder);
   const startedAt = Date.now();
   loader.install();
-  restoreFunctionText(recorder, (site) => loader.functionText(site));
-  hideRecorderFrames(new URL('../runtime/', import.meta.url).href);
+  recorder.codeAt = (site) => loader.codeAt(site);
+  restoreFunctionText(recorder);
+  hideRecorderFrames(new URL('..', import.meta.url).href);
   setSourceMapsSupport(true, { nodeModules: false, generatedCode: false });
   process.on('uncaughtExceptionMonitor', (error, origin) => {
     if (process.listenerCount('uncaughtException') > 0) return;
@@ -33,29 +34,29 @@ function start(settings: RecordSettings): void {
   });
 
   let saved = false;
-  const save = (exitCode: number): void => {
-    if (saved || loader.files.length === 0) return;
+  const save = (): void => {
+    if (saved || (loader.files.length === 0 && loader.notRecorded.length === 0)) return;
     saved = true;
     mkdirSync(settings.folder, { recursive: true });
     writeTrace(join(settings.folder, `${process.pid}-${threadId}.trace`), recorder.log, recorder.heap, {
       argv: process.argv,
       cwd: process.cwd(),
       pid: process.pid,
+      parent: isMainThread ? process.ppid : process.pid,
       thread: threadId,
       startedAt,
-      exitCode,
       files: loader.files,
       notRecorded: loader.notRecorded,
-      failures: failures.list(exitCode),
+      failures: failures.list(),
     });
   };
-  process.on('exit', (code) => save(code));
+  process.on('exit', save);
   if (!isMainThread) return;
   for (const signal of ['SIGINT', 'SIGTERM'] as const) {
     const onSignal = (): void => {
       // With other listeners the program decides itself whether it ends.
       if (process.listenerCount(signal) > 1) return;
-      save(128);
+      save();
       process.removeListener(signal, onSignal);
       process.kill(process.pid, signal);
     };

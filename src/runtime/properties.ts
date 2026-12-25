@@ -1,3 +1,4 @@
+import { types } from 'node:util';
 import { SafeMap } from './safe.js';
 import { EventKind } from '../trace/kinds.js';
 import { isObject } from './core.js';
@@ -75,7 +76,7 @@ export class Properties extends Operations {
     }
     for (
       let at = getPrototypeOf(object) as object | null;
-      at !== null;
+      at !== null && !types.isProxy(at);
       at = getPrototypeOf(at) as object | null
     ) {
       const above = shadowOf(at);
@@ -328,9 +329,19 @@ export class Properties extends Operations {
   ): unknown {
     return this.stored(s, d, object, oo, key, 0, value, vo, false);
   }
-  superRead(s: number, d: number, self: object, so: number, value: unknown, key: PropertyKey): unknown {
+  /** `entered` is the count from before the read: when it grew, a getter gave the value. */
+  superRead(
+    s: number,
+    d: number,
+    self: object,
+    so: number,
+    entered: number,
+    value: unknown,
+    key: PropertyKey,
+  ): unknown {
+    const from = this.entered === entered ? 0 : this.o;
     const list = this.list([this.heap.idOf(self), this.log.key(key), 0]);
-    this.o = this.log.write(EventKind.ReadComputed, s, d, so, 0, list, value);
+    this.o = this.log.write(EventKind.ReadComputed, s, d, so, from, list, value);
     return value;
   }
   superWrite(

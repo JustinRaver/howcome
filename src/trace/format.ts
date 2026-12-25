@@ -22,7 +22,8 @@ export interface Failure {
   message: string;
   stack: string;
   /** `crash`: the program died of it. `escaped`: unrecorded code, for example a test runner, got it. */
-  kind: 'crash' | 'escaped';
+  /** `swallowed`: unrecorded code caught it. It only counts when the run failed, as with some test runners. */
+  kind: 'crash' | 'escaped' | 'swallowed';
 }
 
 export interface TraceHeader {
@@ -30,9 +31,10 @@ export interface TraceHeader {
   argv: string[];
   cwd: string;
   pid: number;
+  /** The process that started this one. */
+  parent: number;
   thread: number;
   startedAt: number;
-  exitCode: number;
   firstEvent: number;
   nextEvent: number;
   poolStart: number;

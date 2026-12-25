@@ -45,8 +45,7 @@ export const SiteKind = {
 export type SiteKind = (typeof SiteKind)[keyof typeof SiteKind];
 
 /** The value of a literal, encoded so that it survives JSON. */
-export type LiteralValue =
-  string | number | boolean | null | { u: 1 } | { n: string } | { big: string } | { re: string };
+export type LiteralValue = string | number | boolean | null | { u: 1 } | { n: string } | { big: string };
 
 export interface SiteExtra {
   /** Operator, property name, variable name or callee text, depending on the kind. */
@@ -69,6 +68,8 @@ export interface FunctionFacts {
   generator?: boolean;
   /** Class without its own constructor: calls go to the constructor of the parent. */
   defaultConstructor?: boolean;
+  /** For a class with a constructor: the site of that function. */
+  constructorSite?: number;
   isClass?: boolean;
 }
 

@@ -21,13 +21,23 @@ const TOOLS = [
 export const libraries = [
   { name: 'braces', repository: 'micromatch/braces', tag: '3.0.3', sources: ['lib', 'index.js'] },
   { name: 'cookie', repository: 'jshttp/cookie', tag: 'v0.7.2', sources: ['index.js'] },
-  { name: 'ejs', repository: 'mde/ejs', tag: 'v3.1.10', sources: ['lib'], options: ['-u', 'tdd'] },
+  {
+    name: 'ejs',
+    repository: 'mde/ejs',
+    tag: 'v3.1.10',
+    sources: ['lib'],
+    options: ['-u', 'tdd'],
+    // The tests of the command line tool start other processes, and values are not followed between processes.
+    faultTests: ['test/ejs.js', 'test/utils.js'],
+  },
   {
     name: 'express',
     repository: 'expressjs/express',
     tag: '4.21.1',
     sources: ['lib'],
     options: ['--require', 'test/support/env'],
+    // Its tests see everything through HTTP, and values are not followed through a socket.
+    faults: false,
     install: true,
   },
   {
@@ -53,20 +63,30 @@ export const libraries = [
     sources: ['lib'],
     install: true,
     runner: 'node:test',
+    faults: false,
   },
 ];
 
 /** Arguments for Node that run the tests of a package. */
-export function testCommand(library, { bail = false, tests = library.tests ?? [] } = {}) {
-  if (library.runner === 'node:test') return ['--test', '--test-reporter=tap', ...tests];
-  const more = bail ? ['--bail'] : [];
+export function testCommand(library, { bail = false, tests = library.tests ?? [], title } = {}) {
+  if (library.runner === 'node:test')
+    return ['--test', '--test-concurrency=2', '--test-reporter=tap', ...tests];
+  const more = [...(bail ? ['--bail'] : []), ...(title ? ['--fgrep', title] : [])];
   return [mocha, '--reporter', 'json', '--timeout', '20000', ...(library.options ?? []), ...more, ...tests];
 }
 
 const npmInstall = (cwd, ...packages) =>
   execFileSync(
     'npm',
-    ['install', '--ignore-scripts', '--omit=dev', '--no-package-lock', '--no-audit', '--no-fund', ...packages],
+    [
+      'install',
+      '--ignore-scripts',
+      '--omit=dev',
+      '--no-package-lock',
+      '--no-audit',
+      '--no-fund',
+      ...packages,
+    ],
     { cwd, stdio: 'inherit' },
   );
 

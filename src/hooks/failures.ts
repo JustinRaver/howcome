@@ -15,14 +15,19 @@ export class Failures {
     this.crash = describe(this.recorder.thrownAt(error), error, 'crash');
   }
 
-  list(exitCode: number): Failure[] {
+  list(): Failure[] {
     if (this.crash) return [this.crash];
     const { escaped, swallowed } = this.recorder;
-    // A runner that calls test functions directly catches their errors inside a call that returns normally.
-    const inRunner = exitCode !== 0 && escaped.length === 0 ? swallowed.filter(isAssertion) : [];
-    return [...escaped, ...inRunner]
-      .slice(0, MOST_FAILURES)
-      .map(({ id, error }) => describe(id, error, 'escaped'));
+    // A runner that calls test functions directly catches their errors inside a call that returns normally. Programs
+    // also do that with errors that do not matter, so failed assertions come first, then the latest error.
+    const inRunner =
+      escaped.length === 0
+        ? [...swallowed.filter(isAssertion), ...swallowed.filter((e) => !isAssertion(e)).reverse()]
+        : [];
+    return [
+      ...escaped.map(({ id, error }) => describe(id, error, 'escaped')),
+      ...inRunner.map(({ id, error }) => describe(id, error, 'swallowed')),
+    ].slice(0, MOST_FAILURES);
   }
 }
 
