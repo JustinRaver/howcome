@@ -1,0 +1,63 @@
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_call:
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: tests, Node ${{ matrix.node }}
+    strategy:
+      fail-fast: false
+      matrix:
+        node: [24, 26]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ matrix.node }}
+      - run: npm ci
+      - run: npm test
+
+  package:
+    name: the package, installed like a stranger does it
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - run: npm ci
+      - run: npx prettier --check .
+      - run: |
+          mv "$(npm pack --silent)" howcome.tgz
+          mkdir "$RUNNER_TEMP/stranger" && cd "$RUNNER_TEMP/stranger"
+          npm init --yes > init.log
+          npm install --save-dev "$GITHUB_WORKSPACE/howcome.tgz"
+          cp "$GITHUB_WORKSPACE/test/stories/last-index.js" .
+          status=0
+          npx howcome node last-index.js 2> answer.txt || status=$?
+          cat answer.txt
+          test "$status" = 1
+          grep -q 'lastIndex 2' answer.txt
+          npx howcome why last-index.js:6
+      - uses: actions/upload-artifact@v7
+        with:
+          name: package
+          path: howcome.tgz
+
+  truth:
+    name: answers about generated programs
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26
+      - run: npm ci
+      - run: node bench/truth/run.mjs 1 60
+      - run: node bench/truth/sentences/run.mjs 1 60

@@ -1,0 +1,126 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
+    <title>howcome in your browser</title>
+    <meta
+      name="description"
+      content="Type a JavaScript program and click a value that it printed. The page shows where the value came from, line by line."
+    />
+    <link rel="icon" href="icon.svg" type="image/svg+xml" />
+    <link rel="modulepreload" href="howcome.js" />
+    <link rel="stylesheet" href="page.css" />
+    <script type="module" src="page.js"></script>
+  </head>
+  <body>
+    <header class="top">
+      <a class="name" href="https://github.com/JustinRaver/howcome">howcome</a>
+      <nav aria-label="Project">
+        <a href="https://github.com/JustinRaver/howcome#readme">README</a>
+        <a href="https://github.com/JustinRaver/howcome/blob/main/docs/DESIGN.md">Design</a>
+        <a href="https://github.com/JustinRaver/howcome#how-well-it-works">Measurements</a>
+      </nav>
+    </header>
+
+    <main>
+      <section class="opening">
+        <h1 id="claim">Why is it what it is?</h1>
+        <p>
+          howcome records where every value of a JavaScript program comes from. Click a printed line, or any
+          value in the code, and it shows the chain of causes. The program below runs here, in your browser.
+          Change it and ask again.
+        </p>
+      </section>
+
+      <section class="bench" aria-label="Try it">
+        <div class="source">
+          <div class="box">
+            <div class="bar">
+              <select id="example" aria-label="Program"></select>
+              <button id="edit" type="button">Edit</button>
+              <button id="share" type="button">Copy link</button>
+            </div>
+            <div class="editor">
+              <div class="scroll">
+                <div class="gutter" aria-hidden="true">
+                  <svg class="arrows"></svg>
+                  <pre class="numbers"></pre>
+                </div>
+                <div class="text">
+                  <div class="rows" aria-hidden="true"></div>
+                  <pre class="paint" aria-hidden="true"></pre>
+                  <textarea
+                    id="code"
+                    spellcheck="false"
+                    autocapitalize="off"
+                    autocomplete="off"
+                    autocorrect="off"
+                    wrap="off"
+                    aria-label="JavaScript program. Ctrl-Enter asks about the value at the cursor."
+                  ></textarea>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="result">
+          <section class="output" aria-label="What it printed">
+            <ol id="output"></ol>
+          </section>
+          <section id="answer" class="answer" aria-label="Why"></section>
+          <p id="hint" class="hint" hidden>
+            An arrow leads from each cause to what it caused. A dashed one decided whether the code ran.
+          </p>
+        </div>
+        <p id="status" class="unseen" role="status"></p>
+      </section>
+
+      <section class="notes">
+        <div>
+          <h2>How it knows</h2>
+          <p>
+            Before the program starts, every operation in it gets a call that notes one event: which value was
+            made, and from which others. An answer follows these events backwards. Everything it says was
+            observed in this run. No language model is involved.
+          </p>
+          <p>
+            <a href="https://github.com/JustinRaver/howcome#how-well-it-works">The measurements</a> show how
+            often the true cause is in the answer.
+          </p>
+        </div>
+        <div>
+          <h2>On the command line</h2>
+          <p>
+            It records Node programs of any size with all their files, TypeScript too, and explains why a run
+            or a test failed.
+          </p>
+          <pre class="command">
+npx howcome node app.js
+npx howcome node --test
+npx howcome why cart.js:12 total</pre>
+        </div>
+        <div>
+          <h2>For coding agents</h2>
+          <p>
+            A stack trace shows where a program failed. The chain shows which lines made the wrong value.
+            <a href="https://github.com/JustinRaver/howcome/blob/main/docs/JSON.md"
+              >The same answers as JSON</a
+            >
+            have a file, a line and the observed values for each step.
+          </p>
+          <pre class="command">npx howcome why --json</pre>
+        </div>
+      </section>
+    </main>
+
+    <footer>
+      <p>
+        Nothing that you type leaves your browser. howcome is free software under the
+        <a href="https://github.com/JustinRaver/howcome/blob/main/LICENSE">MIT licence</a>.
+      </p>
+    </footer>
+  </body>
+</html>

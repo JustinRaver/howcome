@@ -1,0 +1,27 @@
+name: Release
+on:
+  push:
+    tags: ['v*.*.*']
+
+jobs:
+  ci:
+    uses: ./.github/workflows/ci.yml
+    permissions:
+      contents: read
+
+  release:
+    needs: ci
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: package
+          path: release
+      - name: The tag has to be the version of the package
+        run: test "$GITHUB_REF_NAME" = "v$(jq -r .version package.json)"
+      - run: gh release create "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" --generate-notes release/howcome.tgz
+        env:
+          GH_TOKEN: ${{ github.token }}

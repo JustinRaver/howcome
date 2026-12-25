@@ -2,3 +2,5 @@
 test/behaviour
 test/places
 test/stories
+dist
+build

@@ -23,8 +23,9 @@
     "build": "tsc -p tsconfig.json",
     "prepare": "tsc -p tsconfig.json",
     "web": "node tools/web.mjs",
+    "page": "npm run web && node tools/page.mjs",
     "test": "npm run build && npm run web && node --test 'test/*.test.mjs'",
-    "format": "prettier --write src test bench tools"
+    "format": "prettier --write ."
   },
   "prettier": {
     "singleQuote": true,
