@@ -9,6 +9,11 @@ interface BranchSite {
   arms: { yes: Node[]; no: Node[] };
 }
 
+interface Outcomes {
+  taken: number[];
+  avoided: number[];
+}
+
 /** The decisions in the source by what the code under them can change. */
 interface BranchIndex {
   byBinding: Map<Binding, BranchSite[]>;
@@ -177,17 +182,28 @@ export class Omissions {
     const found: number[] = [];
     for (const { siteId, arms } of sites ?? []) {
       const source = this.graph.source(this.graph.trace.fileOfSite(siteId)!);
-      const inYes = arms.yes.some((part) => changesIt(part, source));
-      const inNo = arms.no.some((part) => changesIt(part, source));
-      const events = this.graph.eventsAt(siteId);
-      let count = 0;
-      for (let i = lastBefore(events, to); i >= 0 && events[i]! > from; i--) {
-        const taken = this.graph.isTrue(events[i]!);
-        if ((taken && !inNo) || (!taken && !inYes)) continue;
-        found.push(events[i]!);
-        if (++count === MOST_OMISSIONS) break;
-      }
+      const { taken, avoided } = this.outcomes(siteId);
+      const add = (events: number[]): void => {
+        const last = lastBefore(events, to);
+        for (let i = last; i >= 0 && i > last - MOST_OMISSIONS && events[i]! > from; i--)
+          found.push(events[i]!);
+      };
+      if (arms.yes.some((part) => changesIt(part, source))) add(avoided);
+      if (arms.no.some((part) => changesIt(part, source))) add(taken);
     }
     return found;
+  }
+
+  private readonly outcomesOf = new Map<number, Outcomes>();
+  /** The events of a decision by the way that it went. */
+  private outcomes(siteId: number): Outcomes {
+    let outcomes = this.outcomesOf.get(siteId);
+    if (!outcomes) {
+      outcomes = { taken: [], avoided: [] };
+      for (const id of this.graph.eventsAt(siteId))
+        (this.graph.isTrue(id) ? outcomes.taken : outcomes.avoided).push(id);
+      this.outcomesOf.set(siteId, outcomes);
+    }
+    return outcomes;
   }
 }
