@@ -96,6 +96,12 @@ The transitive closure of these edges is the _full slice_. It is large, so an an
    - **Why it comes in another order**: to the last sort, and in it to the call that compared the first two elements
      that are in the wrong order.
 
+   Values count as equal (`fingerprints.ts`) as they do for the function that was called: `==` for the loose `deepEqual`
+   of Node, without undefined properties for `toEqual`, and never with properties that are not enumerable. Only a call
+   that threw, gave a boolean or gave a promise that was rejected has compared anything. The recorder describes the first
+   100 elements of a list. Later ones are followed back through the changes that moved them to the call that made the
+   list; when one stays unknown, the lists are not aligned, and no sentence tells what only one of them has.
+
    When one of these is certain, all other changes of the lists count as unlikely causes; otherwise all of them are
    followed. Differences of `Set`s and `Map`s are explained in the same way.
 

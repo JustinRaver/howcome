@@ -65,7 +65,7 @@ class Search {
   readonly certain: Edge[] = [];
   readonly likely: Edge[] = [];
   readonly possible: Edge[] = [];
-  private readonly text: string;
+  private readonly hash: number;
 
   constructor(
     private readonly graph: Graph,
@@ -74,7 +74,7 @@ class Search {
     private readonly wanted: EncodedValue | undefined,
     moment: number,
   ) {
-    this.text = fingerprints.of(wanted, moment).text;
+    this.hash = fingerprints.of(wanted, moment).hash;
   }
 
   /** Looks at one list, and adds those that it was made of to `open`. */
@@ -92,11 +92,9 @@ class Search {
   private isWanted(value: EncodedValue | undefined, moment: number, isConverted: boolean): boolean {
     if (!value || !this.wanted) return false;
     const isObject = value.tag === Tag.Object;
-    if (
-      isObject === (this.wanted.tag === Tag.Object) &&
-      this.fingerprints.of(value, moment).text === this.text
-    )
-      return true;
+    if (this.graph.objects.isSame(value, this.wanted)) return true;
+    const { hash, isKnown } = this.fingerprints.of(value, moment);
+    if (isKnown && hash === this.hash) return true;
     const canHold = isConverted && isObject && this.wanted.tag !== Tag.Object;
     return canHold && this.fingerprints.holds(value.payload, this.wanted, moment);
   }

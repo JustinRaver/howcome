@@ -30,8 +30,6 @@ export interface Cause {
   column: number;
 }
 
-/** What two objects have in the same place, and the name when it is a property. */
-
 const DEPTHS: Edge['mode'][] = ['run', 'object', 'value'];
 const FIXED_VALUES = new Set<SiteKind>([SiteKind.Literal, SiteKind.Constant, SiteKind.Declaration]);
 const MOST_VISITED = 20_000;

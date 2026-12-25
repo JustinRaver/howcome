@@ -70,6 +70,7 @@ export class Formatter {
       if (!one?.value) return one && one.origin < 0 ? this.origin(one.origin, moment, inner) : '?';
       return this.value(one.value, moment, inner, depth + 1);
     };
+    const visible = this.graph.objects.visible(id, state.named, moment);
     switch (state.kind) {
       case ObjectKind.Function:
         return state.className || 'a function';
@@ -96,7 +97,7 @@ export class Formatter {
       case ObjectKind.Array:
         return this.array(state, slot, most, depth);
       default:
-        return this.stepper(id, state) ?? this.namedObject(state, slot, most, depth);
+        return this.stepper(id, state) ?? this.namedObject(state, visible, slot, most, depth);
     }
   }
 
@@ -141,7 +142,13 @@ export class Formatter {
     return prefix + this.list('[', ']', state.size, (i) => slot(state.elements.at(i)), state.size, most);
   }
 
-  private namedObject(state: ObjectState, slot: (one: Slot) => string, most: number, depth: number): string {
+  private namedObject(
+    state: ObjectState,
+    visible: Map<string, Slot>,
+    slot: (one: Slot) => string,
+    most: number,
+    depth: number,
+  ): string {
     const prefix = state.className && state.className !== 'Object' ? `${state.className} ` : '';
     if (depth > 1 || !state.isKnown) return `${prefix}{…}`;
     if (state.kind === ObjectKind.Map || state.kind === ObjectKind.Set) {
@@ -152,12 +159,13 @@ export class Formatter {
       };
       return prefix + this.list('{', '}', state.entries.length, entry, state.size, most);
     }
-    const entries = [...state.named];
+    const entries = [...visible];
+    const size = Math.max(state.size - (state.named.size - visible.size), entries.length);
     const entry = (i: number): string => {
       const [key, one] = entries[i]!;
       return `${/^[\w$#]+$/.test(key) ? shorten(key, MOST_OF_NAME) : shorten(JSON.stringify(key), MOST_OF_NAME)}: ${slot(one)}`;
     };
-    return prefix + this.list('{', '}', entries.length, entry, Math.max(state.size, entries.length), most);
+    return prefix + this.list('{', '}', entries.length, entry, size, most);
   }
 
   private list(

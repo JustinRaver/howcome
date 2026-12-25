@@ -100,6 +100,8 @@ export class Objects {
   private readonly timelines = new Map<number, Timeline>();
   /** Of the others that were asked for last. They are made again at no cost, and there can be very many. */
   private readonly shortTimelines = new Map<number, Timeline>();
+  /** How much the short ones hold. */
+  private held = 0;
 
   private timelineOf(objectId: number): Timeline {
     let timeline = this.timelines.get(objectId) ?? this.shortTimelines.get(objectId);
@@ -109,7 +111,14 @@ export class Objects {
       const changes = this.changesOf(objectId);
       timeline = new Timeline(this.trace, this, descriptions, changes);
       const isShort = descriptions.length + changes.length < LONG_HISTORY;
-      if (isShort && shortTimelines.size >= MOST_SHORT_TIMELINES) shortTimelines.clear();
+      if (isShort) {
+        const size = 1 + (this.trace.heap.sizes[descriptions[0]!] ?? 0);
+        if (this.held + size > MOST_HELD) {
+          shortTimelines.clear();
+          this.held = 0;
+        }
+        this.held += size;
+      }
       (isShort ? shortTimelines : this.timelines).set(objectId, timeline);
     }
     return timeline;
@@ -130,6 +139,72 @@ export class Objects {
     return this.timelineOf(objectId).namesAt(moment);
   }
 
+  /** Those of its named properties that the language lists, which are the enumerable ones. */
+  visible(objectId: number, named: Map<string, Slot>, moment: number): Map<string, Slot> {
+    if (named.size === 0 || this.definitionsOf(objectId).length === 0) return named;
+    const hidden = this.hiddenAt(objectId, moment);
+    return hidden.size === 0 ? named : new Map([...named].filter(([name]) => !hidden.has(name)));
+  }
+
+  /** Names of the properties that `defineProperty` has made without `enumerable: true`. */
+  private hiddenAt(objectId: number, moment: number): Set<string> {
+    const { trace } = this;
+    const hidden = new Set<string>();
+    // A description holds only what is enumerable.
+    const described = this.descriptions.of(objectId).map((index) => trace.heap.moments[index]!);
+    const start = described.findLast((time) => time <= 2 * moment + 1) ?? 0;
+    for (const change of this.definitionsOf(objectId)) {
+      if (change > moment) break;
+      if (2 * change < start) continue;
+      const at = trace.c(change);
+      const name = this.keyText(trace.list(at, 1));
+      if (trace.kind(change) === EventKind.Delete) {
+        hidden.delete(name);
+        continue;
+      }
+      const call = trace.decision(change);
+      const descriptor = trace.value(trace.list(trace.c(call), DESCRIPTOR));
+      const given = descriptor?.tag === Tag.Object && this.propertyAt(descriptor.payload, 'enumerable', call);
+      // A property that exists stays as visible as it was.
+      if (given) {
+        if (isTruthy(given.value, trace)) hidden.delete(name);
+        else hidden.add(name);
+      } else if (!this.propertyAt(objectId, name, change - 1)) hidden.add(name);
+    }
+    return hidden;
+  }
+
+  private readonly definitions = new Map<number, number[]>();
+  /** What `defineProperty` stored in an object, and what was deleted from it. */
+  private definitionsOf(objectId: number): number[] {
+    let found = this.definitions.get(objectId);
+    if (!found) {
+      const { trace } = this;
+      const isDefined = (id: number): boolean => {
+        const call = trace.kind(id) === EventKind.Write ? trace.decision(id) : 0;
+        return (
+          trace.has(call) &&
+          trace.kind(call) === EventKind.NativeCall &&
+          /\bdefineProperty$/.test(trace.extra(call).t ?? '')
+        );
+      };
+      const changes = this.changesOf(objectId);
+      const first = changes.findIndex(isDefined);
+      found =
+        first < 0
+          ? []
+          : changes.slice(first).filter((id) => trace.kind(id) === EventKind.Delete || isDefined(id));
+      this.definitions.set(objectId, found);
+    }
+    return found;
+  }
+
+  /** Whether it was described more than once until a moment, because code that is not recorded has changed it. */
+  isDescribedAgain(objectId: number, moment: number): boolean {
+    const second = this.descriptions.of(objectId)[1];
+    return second !== undefined && this.trace.heap.moments[second]! <= 2 * moment + 1;
+  }
+
   /** Origins of its properties that hold a fixed value of the source. */
   fixedAt(objectId: number, moment: number): number[] {
     return this.timelineOf(objectId).fixedAt(moment);
@@ -144,7 +219,23 @@ export class Objects {
   }
 }
 
+function isTruthy(value: EncodedValue | undefined, { strings }: Trace): boolean {
+  switch (value?.tag) {
+    case Tag.Number:
+      return Boolean(value.payload);
+    case Tag.String:
+      return strings[value.payload] !== '';
+    case Tag.BigInt:
+      return strings[value.payload] !== '0';
+    default:
+      return value?.tag !== Tag.False && value?.tag !== Tag.Undefined && value?.tag !== Tag.Null;
+  }
+}
+
+/** Where the list of a call has its third argument. */
+const DESCRIPTOR = 5;
 const LONG_HISTORY = 50;
-const MOST_SHORT_TIMELINES = 1000;
+/** Objects, elements and properties in short timelines. */
+const MOST_HELD = 50_000;
 
 const HOLDS_TEXT = new Set<Tag>([Tag.String, Tag.Symbol, Tag.BigInt]);
