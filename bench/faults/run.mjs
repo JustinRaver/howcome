@@ -242,6 +242,11 @@ row('all', judged);
 const others = queue.flatMap((q) => q.results).filter((r) => r && r.outcome !== 'judged');
 const counts = Map.groupBy(others, (r) => r.outcome);
 console.log(`\nnot judged: ${[...counts].map(([name, list]) => `${list.length} ${name}`).join(', ')}`);
+for (const { outcome, library, path, source, fault } of others) {
+  if (outcome !== 'hung when recorded') continue;
+  const change = `${source.slice(fault.start, fault.end)} → ${fault.text}`;
+  console.log(`${outcome}: ${library.name} ${path}:${lineOf(source, fault.at)}: ${change}`);
+}
 const seconds = judged.map((r) => r.seconds ?? 0);
 console.log(
   `one answer with its full slice: median ${median(seconds).toFixed(1)} s of CPU time; seed ${options.seed}`,

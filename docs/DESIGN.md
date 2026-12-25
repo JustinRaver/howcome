@@ -1,8 +1,7 @@
 # How howcome works
 
-howcome records a run and then answers questions from the recording alone. An answer never comes from guessing by name
-or by distance in the source: every line of it is a recorded event, and every step follows an edge from an event to an
-event that it used.
+howcome records a run and then answers questions from the recording alone. Every line of an answer is a recorded event,
+and every step follows an edge from an event to an event that it used.
 
 ## Recording
 
@@ -77,8 +76,12 @@ The transitive closure of these edges is the _full slice_. It is large, so an an
    more when it is close to the question. The 16 heaviest lines are the answer. Lines that only pass a value on
    are left out.
 
-`howcome why '#123'` continues from any step. The prices were tuned with the fault benchmark on seed 1; the numbers in
-the README are from seed 2.
+Names play a part in two places, and only to choose among recorded events: an unrecorded function counts as a comparison
+when it is called something like `equal`, `same` or `is`, and a skipped method call counts as a change of its object when
+it is called `push`, `add`, `set` and so on.
+
+`howcome why '#123'` continues from any step. The prices were tuned with the fault
+benchmark on seed 1, and gaps in the data flow were found with seeds 1 and 2; the numbers in the README are from seed 3.
 
 `why-not` looks for the innermost condition around the line that was evaluated and went the other way, then for an
 exception that left the function first, then for a function that was never called.
@@ -90,16 +93,53 @@ What is not recorded:
 - **Other processes, sockets and files.** A value that leaves the process and comes back is a new value. Each Node
   process has its own recording.
 - **Jest and Vitest.** They load files through a module system of their own in `vm`.
-- **Unrecorded code** (packages, native modules) is a black box. Its result depends on everything that went in, which
-  is a safe but wide answer. A value that it kept from an earlier call has no known origin.
-- **Implicit conversions.** `a == b` with objects calls `valueOf` or `toString`; that these were found on the object is
-  not part of the answer, although what they did is.
+- **Unrecorded code** (packages, native modules, `new Function`) is a black box. Its result depends on everything that
+  went in, which is a safe but wide answer. A value that it kept from an earlier call has no known origin, and an error
+  that it creates itself has no known cause.
+- **Variables next to a direct `eval`.** The evaluated text could change any of them, so none has a known origin. An
+  `eval` at the top of a test file hides the origin of everything that the file keeps in top-level variables.
+- **Output that does not go through `console`.** `why --print` does not see `process.stdout.write`.
+
+What an answer can miss:
+
 - **A missing statement.** Code that was forgotten leaves no trace. The answer leads to the code around it, often to a
   condition in front of it.
+- **Skipped effects behind a method or a callback.** For a condition that was false, howcome knows what the skipped code
+  would have changed: directly, or in a local function that it calls by name. It does not look into methods
+  (`this.update()`) or into callbacks that never ran.
+- **An exception that did not happen.** `assert.throws` is understood. The older pattern of a `throw` after the call that
+  should have failed leads to that `throw` only.
+- **Implicit conversions.** `a == b` with objects calls `valueOf` or `toString`; that these were found on the object is
+  not part of the answer, although what they did is.
+
+- **Very many texts.** After 4 million different texts, further ones are recorded without their characters, and answers
+  say "not stored". Of a text longer than 4,000 characters, only the beginning is kept.
+- **Copies of `process.env`.** The object itself is never listed, but a copy (`{ ...process.env }`) is a value like any
+  other.
 
 Where a program can notice the recorder:
 
 - It runs slower, so tests that measure time can fail, and calls use more of the stack.
 - `Error.stackTraceLimit` starts at 60 instead of 10, because frames of the recorder are removed from stack traces
-  afterwards. Programs that read `CallSite` objects themselves see the frames.
-- A program that defines setters for numeric keys on `Array.prototype` or `Object.prototype` affects the recorder.
+  afterwards. Programs that read `CallSite` objects themselves see the frames. Functions without a name appear as
+  `<anonymous>`.
+- The cases of test262 below.
+
+## What changes in test262
+
+`node bench/test262/run.mjs --verbose` lists every run whose result is not the same with howcome. Some of them fail
+without howcome and pass with it. The others are:
+
+| Group                                                                                                             | Reason                                                                       |
+| ----------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------- |
+| Getters, setters or read-only values for numeric keys on `Array.prototype` or `Object.prototype`                  | The arrays and lists of the recorder inherit them. By far the largest group. |
+| `filter`, `map`, `slice`, `splice` on an array of another realm (`create-proto-from-ctor-realm`)                  | The model reads `constructor` once more to know which array was made.        |
+| `splice/property-traps-order-with-species`, `fromEntries/uses-keys-not-iterator`, `Array/from/iter-cstm-ctor-err` | The models read or wrap the input in a different order.                      |
+| `Promise.any` and `allSettled` with a poisoned iterator                                                           | The error is thrown at once instead of rejecting the promise.                |
+| `yield*` results without a `value`                                                                                | `value` is read although `done` is false or true, to record it.              |
+| `super[key]` before `super()` was called                                                                          | The key is evaluated before the missing `this` is noticed.                   |
+| A destructuring assignment to `target()[key()]`                                                                   | The key of the target is converted to a string later.                        |
+| `for (using x of [x])`                                                                                            | The error for using `x` too early is missing.                                |
+| A sloppy generator that assigns to `arguments[0]` before its first `yield`                                        | The parameter does not follow.                                               |
+| `toString` of a method whose computed key contains a method                                                       | The text of the inner method is returned.                                    |
+| A module that writes to its own namespace while it is loading                                                     | The recorder looks at the binding too early.                                 |

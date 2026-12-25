@@ -23,6 +23,7 @@ function recorderIn(context) {
   const loaded = new Map();
   const require = (from) => (name) => {
     if (name === 'node:util') return util;
+    if (name === 'node:process') return process;
     const path = join(from, name);
     if (!loaded.has(path)) {
       const exports = {};
