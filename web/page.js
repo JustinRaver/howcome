@@ -6,6 +6,8 @@ const OWN = 'own';
 const PAUSE = 250;
 /** A program that is still running then is stopped, in milliseconds. */
 const PATIENCE = 6000;
+/** The same for an answer. */
+const PATIENCE_FOR_ANSWER = 10_000;
 /** Of a long output the page shows the beginning and the end. */
 const FIRST_LINES = 10;
 const LAST_LINES = 50;
@@ -93,8 +95,20 @@ function run() {
 let lastQuestion = 0;
 function ask(question, ...args) {
   const id = ++lastQuestion;
-  worker.postMessage({ id, ask: question, args });
-  return new Promise((resolve) => questions.set(id, resolve));
+  const own = worker;
+  own.postMessage({ id, ask: question, args });
+  return new Promise((resolve) => {
+    const patience = setTimeout(() => {
+      if (own !== worker) return;
+      own.terminate();
+      worker = session = null;
+      showEnd('The answer takes too long here.', ['Try it with fewer rounds.']);
+    }, PATIENCE_FOR_ANSWER);
+    questions.set(id, (data) => {
+      clearTimeout(patience);
+      resolve(data);
+    });
+  });
 }
 
 // ---- the output ----
