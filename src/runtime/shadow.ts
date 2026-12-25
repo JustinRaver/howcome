@@ -42,6 +42,8 @@ export class Shadow {
   hasAccessors = false;
   /** The throw event, for errors. */
   thrown = 0;
+  /** The site that threw it last. */
+  thrownSite = 0;
   /** The latest description of the object; 0 when there is none. */
   description = 0;
   /** That description leaves out the contents. */

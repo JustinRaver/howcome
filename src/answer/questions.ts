@@ -3,10 +3,10 @@ import type { Node } from '../instrument/scope.js';
 import type { Failure, TraceFile } from '../trace/format.js';
 import { SiteKind } from '../instrument/sites.js';
 import type { LeftAlone } from '../instrument/index.js';
-import { EventKind } from '../trace/kinds.js';
+import { EventKind, Tag } from '../trace/kinds.js';
 import type { Trace } from '../trace/read.js';
 import { Explainer } from './explain.js';
-import { oneLine, shorten } from './format.js';
+import { nearest, oneLine, shorten } from './format.js';
 import { Graph } from './graph.js';
 import { Notes } from './notes.js';
 import { Reach } from './reach.js';
@@ -28,7 +28,8 @@ export interface Answer {
 export interface ValueList {
   question: string;
   summary: string;
-  values: { event: number; line: number; code: string; value: string }[];
+  /** `expression` is what had the value. */
+  values: { event: number; line: number; code: string; expression: string; value: string }[];
   /** Number of values, also of those that are not listed. */
   count: number;
   process?: number;
@@ -214,6 +215,44 @@ export class Investigation {
     }
   }
 
+  /** What a line stored, or else all that it computed, in the order of the run. */
+  private computed(file: TraceFile, location: Location): number[] {
+    const { trace } = this;
+    const all = this.eventsOn(file, location);
+    const stored = new Set(
+      all.map(({ id, node }) => this.targetOf(id, node)).filter((name) => name !== null),
+    );
+    const ids = stored.size
+      ? [...stored].flatMap((name) => this.occurrences(file, location, name))
+      : all
+          .filter(({ id }) => VALUE_KINDS.has(trace.kind(id)) && !this.isCallbackOf(id))
+          .filter(({ id }) => trace.kind(id) !== EventKind.Branch && trace.value(id)?.tag !== Tag.Open)
+          .map(({ id }) => id);
+    return [...new Set(ids)].sort((x, y) => x - y);
+  }
+
+  private labelOf(id: number): string {
+    const target = id > 0 ? this.targetOf(id, this.graph.node(id)) : null;
+    return target ?? shorten(this.notes.code(id), 40);
+  }
+
+  /** For an expression that is not on the line: what is there instead. */
+  private unmatched(file: TraceFile, location: Location, expression: string): string {
+    const source = this.graph.source(file);
+    const names = new Set(this.fixedNames(file, location.line).map(({ name }) => name));
+    for (const { id, node } of this.eventsOn(file, location)) {
+      const texts = [this.targetOf(id, node), ...this.operands(id).map(([part]) => source.text(part))];
+      if (node) texts.push(source.text(node));
+      for (const text of texts) if (text && /^[\w$#]+(\.[\w$#]+)*$/.test(text)) names.add(text);
+    }
+    for (const word of KEYWORDS) names.delete(word);
+    const known = [...names].filter((name) => !/^\d/.test(name)).sort();
+    const similar = nearest(expression, known);
+    const hint = similar ? ` Did you mean ${similar}?` : '';
+    const has = known.length ? ` These have values there: ${shorten(known.join(', '), 100)}.` : '';
+    return `Nothing on line ${location.line} matches ${expression}.${hint}${has}`;
+  }
+
   /** Origins of the values that an expression had on a line, in the order of the run. */
   private occurrences(file: TraceFile, location: Location, expression: string | null): number[] {
     const { trace } = this;
@@ -325,7 +364,7 @@ export class Investigation {
         const value = this.notes.format.origin(fixed.origin, 0);
         return this.explained(question, `${fixed.name} is ${value}`, [fixed.origin]);
       }
-      if (ran && expression) throw new NoAnswer(`Nothing on line ${location.line} matches ${expression}.`);
+      if (ran && expression) throw new NoAnswer(this.unmatched(file, location, expression));
       return this.whyNot(file, location, 'why');
     }
     const last = origins[origins.length - 1]!;
@@ -341,18 +380,26 @@ export class Investigation {
   }
 
   values(file: TraceFile, location: Location, expression: string | null, most: number): ValueList {
-    const origins = this.occurrences(file, location, expression).filter(
+    const found = expression === null ? this.computed(file, location) : [];
+    const origins = (found.length ? found : this.occurrences(file, location, expression)).filter(
       (id) => id < 0 || this.trace.kind(id) !== EventKind.Attempt,
     );
     const question = `values ${location.path}:${location.line}${expression ? ` ${expression}` : ''}`;
-    if (origins.length === 0)
-      throw new NoAnswer(`No value was recorded for ${expression ?? `line ${location.line}`}.`);
+    if (origins.length === 0) {
+      const ran = this.hasEvents(file, location);
+      throw new NoAnswer(
+        ran && expression
+          ? this.unmatched(file, location, expression)
+          : `No value was recorded for ${expression ?? `line ${location.line}`}.`,
+      );
+    }
     const values = origins.slice(0, most).map((id) => {
       const place = this.explainer.place(id);
       return {
         event: Math.max(id, 0),
         line: place?.line ?? 0,
         code: place ? oneLine(this.trace.lineText(place.file, place.line)) : '',
+        expression: expression ?? this.labelOf(id),
         value: this.notes.format.origin(id, id, 100),
       };
     });
@@ -448,6 +495,7 @@ const FIXED_KINDS = new Set<SiteKind>([
   SiteKind.Class,
   SiteKind.Declaration,
 ]);
+const KEYWORDS = ['true', 'false', 'null', 'undefined', 'this'];
 const timesText = (times: number): string => (times > 1 ? ` (${times} times)` : '');
 
 const STORING_KINDS = new Set<EventKind>([EventKind.Assign, EventKind.Write, EventKind.Attempt]);

@@ -1,7 +1,7 @@
 import { EventKind } from '../trace/kinds.js';
 import { Calls, Spread } from './calls.js';
 import { isObject, NO_TRIGGER } from './core.js';
-import { notAFunction, notAsyncIterable, notIterable } from './messages.js';
+import { notAFunction, notAsyncIterable, notIterable, typeError } from './messages.js';
 import { type Cell, type Shadow, shadowOf } from './heap.js';
 import { types } from 'node:util';
 import { isArray, SafeMap } from './safe.js';
@@ -135,13 +135,13 @@ export class Iteration extends Calls {
       const isCallable = typeof step === 'function';
       const cell = shadowOf(iterator)?.cell ?? null;
       next = () => {
-        if (!isCallable) throw new TypeError(notAFunction(step));
+        if (!isCallable) throw typeError(notAFunction(step));
         const { native, current } = recorder;
         recorder.trigger = d;
         recorder.native = 0;
         const result = Reflect.apply(step, iterator, []) as { done?: boolean; value: unknown };
         recorder.trigger = NO_TRIGGER;
-        if (!isObject(result)) throw new TypeError(`Iterator result ${String(result)} is not an object`);
+        if (!isObject(result)) throw typeError(`Iterator result ${String(result)} is not an object`);
         if (result.done) {
           recorder.native = native;
           recorder.current = current;
@@ -234,7 +234,7 @@ export class Iteration extends Calls {
     this.trigger = NO_TRIGGER;
     this.native = native;
     this.current = current;
-    if (!isObject(iterator)) throw new TypeError('Result of the Symbol.iterator method is not an object');
+    if (!isObject(iterator)) throw typeError('Result of the Symbol.iterator method is not an object');
     return iterator;
   }
 
@@ -333,7 +333,7 @@ export class Iteration extends Calls {
   }
 
   private fails(s: number, d: number, origin: number, message: string): never {
-    const error = new TypeError(message);
+    const error = typeError(message);
     this.throws(s, d, error, origin, 0);
     throw error;
   }

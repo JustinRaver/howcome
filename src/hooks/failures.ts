@@ -17,6 +17,13 @@ export class Failures {
     this.crash = describe(this.recorder.thrownAt(error), error, 'crash');
   }
 
+  /** The site of the `throw` statement that Node would show; 0 when it shows where the error was made. */
+  throwStatement(error: unknown, isModule: boolean): number {
+    const { recorder } = this;
+    // Node loads modules with promises.
+    return isModule && recorder.isLoading ? 0 : recorder.throwStatement(error);
+  }
+
   list(): Failure[] {
     if (this.crash) return [this.crash];
     const { escaped, swallowed } = this.recorder;

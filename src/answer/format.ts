@@ -76,7 +76,10 @@ export class Formatter {
         return Number.isNaN(time) ? 'Invalid Date' : `Date ${new Date(time).toISOString()}`;
       }
       case ObjectKind.RegExp:
-        return this.graph.trace.strings[state.named.get('source')?.value?.payload ?? 0] ?? 'a RegExp';
+        return shorten(
+          this.graph.trace.strings[state.named.get('source')?.value?.payload ?? 0] ?? 'a RegExp',
+          most,
+        );
       case ObjectKind.Error: {
         const message = this.graph.trace.stringOf(state.named.get('message')?.value);
         return shorten(`${state.className || 'Error'}: ${message ?? ''}`, most);

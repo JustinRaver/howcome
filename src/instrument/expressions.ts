@@ -72,7 +72,7 @@ export function discard(g: Generator, node: Node): string {
 
 export function expression(g: Generator, node: Node): Code {
   const code = translate(g, node);
-  const position = errorPosition(node);
+  const position = errorPosition(g, node);
   const text = g.at(node) + (position === node.start ? '' : g.mapTo(position)) + code.c;
   return { c: isFunctionOrClass(node) ? text : g.part(node, text), o: code.o };
 }
@@ -82,11 +82,21 @@ const isFunctionOrClass = (node: Node): boolean =>
   /^(ArrowFunction|Function|Class)Expression$/.test(node.type);
 
 /** Where V8 says that an exception in this expression happened. */
-export function errorPosition(node: Node): number {
-  if (node.type === 'CallExpression' && node.callee.type === 'MemberExpression')
-    return node.callee.property.start;
+export function errorPosition(g: Generator, node: Node): number {
+  if (node.type === 'CallExpression' && node.callee.type !== 'Super') {
+    const { callee } = node;
+    const opening = PARENTHESIS.exec(g.source.slice(callee.end, node.end))!;
+    const isPlain = !node.optional && !opening[0].includes(')');
+    if (isPlain && callee.type === 'Identifier') return callee.start;
+    if (isPlain && callee.type === 'MemberExpression' && !callee.computed) return callee.property.start;
+    return callee.end + opening[0].length - 1;
+  }
+  if (node.type === 'TaggedTemplateExpression') return node.quasi.start;
   return node.type === 'MemberExpression' ? node.property.start : node.start;
 }
+
+/** What stands between a callee and its arguments: the end of parentheses around it, `?.` and comments. */
+const PARENTHESIS = /^(?:[\s)?.]|\/\/.*|\/\*[^]*?\*\/)*\(/;
 
 function constant(g: Generator, node: Node, value: LiteralValue, text: string): Code {
   return { c: text, o: String(-g.site(SiteKind.Literal, node, { v: value })) };
@@ -198,7 +208,7 @@ function translate(g: Generator, node: Node): Code {
       const t = g.fn.temporary();
       const value = expression(g, node.argument);
       return {
-        c: `${h}.awaited(${h}.awaiting(${s},${g.decision},${t}=${value.c},${value.o}),await ${t})`,
+        c: `${h}.awaited(${h}.awaiting(${s},${g.decision},${t}=${value.c},${value.o}),${g.mapTo(node.start)}await ${t})`,
         o,
       };
     }
@@ -253,7 +263,7 @@ export function inPlace(g: Generator, nodes: readonly Node[]): { code: string; o
     if (/^-\d+$/.test(o)) return { code: c, origin: o };
     const value = g.fn.temporary();
     const origin = g.fn.temporary();
-    return { code: `(${value}=${c},${origin}=${o},${value})`, origin };
+    return { code: `(${value}=${c},${origin}=${o},${g.mapTo(node.start)}${value})`, origin };
   });
 }
 

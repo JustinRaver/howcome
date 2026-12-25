@@ -1,7 +1,7 @@
 import { isMainThread } from 'node:worker_threads';
 import type { Failures } from './failures.js';
 import type { Loader } from './loader.js';
-import { crashReport } from './stack.js';
+import { crashReport, firstPlace } from './stack.js';
 
 type Monitor = (error: unknown, origin: string) => void;
 const EVENT = 'uncaughtExceptionMonitor';
@@ -11,8 +11,12 @@ export function reportCrashes(failures: Failures, loader: Loader): void {
   const onCrash: Monitor = (error, origin) => {
     if (isHandled()) return;
     failures.crashed(error);
-    if (origin !== 'uncaughtException' || !isMainThread) return;
-    const report = crashReport(error, (file, line) => loader.sourceLine(file, line));
+    if (!isMainThread) return;
+    // Node shows the `throw` statement, but for promises and with source maps the place of the error.
+    const site = origin === 'uncaughtException' ? failures.throwStatement(error, loader.isModule) : 0;
+    const place = (site && loader.placeOf(site)) || firstPlace(error);
+    const line = place && loader.sourceLine(place.name, place.line);
+    const report = place && typeof line === 'string' ? crashReport(error, place, line) : null;
     if (report === null) return;
     // Exiting here would leave out the monitors of the program.
     const listeners = process.rawListeners(EVENT) as Monitor[];

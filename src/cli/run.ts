@@ -18,6 +18,7 @@ import {
 
 /** Milliseconds that a program gets to notice that it must end, before it gets the signal itself. */
 const GRACE = 300;
+const SOURCE_MAPS = '--enable-source-maps';
 
 export interface RunOptions {
   include: string[];
@@ -47,10 +48,18 @@ export function createRun(root: string): string {
 }
 
 /** The environment in which Node processes record themselves. */
-export function recordingEnvironment(root: string, folder: string, options: RunOptions): NodeJS.ProcessEnv {
-  const settings: RecordSettings = { root, folder, ...options };
+export function recordingEnvironment(
+  root: string,
+  folder: string,
+  options: RunOptions,
+  command: string[] = [],
+): NodeJS.ProcessEnv {
+  const given = [...command, ...(process.env.NODE_OPTIONS ?? '').split(/\s+/)];
+  const sourceMaps = given.includes(SOURCE_MAPS);
+  const settings: RecordSettings = { root, folder, sourceMaps, ...options };
   const preload = fileURLToPath(new URL('../hooks/preload.cjs', import.meta.url));
-  const flag = `--require ${JSON.stringify(preload)}`;
+  // The test runner of Node reads the maps for the places of tests only with this flag.
+  const flag = `--require ${JSON.stringify(preload)} ${SOURCE_MAPS}`;
   return {
     ...process.env,
     NODE_OPTIONS: process.env.NODE_OPTIONS ? `${process.env.NODE_OPTIONS} ${flag}` : flag,
@@ -69,7 +78,7 @@ export async function record(command: string[], root: string, options: RunOption
   }
   const folder = runFolder(root, id);
   try {
-    const exitCode = await run(command, recordingEnvironment(root, folder, options), folder);
+    const exitCode = await run(command, recordingEnvironment(root, folder, options, command), folder);
     const recorded = hasRecording(folder);
     if (recorded) {
       writeResult(folder, { command, exitCode });

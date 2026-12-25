@@ -7,13 +7,14 @@ import { RECORDER_NAME } from '../instrument/index.js';
 import { CHUNK_SIZE } from '../runtime/log.js';
 import { restoreFunctionText } from '../runtime/function-text.js';
 import { Recorder } from '../runtime/recorder.js';
-import type { TraceHeader } from '../trace/format.js';
+import type { TraceFile, TraceHeader } from '../trace/format.js';
 import { RUNNING, TRACE } from '../trace/folder.js';
 import { writeTrace } from '../trace/write.js';
 import { reportCrashes } from './crash.js';
 import { Loader } from './loader.js';
 import { Failures } from './failures.js';
 import { type RecordSettings, SETTINGS_VARIABLE } from './settings.js';
+import { asksForCaller } from './testrunner.js';
 import { withOriginalCode } from './original.js';
 import { hideRecorderFrames } from './stack.js';
 import { Stop } from './stop.js';
@@ -42,9 +43,16 @@ class Session {
     loader.install();
     recorder.codeAt = (site) => loader.codeAt(site);
     recorder.originalText = (message) => withOriginalCode(message, recorder.codeAt);
+    recorder.asksForCaller = asksForCaller();
     restoreFunctionText(recorder);
-    hideRecorderFrames(new URL('..', import.meta.url).href, (error) => recorder.noteOverflow(error));
-    setSourceMapsSupport(true, { nodeModules: false, generatedCode: false });
+    hideRecorderFrames(
+      new URL('..', import.meta.url).href,
+      (name) => loader.isTranslated(name),
+      (error) => recorder.noteOverflow(error),
+    );
+    // Without that, stack traces are printed as if there were no maps; see `hideRecorderFrames`.
+    const isWanted = this.settings.sourceMaps;
+    setSourceMapsSupport(true, { nodeModules: isWanted, generatedCode: isWanted });
     reportCrashes(failures, loader);
     this.saveAtExit();
     if (isMainThread)
@@ -86,6 +94,15 @@ class Session {
     });
   }
 
+  /** Tools like tsx can prepare a file and then run another copy of it: only a copy that ran counts. */
+  private loadedFiles(): TraceFile[] {
+    const { modules } = this.recorder;
+    const files = this.loader.files.map((file, i) => ({ ...file, counts: [...(modules[i]!.counts ?? [])] }));
+    const isRun = (_: TraceFile, i: number): boolean => modules[i]!.counts !== null;
+    const ran = new Set(files.filter(isRun).map(({ path }) => path));
+    return files.filter((file, i) => isRun(file, i) || !ran.has(file.path));
+  }
+
   private isSaved = false;
   private save(): void {
     const { recorder, loader, stopped } = this;
@@ -99,7 +116,7 @@ class Session {
       parent: isMainThread ? process.ppid : process.pid,
       thread: threadId,
       startedAt: this.startedAt,
-      files: loader.files.map((file, i) => ({ ...file, counts: [...(recorder.modules[i]!.counts ?? [])] })),
+      files: this.loadedFiles(),
       notRecorded: loader.notRecorded,
       failures: this.failures.list(),
       ...(stopped ? { stopped } : {}),

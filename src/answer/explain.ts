@@ -19,6 +19,8 @@ export interface Cause {
   isRepeated: boolean;
   /** Only hands a value on: worth telling when the line is shown anyway, but not a line of its own. */
   isPassedOn: boolean;
+  /** Is in code that a tool such as tsx has added: only the way through it matters. */
+  isAdded: boolean;
   file: TraceFile;
   line: number;
   column: number;
@@ -73,7 +75,7 @@ export class Explainer {
     private readonly notes: Notes,
   ) {}
 
-  /** The place of an event in the source, as the programmer wrote it. */
+  /** The place of an event in the source, as the programmer wrote it; null for code that is not in the source. */
   place(id: number): { file: TraceFile; line: number; column: number } | null {
     const { trace } = this.graph;
     const siteId = trace.siteId(id);
@@ -90,7 +92,8 @@ export class Explainer {
       offset = node.left.type === 'LogicalExpression' ? node.left.right.start : node.left.start;
     else if (node?.type === 'BinaryExpression' || node?.type === 'LogicalExpression')
       offset = node.right.start;
-    return trace.placeAt(file, offset);
+    const place = trace.placeAt(file, offset);
+    return place.line === 0 ? null : place;
   }
 
   /**
@@ -130,10 +133,11 @@ export class Explainer {
     ): void => {
       // Names of functions, classes and globals tell nothing about where a value came from.
       if (id < 0 && !FIXED_VALUES.has(this.graph.trace.siteKind(id) ?? SiteKind.Module)) return;
-      const place =
-        this.place(id) ?? (parent && { file: parent.file, line: parent.line, column: parent.column });
-      const isPassedOn = edge !== null && edge.mode !== 'run' && this.isPassedOn(id);
-      const state = { children: [], isRepeated, isPassedOn };
+      const own = this.place(id);
+      const place = own ?? (parent && { file: parent.file, line: parent.line, column: parent.column });
+      const isAdded = own === null;
+      const isPassedOn = isAdded || (edge !== null && edge.mode !== 'run' && this.isPassedOn(id));
+      const state = { children: [], isRepeated, isPassedOn, isAdded };
       if (place) insert(queue, { id, edge, parent, cost, ...state, ...place });
     };
     roots.forEach((id, i) => push(id, null, null, i * 0.01));

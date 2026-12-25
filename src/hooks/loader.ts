@@ -3,7 +3,7 @@ import NodeModule, { type RegisterHooksOptions, syncBuiltinESMExports } from 'no
 import { dirname, isAbsolute, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { instrument, NotRecordable, RECORDER_NAME } from '../instrument/index.js';
-import { LineIndex, originalPosition, sourceMap } from '../instrument/layout.js';
+import { LineIndex, type Mapping, originalPosition, sourceMap } from '../instrument/layout.js';
 import type { Recorder } from '../runtime/recorder.js';
 import type { TraceFile } from '../trace/format.js';
 import { exportHints } from './exports.js';
@@ -131,9 +131,18 @@ export class Loader {
         ...(original ? { original } : {}),
       });
       this.onFile(path);
-      const map = Buffer.from(sourceMap(url, js.code, result.mappings)).toString('base64');
+      // Stack traces lead to the file, also when a tool has translated it before.
+      const mappings = lines
+        ? result.mappings.map(([line, column, ...from]): Mapping => {
+            const place = originalPosition(lines, { line: from[0], column: from[1] });
+            return [line, column, place.line, place.column];
+          })
+        : result.mappings;
+      const map = Buffer.from(sourceMap(url, lines ? onDisk : js.code, mappings)).toString('base64');
       const hints = goal === 'commonjs' ? exportHints(js.code) : '';
-      return `${result.code}${hints}\n//# sourceMappingURL=data:application/json;base64,${map}`;
+      // Node names TypeScript files by their URL, in CommonJS as well.
+      const named = text === onDisk && isTypeScript(path) ? `\n//# sourceURL=${url}` : '';
+      return `${result.code}${hints}${named}\n//# sourceMappingURL=data:application/json;base64,${map}`;
     } catch (error) {
       // A file with a syntax error is passed on unchanged: Node reports the error itself.
       const reason =
@@ -141,6 +150,31 @@ export class Loader {
       this.notRecorded.push({ path, reason });
       return null;
     }
+  }
+
+  /** Whether the program is an ES module. */
+  get isModule(): boolean {
+    return this.files[0]?.goal === 'module';
+  }
+
+  /** Whether a tool or howcome itself had to translate the file, so that Node needs a source map for it. */
+  isTranslated(name: string): boolean {
+    const path = name.startsWith('file:') ? fileURLToPath(name) : name;
+    return this.files.some((f) => f.path === path && !!f.original?.lines.length);
+  }
+
+  /** Where a site is, with the name that Node uses for the file; null when a tool has translated the file. */
+  placeOf(site: number): { name: string; line: number; column: number } | null {
+    const file = this.fileOf(site);
+    if (file.original?.lines.length) return null;
+    const [, start] = file.sites[site - file.siteBase]!;
+    const { line, column } = new LineIndex(file.source).position(start);
+    const isUrl = file.goal === 'module' || isTypeScript(file.path);
+    return { name: isUrl ? pathToFileURL(file.path).href : file.path, line: line + 1, column: column + 1 };
+  }
+
+  private fileOf(site: number): TraceFile {
+    return this.files.find((f) => site >= f.siteBase && site < f.siteBase + f.sites.length)!;
   }
 
   /** A line of a recorded file; lines count from 1. */
@@ -152,7 +186,7 @@ export class Loader {
 
   /** What the programmer wrote at a site. */
   codeAt(site: number): string {
-    const file = this.files.find((f) => site >= f.siteBase && site < f.siteBase + f.sites.length)!;
+    const file = this.fileOf(site);
     const [, start, end] = file.sites[site - file.siteBase]!;
     return file.source.slice(start, end);
   }

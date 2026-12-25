@@ -176,8 +176,11 @@ export class Core {
   protected throws(site: number, decision: number, error: unknown, cause: number, call: number): number {
     this.restoreMessage(error);
     const id = this.log.write(EventKind.Throw, site, decision, cause, call, 0, error);
-    if (isObject(error)) this.heap.shadow(error).thrown = id;
-    else this.thrownPrimitives.push({ id, error });
+    if (isObject(error)) {
+      const shadow = this.heap.shadow(error);
+      shadow.thrown = id;
+      shadow.thrownSite = site;
+    } else this.thrownPrimitives.push({ id, error });
     this.escaped.push({ id, error });
     return id;
   }
@@ -206,6 +209,15 @@ export class Core {
     }
     return 0;
   }
+
+  /** The `throw` statement that threw an error last; 0 when something else did. */
+  throwStatement(error: unknown): number {
+    const site = isObject(error) ? (shadowOf(error)?.thrownSite ?? 0) : 0;
+    return this.sites[site]?.[0] === SiteKind.Throw ? site : 0;
+  }
+
+  /** The files of the program are being loaded, and nothing has called back yet. */
+  isLoading = true;
 
   /** The error reached code that deals with it. */
   settleError(error: unknown): void {

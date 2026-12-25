@@ -103,7 +103,7 @@ function objectSteps(
     ...(key === null ? {} : { v: key }),
     ...(isRead ? { r: true } : {}),
   });
-  let setup = `${object}=${value.c},${origin}=${value.o},${h}.coercible(${check},${g.decision},${object},${origin})`;
+  let setup = `${object}=${value.c},${origin}=${value.o},${g.mapTo((first ?? pattern).start)}${h}.coercible(${check},${g.decision},${object},${origin})`;
   const steps: Step[] = [];
   const add = (target: Node, part: Code, key: string | null = null): void => {
     const code = setup ? `(${setup},${part.c})` : part.c;

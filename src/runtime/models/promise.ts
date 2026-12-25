@@ -164,6 +164,7 @@ function scheduled(r: Modules, frame: Frame, firstArgument: number): unknown {
     return Reflect.apply(frame.fn as Callback, frame.self, args as [unknown]);
   const later = function (this: unknown, ...values: unknown[]): unknown {
     r.heap.epoch++;
+    r.isLoading = false;
     r.native = 0;
     r.pending = null;
     return r.invoke(frame, callback, origins![0]!, this, values, origins!.slice(firstArgument));

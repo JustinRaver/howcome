@@ -16,6 +16,8 @@ export interface Row {
   line: number;
   column: number;
   code: string;
+  /** Position in `code` of the part that the step is about. */
+  codeStart: number;
   notes: string[];
   /** 1 for the most important line of the answer. */
   rank: number;
@@ -71,12 +73,17 @@ export class RowBuilder {
   }
 
   private draft(cause: Cause): Draft {
+    const text = this.graph.trace.lineText(cause.file, cause.line);
     return {
       event: Math.max(cause.id, 0),
       file: this.path(cause.file),
       line: cause.line,
       column: cause.column,
-      code: oneLine(this.graph.trace.lineText(cause.file, cause.line)),
+      code: oneLine(text),
+      codeStart: text
+        .slice(0, cause.column - 1)
+        .trimStart()
+        .replace(/\s+/g, ' ').length,
       notes: [],
       rank: 0,
       relation: cause.edge?.kind ?? 'start',
@@ -101,7 +108,7 @@ export class RowBuilder {
     const telling = new Set<string>();
     for (const cause of causes) {
       const { id } = cause;
-      if (this.isRedundant(id, here) || this.tellsMessage(id, causes)) continue;
+      if (cause.isAdded || this.isRedundant(id, here) || this.tellsMessage(id, causes)) continue;
       // A call that is on the line for its value and as the caller of another line is told once.
       if (
         cause.edge?.mode === 'run' &&

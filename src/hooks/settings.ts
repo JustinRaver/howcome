@@ -6,6 +6,8 @@ export interface RecordSettings {
   include: string[];
   /** Number of events that are kept in memory. */
   events: number;
+  /** The program has source maps switched on itself, so those of packages count too. */
+  sourceMaps: boolean;
 }
 
 export const SETTINGS_VARIABLE = 'HOWCOME_SETTINGS';

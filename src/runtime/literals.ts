@@ -1,5 +1,5 @@
 import { types } from 'node:util';
-import { notDestructurable, notReadable } from './messages.js';
+import { notDestructurable, notReadable, typeError } from './messages.js';
 import { EventKind } from '../trace/kinds.js';
 import { isObject } from './core.js';
 import { newSlots, type Slots } from './heap.js';
@@ -125,7 +125,7 @@ export class Literals extends Properties {
     const { t: text = '', v, r: isRead } = this.sites[s]![3]!;
     const key = v === undefined ? undefined : String(v);
     const message = isRead ? notReadable(value, key) : notDestructurable(text, value, key);
-    const error = new TypeError(message);
+    const error = typeError(message);
     this.throws(s, d, error, origin, 0);
     throw error;
   }

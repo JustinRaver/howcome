@@ -74,26 +74,29 @@ export class Printer {
     const left = layout.id + layout.place + 4;
     const beside = this.width - left - layout.code - 4;
     const notes = step.notes.join('; ');
-    if (!notes) return [start + shorten(step.code, this.width - left)];
+    if (!notes) return [start + around(step, this.width - left)];
     const isDetailed = step.rank <= MOST_DETAILED;
     if (!isDetailed || (notes.length <= beside && step.code.length <= layout.code)) {
       const note = notes.length <= beside ? notes : shorten(step.notes[0]!, Math.max(beside, 20));
-      const code = shorten(step.code, layout.code).padEnd(layout.code);
+      const code = around(step, layout.code).padEnd(layout.code);
       return [`${start}${code}  ${this.style('yellow', `← ${note}`)}`];
     }
     const lines = wrap(notes, this.width - left - 2);
     if (lines.length > NOTE_LINES) lines.splice(NOTE_LINES - 1, Infinity, `${lines[NOTE_LINES - 1]!} …`);
     return [
-      start + shorten(step.code, this.width - left),
+      start + around(step, this.width - left),
       ...lines.map((line) => `${' '.repeat(left + 2)}${this.style('yellow', line)}`),
     ];
   }
 
   values(list: ValueList): void {
     const width = Math.max(...list.values.map((v) => String(v.event).length), 1) + 1;
-    const lines = list.values.map(
-      ({ event, value }) => `${this.style('dim', (event ? `#${event}` : '').padEnd(width))}  ${value}`,
-    );
+    const isLabelled = list.values.some(({ expression }) => !list.question.endsWith(` ${expression}`));
+    const label = isLabelled ? Math.max(...list.values.map(({ expression }) => expression.length)) + 2 : 0;
+    const lines = list.values.map(({ event, expression, value }) => {
+      const id = this.style('dim', (event ? `#${event}` : '').padEnd(width));
+      return `${id}  ${isLabelled ? this.style('cyan', expression.padEnd(label)) : ''}${value}`;
+    });
     if (list.count > list.values.length)
       lines.push(this.style('dim', `… ${list.count - list.values.length} more (--all shows them)`));
     for (const remark of list.remarks) lines.push(this.style('dim', remark));
@@ -109,6 +112,14 @@ export class Printer {
 function limitLines(text: string): string {
   const lines = text.trimEnd().split('\n');
   return lines.length > 6 ? [...lines.slice(0, 6), '…'].join('\n') : lines.join('\n');
+}
+
+/** The code of a step, cut to the part that the step is about when the line is too long. */
+function around({ code, codeStart }: Row, most: number): string {
+  if (code.length <= most || codeStart < most / 2) return shorten(code, most);
+  // A little of what stands before helps to find the place in the file.
+  const start = Math.min(codeStart - Math.floor(most / 4), code.length - most + 1);
+  return shorten(`…${code.slice(start)}`, most);
 }
 
 function wrap(text: string, width: number): string[] {

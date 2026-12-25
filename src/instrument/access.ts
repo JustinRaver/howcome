@@ -39,11 +39,12 @@ export function read(
     const target = `${s},${g.decision},${t}=${object.c},${object.o}`;
     return { c: `${h}.privateRead(${target},${nameCode(g, node)},${t}.#${node.property.name})`, o };
   }
+  const place = g.mapTo(node.property.start);
   if (node.computed) {
-    return { c: `${h}.at(${s},${g.decision},${g.operands(object)},${keyCode(g, node)})`, o };
+    return { c: `${place}${h}.at(${s},${g.decision},${g.operands(object)},${keyCode(g, node)})`, o };
   }
   const method = asMethod ? 'method' : 'get';
-  return { c: `${h}.${method}(${s},${g.decision},${g.operands(object)},${nameCode(g, node)})`, o };
+  return { c: `${place}${h}.${method}(${s},${g.decision},${g.operands(object)},${nameCode(g, node)})`, o };
 }
 
 export function propertyName(node: acorn.MemberExpression): string {
@@ -156,7 +157,7 @@ export function calleeCode(g: Generator, callee: Node): string {
 export function invoke(g: Generator, node: Node, prepared: string): Code {
   const { h } = g;
   return {
-    c: `${h}.done(${h}.call(${prepared}),${g.mapTo(errorPosition(node))}${h}.apply(${h}.f,${h}.self,${h}.a))`,
+    c: `${h}.done(${h}.call(${prepared}),${g.mapTo(errorPosition(g, node))}${h}.apply(${h}.f,${h}.self,${h}.a))`,
     o: g.register,
   };
 }

@@ -112,7 +112,7 @@ function parseLocation(text: string | undefined): Location {
 
 function openRun(options: Options, isJustRecorded = false): Run {
   const root = process.cwd();
-  const run = new Run(lastRun(root), isJustRecorded ? null : readSkipped(root));
+  const run = new Run(lastRun(root), isJustRecorded ? null : readSkipped(root), SELF);
   if (options.lines) for (const investigation of run.all) investigation.lines = options.lines;
   return run;
 }
@@ -196,6 +196,8 @@ function explainAfterRun({ exitCode, recorded, problem }: Outcome, options: Opti
   if (!recorded) return;
   try {
     const run = openRun(options, true);
+    const missing = run.notSeen(options.include);
+    if (missing.length > 0) say(`--include ${missing.join(', ')}: no file of a package with that name ran.`);
     if (exitCode === 0) {
       // Errors that the program itself dealt with, for example an error handler of a web server.
       const count = run.failures().length;

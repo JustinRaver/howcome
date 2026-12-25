@@ -1,6 +1,7 @@
 import { types } from 'node:util';
 import { AssignmentEffect, ChangeReason, EventKind, ObjectKind } from '../trace/kinds.js';
 import { isObject, NO_TRIGGER } from './core.js';
+import { withRoom } from './messages.js';
 import { newSlots, type Shadow, shadowOf } from './heap.js';
 import { Operations } from './operations.js';
 
@@ -216,7 +217,7 @@ export class Properties extends Operations {
 
   private notReadable(s: number, d: number, object: unknown, origin: number, key: PropertyKey): never {
     try {
-      return (object as Loose)[key] as never;
+      return withRoom(() => (object as Loose)[key]) as never;
     } catch (error) {
       this.throws(s, d, error, origin, 0);
       throw error;

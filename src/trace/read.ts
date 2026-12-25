@@ -196,8 +196,12 @@ export class Trace {
   }
 
   /** Position of an offset in the file as the programmer wrote it. */
+  /** Line 0 is code that a tool has put in front of the code of the file. */
   placeAt(file: TraceFile, offset: number): Place {
     let position = this.lineIndex(file).position(offset);
+    const [first] = file.original?.lines ?? [];
+    if (first && (position.line < first[0] || (position.line === first[0] && position.column < first[1])))
+      return { file, line: 0, column: 0 };
     if (file.original) position = originalPosition(file.original.lines, position);
     const { line, column } = position;
     return { file, line: line + 1, column: column + 1 };

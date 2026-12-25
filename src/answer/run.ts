@@ -20,7 +20,12 @@ export class Run {
   private readonly remarks: string[] = [];
   private readonly failed: boolean;
 
-  constructor(folder: string, skipped: RunResult | null = null) {
+  constructor(
+    folder: string,
+    skipped: RunResult | null = null,
+    /** The command that starts howcome, as the user has to write it. */
+    private readonly self = 'howcome',
+  ) {
     const traces: Trace[] = [];
     const broken: string[] = [];
     for (const name of namesIn(folder)) {
@@ -45,7 +50,7 @@ export class Run {
       this.remarks.push(text);
     }
     if (traces.length === 0)
-      throw new NoAnswer('Nothing is recorded here yet. Run your program with: howcome <command>');
+      throw new NoAnswer(`Nothing is recorded here yet. Run your program with: ${self} <command>`);
     const result = readResult(folder);
     this.failed = result === null || result.exitCode !== 0;
     if (skipped) {
@@ -165,6 +170,12 @@ export class Run {
     throw reason;
   }
 
+  /** The packages among `names` of which no file was recorded. */
+  notSeen(names: string[]): string[] {
+    const paths = this.all.flatMap(({ trace }) => trace.header.files.map(({ path }) => path));
+    return names.filter((name) => !paths.some((path) => path.includes(join('/node_modules', name, '/'))));
+  }
+
   /** All failures in the order in which they are explained: those with a known place first. */
   failures(isRunFailed = this.failed): { investigation: Investigation; failure: Failure }[] {
     const failures = this.all.flatMap((investigation) =>
@@ -187,7 +198,7 @@ export class Run {
       throw new NoAnswer(
         failures.length
           ? `The last run had only ${counted(failures.length, 'failure')}.`
-          : 'The last run has no recorded failure. Ask about a line: howcome why file:line',
+          : `The last run has no recorded failure. Ask about a line: ${this.self} why file:line`,
       );
     }
     const answer = chosen.investigation.failure(chosen.failure);

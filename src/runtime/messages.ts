@@ -1,5 +1,25 @@
 /** Messages of errors that the engine would throw itself if the recorder did not do its work. */
 
+/** Frames of the recorder that can be on top of the ones of the program. */
+const RECORDER_FRAMES = 8;
+
+/** Lets `make` create an error with room for the frames of the recorder, which are left out when it is printed. */
+export function withRoom<T>(make: () => T): T {
+  const { stackTraceLimit } = Error;
+  if (typeof stackTraceLimit !== 'number' || stackTraceLimit >= RECORDED_FRAMES) return make();
+  try {
+    Error.stackTraceLimit = stackTraceLimit + RECORDER_FRAMES;
+    return make();
+  } finally {
+    Error.stackTraceLimit = stackTraceLimit;
+  }
+}
+
+/** The limit while Node's own one is not changed by the program; see `hideRecorderFrames`. */
+export const RECORDED_FRAMES = 60;
+
+export const typeError = (message: string): TypeError => withRoom(() => new TypeError(message));
+
 /** How the engine names a value when it does not name the code. */
 function described(value: unknown): string {
   if (value === undefined) return 'undefined';

@@ -201,6 +201,13 @@ export class Notes {
     }
     if (state.kind === ObjectKind.Environment) return `${text} is undefined: process.env has no "${key}"`;
     const names = [...state.named.keys()];
+    const given = shownKey ? trace.value(trace.list(trace.c(id), 2)) : undefined;
+    if (given?.tag === Tag.Object) {
+      const has = names.length
+        ? `; the object has ${shorten(names.map((n) => `"${n}"`).join(', '), 60)}`
+        : '';
+      return `${text} is undefined: the key is ${this.format.value(given, id, 30)}, not a text${has}`;
+    }
     if (names.length === 0) return `${text} is undefined: nothing was ever stored under "${key}"`;
     const similar = nearest(key, names);
     const has = similar
@@ -256,7 +263,11 @@ export class Notes {
     const callee = trace.extra(id).t ?? '';
     const isNew = (trace.list(trace.c(id), 0) & CallFlag.Construct) !== 0;
     const method = /\.(\w+)$/.exec(callee)?.[1] ?? '';
-    return this.monthHint(id, callee, isNew) !== '' || this.lastIndexHint(id, method) !== '';
+    return (
+      this.monthHint(id, callee, isNew) !== '' ||
+      this.lastIndexHint(id, method) !== '' ||
+      this.thenHint(id, method) !== ''
+    );
   }
 
   /** A default value is only used for undefined, which surprises when the value is null. */
@@ -328,7 +339,21 @@ export class Notes {
     const text = `${isNew ? 'new ' : ''}${this.receiverText(id, callee, method)}`;
     if (trace.value(id)?.tag === Tag.Open) return `${text} threw`;
     if (value.startsWith(`${callee}: `)) return `creates ${value}`;
-    return `${text} gave ${value}${this.monthHint(id, callee, isNew)}${this.lastIndexHint(id, method)}`;
+    return `${text} gave ${value}${this.monthHint(id, callee, isNew)}${this.lastIndexHint(id, method)}${this.thenHint(id, method)}`;
+  }
+
+  /** `then` skips an argument that is no function without a word. */
+  private thenHint(id: number, method: string): string {
+    if (method !== 'then') return '';
+    const { objects, trace } = this.graph;
+    const receiver = this.graph.objectId(this.graph.receiver(id));
+    if (!receiver || objects.kindOf(receiver) !== ObjectKind.Promise) return '';
+    const [first] = this.graph.arguments(id);
+    const value = first ? trace.value(first) : undefined;
+    if (!value || value.tag === Tag.Undefined || value.tag === Tag.Null) return '';
+    const isFunction = value.tag === Tag.Object && objects.kindOf(value.payload) === ObjectKind.Function;
+    const isUnclear = value.tag === Tag.Object && objects.kindOf(value.payload) === ObjectKind.Proxy;
+    return isFunction || isUnclear ? '' : '; then() ignores this argument, because it is not a function';
   }
 
   private monthHint(id: number, callee: string, isNew: boolean): string {
@@ -339,13 +364,23 @@ export class Notes {
     return ` (months count from 0: ${value.payload} is ${MONTHS[value.payload]})`;
   }
 
-  /** A regular expression with the flag g or y starts where its last match ended. */
+  /** Only a regular expression with the flag g or y starts at `lastIndex`. */
   private lastIndexHint(id: number, method: string): string {
     if (method !== 'test' && method !== 'exec') return '';
+    const { trace, objects } = this.graph;
     const object = this.graph.objectId(this.graph.receiver(id));
-    const start = object && this.graph.objects.stateAt(object, id - 1).named.get('lastIndex');
-    if (!start || start.value?.tag !== Tag.Number || start.value.payload === 0) return '';
-    return ` (it started at lastIndex ${start.value.payload}, where the match before ended)`;
+    if (!object || objects.kindOf(object) !== ObjectKind.RegExp) return '';
+    const { named } = objects.stateAt(object, id - 1);
+    const start = named.get('lastIndex');
+    const source = named.get('source')?.value;
+    if (start?.value?.tag !== Tag.Number || start.value.payload === 0) return '';
+    if (source?.tag !== Tag.String || !/\/[a-z]*[gy][a-z]*$/.test(trace.strings[source.payload] ?? ''))
+      return '';
+    // The program can also set `lastIndex` itself.
+    const { origin } = start;
+    const match = trace.has(origin) ? trace.b(origin) : 0;
+    const isAfterMatch = trace.has(match) && trace.siteId(match) === trace.siteId(origin);
+    return ` (it started at lastIndex ${start.value.payload}${isAfterMatch ? ', where the match before ended' : ''})`;
   }
 
   /** A builtin call with values: `"EU".toLowerCase()`, `Math.max(1, 2)`. */

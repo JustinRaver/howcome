@@ -3,7 +3,7 @@ import type { Mapping } from '../instrument/layout.js';
 
 export interface JavaScript {
   code: string;
-  /** Present when `code` may have other lines than the file: [line, column in code, line, column in the file]. */
+  /** Present when `code` is not the text of the file. Without an entry, positions are the same in both. */
   lines?: Mapping[];
 }
 
@@ -20,7 +20,8 @@ interface TypeScriptApi {
 /** JavaScript for a TypeScript file. Usually the types are only blanked out, so all positions stay the same. */
 export function toJavaScript(source: string, path: string, isModule: boolean): JavaScript {
   try {
-    return { code: withoutTypes(source) };
+    const code = withoutTypes(source);
+    return code === source ? { code } : { code, lines: [] };
   } catch (error) {
     const compiled = compileWithProject(source, path, isModule);
     if (!compiled) throw error;

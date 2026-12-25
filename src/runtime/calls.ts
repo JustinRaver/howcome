@@ -1,3 +1,4 @@
+import { typeError } from './messages.js';
 import { types } from 'node:util';
 import { CallFlag, EventKind } from '../trace/kinds.js';
 import { restoreAssertMessage } from './assertions.js';
@@ -108,7 +109,14 @@ export class Calls extends Literals {
     } else {
       this.outside = frame;
       this.pending = null;
-      if (makesError(fn)) {
+      const isAsking = this.asksForCaller(fn, self);
+      if (isAsking) {
+        this.native = id;
+        // Nothing resets this after an exception, so it stays at the value that assumes the least.
+        this.nativeTrust = Trust.Keeps;
+        this.handOver(frame, Trust.Keeps);
+      }
+      if (isAsking || makesError(fn)) {
         // Called in place: further frames of the recorder would shorten the stack trace of the new error.
         this.f = fn;
         this.self = self;
@@ -121,6 +129,9 @@ export class Calls extends Literals {
     }
     return frame;
   }
+
+  /** Set by the hooks: whether a function looks at the frame that calls it. */
+  asksForCaller: (fn: unknown, self: unknown) => boolean = () => false;
 
   /** Unrecorded code may have changed objects since they were last used. */
   private lookAt(self: unknown, args: unknown[]): void {
@@ -144,7 +155,7 @@ export class Calls extends Literals {
 
   private notCallable(s: number, d: number, fo: number, what: 'function' | 'constructor'): never {
     const text = this.sites[s]![3]?.t ?? '(intermediate value)';
-    const error = new TypeError(`${text} is not a ${what}`);
+    const error = typeError(`${text} is not a ${what}`);
     this.throws(s, d, error, fo, 0);
     throw error;
   }
@@ -426,7 +437,10 @@ export class Calls extends Literals {
     const by = this.native;
     // Getters and conversions are started by the language, not by unrecorded code.
     const isTriggered = by === 0 && this.trigger !== NO_TRIGGER;
-    if (!isTriggered) this.heap.epoch++;
+    if (!isTriggered) {
+      this.heap.epoch++;
+      if (by === 0) this.isLoading = false;
+    }
     this.entry = this.log.write(
       EventKind.Entry,
       s,

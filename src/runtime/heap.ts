@@ -1,5 +1,4 @@
 import { Module } from 'node:module';
-import { env } from 'node:process';
 import { types } from 'node:util';
 import { ObjectKind, Tag } from '../trace/kinds.js';
 import { Log } from './log.js';
@@ -16,6 +15,9 @@ export {
   shadowOf,
   type Slots,
 } from './shadow.js';
+
+// Importing `node:process` would open the standard input of the program.
+const env = (globalThis.process as NodeJS.Process | undefined)?.env;
 
 class Column<T extends Int32Array | Uint8Array | Float64Array> {
   constructor(public data: T) {}
