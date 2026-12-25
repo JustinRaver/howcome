@@ -62,8 +62,6 @@ export function instrument(source: string, options: InstrumentOptions): Instrume
     throw new NotRecordable('the file contains a character that howcome uses itself');
   const program = parse(source, options.goal);
   const analysis = analyze(program);
-  const reason = analysis.leftAlone.get(program);
-  if (reason) throw new NotRecordable(`the file contains ${reason}`);
   let prefix = '$h';
   while (source.includes(prefix)) prefix += '_';
   const table = new SiteTable(options.siteBase);
@@ -88,7 +86,7 @@ export function instrument(source: string, options: InstrumentOptions): Instrume
   const { code, mappings } = layOut(head + prologue + body, lines);
   const leftAlone = [...analysis.leftAlone].map(([node, why]) => ({
     line: lines.position(node.start).line + 1,
-    reason: `the function contains ${why}`,
+    reason: `the ${/Function/.test(node.type) ? 'function' : 'statement'} contains ${why}`,
   }));
   return { code, sites: table.sites, mappings, links, leftAlone };
 }
@@ -103,8 +101,7 @@ function moduleExports(g: Generator, program: acorn.Program, moduleIndex: number
   const add = (exported: string, local: string): void => {
     const binding = scope.names.get(local);
     if (!binding || binding.kind === 'import') return;
-    const known = g.staticOrigin(binding);
-    entries.push(`[${JSON.stringify(exported)}]:()=>${known || g.originOf(binding)}`);
+    entries.push(`[${JSON.stringify(exported)}]:()=>${g.originOf(binding)}`);
   };
   for (const node of program.body) {
     if (node.type === 'ExportDefaultDeclaration') {

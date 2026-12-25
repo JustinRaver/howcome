@@ -15,8 +15,8 @@ theirs, rewrites their output and maps positions back with their source map. Pac
 Every token stays on its line, so line numbers never change; columns are restored with an inline source map.
 `Function.prototype.toString` returns the original text, and functions keep the name they would have had.
 
-**Direct `eval` and `with`.** The innermost function around them runs as it was written, and answers name it. Variables
-outside of it that the code could change have an unknown origin from then on.
+**Direct `eval` and `with`.** The innermost function around them, or the statement when there is none, runs as it was
+written, and howcome says so. Variables outside of it that the code could change have an unknown origin from then on.
 
 **Origins.** For each local variable `x` there is a shadow variable `x$h` with the _origin_ of its value: the number
 of the event that produced it. Literals and constants have no event; their origin is a negative number that names the

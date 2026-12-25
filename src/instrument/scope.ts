@@ -47,7 +47,7 @@ export interface Analysis {
   scopes: Map<Node, Scope>;
   /** What each identifier refers to; null for a global. */
   references: Map<Node, Binding | null>;
-  /** Functions that stay as they are, with the reason; so does the whole program when it is in here itself. */
+  /** Functions, and statements outside of functions, that stay as they are, with the reason. */
   leftAlone: Map<Node, 'a direct eval' | 'a with statement'>;
   /** Functions and programs that read their own `arguments` object. */
   usesArguments: Set<Node>;
@@ -117,36 +117,42 @@ class Analyzer {
     usesArguments: new Set(),
   };
   private readonly pending: { node: acorn.Identifier; scope: Scope; write: boolean }[] = [];
+  private readonly declared: { id: acorn.Identifier; binding: Binding }[] = [];
   private readonly functions: Node[] = [];
   /** All functions around the current node, also arrow functions. */
   private readonly around: Node[] = [];
   private readonly methods = new Set<Node>();
+  /** The statement of the program that is being visited. */
+  private topLevel: Node | null = null;
 
   run(program: acorn.Program): Analysis {
     const scope = this.open(null, true, program);
     this.functions.push(program);
     this.hoist(program.body, scope);
     for (const statement of program.body) this.hoistVars(statement, scope);
-    for (const statement of program.body) this.visit(statement, scope);
+    for (const statement of program.body) {
+      this.topLevel = statement;
+      this.visit(statement, scope);
+    }
     for (const { node, scope: from, write } of this.pending) {
       const binding = from.lookup(node.name) ?? null;
       this.result.references.set(node, binding);
       if (write && binding) binding.assigned = true;
     }
-    for (const [node, reason] of this.result.leftAlone) this.untrack(node, reason === 'a direct eval');
+    for (const [node, reason] of this.result.leftAlone) this.untrack(node, reason === 'a direct eval', scope);
     return this.result;
   }
 
   /** Direct eval and `with` make it impossible to know which variables the code around them uses. */
-  private leaveAlone(reason: 'a direct eval' | 'a with statement', program: Node): void {
-    // Methods cannot stand alone, so the function around them has to stay as it is as well.
+  private leaveAlone(reason: 'a direct eval' | 'a with statement'): void {
+    // Methods cannot stand alone, so what is around them has to stay as it is as well.
     const fn = this.around.findLast((node) => !this.methods.has(node));
-    this.result.leftAlone.set(fn ?? program, reason);
+    this.result.leftAlone.set(fn ?? this.topLevel!, reason);
   }
 
-  /** Finds the variables outside of a function that is left alone that the function may change. */
-  private untrack(fn: Node, isEval: boolean): void {
-    const isInside = (node: Node): boolean => node.start >= fn.start && node.end <= fn.end;
+  /** Finds the variables that code which is left alone may change, although other code uses them too. */
+  private untrack(alone: Node, isEval: boolean, program: Scope): void {
+    const isInside = (node: Node): boolean => node.start >= alone.start && node.end <= alone.end;
     const untrack = (binding: Binding): void => {
       binding.isUntracked = binding.assigned = true;
     };
@@ -154,9 +160,14 @@ class Analyzer {
       const binding = write && isInside(node) ? scope.lookup(node.name) : undefined;
       if (binding && !isInside(binding.scope.node)) untrack(binding);
     }
+    for (const { id, binding } of this.declared)
+      if (isInside(id) && !isInside(binding.scope.node) && binding.value !== alone) untrack(binding);
     if (!isEval) return;
-    const start = this.result.scopes.get(fn)?.parent ?? null;
-    for (let scope: Scope | null = start; scope; scope = scope.parent)
+    for (
+      let scope: Scope | null = this.result.scopes.get(alone)?.parent ?? program;
+      scope;
+      scope = scope.parent
+    )
       for (const binding of scope.names.values()) if (CHANGEABLE.has(binding.kind)) untrack(binding);
   }
 
@@ -184,6 +195,7 @@ class Analyzer {
       };
       scope.names.set(id.name, binding);
     }
+    this.declared.push({ id, binding });
     this.result.references.set(id, binding);
   }
 
@@ -371,11 +383,11 @@ class Analyzer {
           for (const { local } of node.specifiers) if (local.type === 'Identifier') this.visit(local, scope);
         return;
       case 'WithStatement':
-        this.leaveAlone('a with statement', this.functions[0]!);
+        this.leaveAlone('a with statement');
         break;
       case 'CallExpression':
         if (node.callee.type === 'Identifier' && node.callee.name === 'eval')
-          this.leaveAlone('a direct eval', this.functions[0]!);
+          this.leaveAlone('a direct eval');
         break;
     }
     this.visitAll(children(node), scope);

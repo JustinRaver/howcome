@@ -35,7 +35,10 @@ export function functionExpression(g: Generator, node: FunctionNode, method?: Me
       ...(node.generator ? { generator: true } : {}),
     },
   });
-  if (g.analysis.leftAlone.has(node)) return { c: verbatim(g, node), o: String(-s) };
+  if (g.analysis.leftAlone.has(node)) {
+    const code = verbatim(g, node);
+    return { c: node.type === 'FunctionDeclaration' ? code : `(${code})`, o: String(-s) };
+  }
   const mark = `${FUNCTION_MARK}${s}*/`;
   const { params, body } = functionParts(g, node, s, !!method?.head.endsWith('set '));
   const async = node.async ? 'async ' : '';
@@ -47,8 +50,8 @@ export function functionExpression(g: Generator, node: FunctionNode, method?: Me
   return { c, o: String(-s) };
 }
 
-/** The original text of a function, which runs without being recorded. */
-function verbatim(g: Generator, node: FunctionNode): string {
+/** The original text of code that runs without being recorded. */
+export function verbatim(g: Generator, node: Node): string {
   let offset = node.start;
   const lines = g.text(node).split(/(?<=\r\n|[\n\u2028\u2029]|\r(?!\n))/);
   const text = lines.map((line) => {
@@ -56,8 +59,7 @@ function verbatim(g: Generator, node: FunctionNode): string {
     offset += line.length;
     return g.mapTo(start) + line;
   });
-  const code = g.at(node) + text.join('');
-  return node.type === 'FunctionDeclaration' ? code : `(${code})`;
+  return g.at(node) + text.join('');
 }
 
 /**
