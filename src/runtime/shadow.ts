@@ -1,3 +1,4 @@
+import { List } from './safe.js';
 import type { Trust } from './trust.js';
 
 const { create } = Object;
@@ -7,6 +8,61 @@ export type Slots = Record<PropertyKey, number>;
 const SlotTable = function () {} as unknown as new () => Slots;
 SlotTable.prototype = create(null) as object;
 export const newSlots = (): Slots => new SlotTable();
+
+/** The origins of the elements of an array: 0 where none is known. */
+export class Origins {
+  /** The first element is at `start`, so that a queue can lose it without moving all others. */
+  private start = 0;
+
+  constructor(private list: (number | undefined)[] = new List()) {}
+
+  get length(): number {
+    return this.list.length - this.start;
+  }
+
+  get(position: number): number {
+    return this.list[this.start + position] ?? 0;
+  }
+
+  set(position: number, origin: number): void {
+    this.list[this.start + position] = origin;
+  }
+
+  resize(length: number): void {
+    this.list.length = this.start + length;
+  }
+
+  /** Replaces a part, like `splice` of arrays. */
+  replace(at: number, removed: number, added: readonly number[]): void {
+    const { length } = this;
+    const by = added.length - removed;
+    if (by < 0 && at === 0) {
+      this.start -= by;
+      if (this.start > SPARE && this.start > this.length) this.move(0);
+    } else if (by > 0 && at === 0 && length > 0) {
+      if (this.start < by) this.move(by + length);
+      this.start -= by;
+    } else if (by !== 0) {
+      const { list, start } = this;
+      const from = start + at + removed;
+      const end = start + length;
+      if (by < 0) {
+        for (let i = from; i < end; i++) list[i + by] = list[i];
+        list.length = end + by;
+      } else for (let i = end - 1; i >= from; i--) list[i + by] = list[i];
+    }
+    for (let i = 0; i < added.length; i++) this.set(at + i, added[i]!);
+  }
+
+  /** Puts the first element at `start`. */
+  private move(start: number): void {
+    const list = new List<number | undefined>(start);
+    for (let i = 0; i < this.length; i++) list[start + i] = this.list[this.start + i];
+    this.list = list;
+    this.start = start;
+  }
+}
+const SPARE = 1000;
 
 /** Where the result of a promise, or the values handed out by a generator, come from. */
 export interface Cell {
@@ -74,7 +130,7 @@ export interface EntryOrigins {
 /** What the recorder knows about one object. It is attached to the object invisibly. */
 export class Shadow {
   /** Origins of array elements. */
-  elements: (number | undefined)[] | null = null;
+  elements: Origins | null = null;
   named: Slots | null = null;
   /** Origins that all objects of one literal share, as long as they are not overwritten. */
   shared: Slots | null = null;

@@ -2,7 +2,7 @@ import { Module } from 'node:module';
 import { types } from 'node:util';
 import { ObjectKind, Tag } from '../trace/kinds.js';
 import { Log } from './log.js';
-import { eachEntry, isArray, SafeMap, SafeWeakMap } from './safe.js';
+import { eachEntry, isArray, List, partOfText, placeOfText, SafeMap, SafeWeakMap, valueIn } from './safe.js';
 import { Comparison } from './compare.js';
 import { attach, Shadow, shadowOf } from './shadow.js';
 
@@ -13,24 +13,34 @@ export {
   type EntryOrigins,
   newCell,
   newSlots,
+  Origins,
   type Shadow,
   shadowOf,
   type Slots,
   StepCell,
 } from './shadow.js';
 
+const { getPrototypeOf, getOwnPropertyDescriptor, hasOwn, keys: ownKeys } = Object;
 const { isView } = ArrayBuffer;
 const { min } = Math;
+const { apply } = Reflect;
+const { set: copyInto } = getPrototypeOf(Int32Array.prototype) as Int32Array;
 
 // Importing `node:process` would open the standard input of the program.
 export const env = (globalThis.process as NodeJS.Process | undefined)?.env;
 
 class Column<T extends Int32Array | Uint8Array | Float64Array> {
-  constructor(public data: T) {}
+  data: T;
+  constructor(
+    private readonly kind: new (length: number) => T,
+    length: number,
+  ) {
+    this.data = new kind(length);
+  }
   put(index: number, value: number): void {
     if (index >= this.data.length) {
-      const larger = new (this.data.constructor as new (length: number) => T)(this.data.length * 2);
-      larger.set(this.data);
+      const larger = new this.kind(this.data.length * 2);
+      apply(copyInto, larger, [this.data]);
       this.data = larger;
     }
     this.data[index] = value;
@@ -46,7 +56,6 @@ const MOST_REFRESHED = 24;
 /** Calls of unrecorded code whose objects are searched for one that has changed, and how many objects at most. */
 const REMEMBERED_CALLS = 8;
 const MOST_SEARCHED = 300;
-const { getPrototypeOf, getOwnPropertyDescriptor, keys: ownKeys } = Object;
 const toStringOfFunction = Function.prototype.toString;
 
 export const isReference = (value: unknown): value is object =>
@@ -58,24 +67,24 @@ export const isReference = (value: unknown): value is object =>
  */
 export class Heap {
   /** Per description: the object and the first event after it. */
-  readonly objects = new Column(new Int32Array(1024));
-  readonly moments = new Column(new Int32Array(1024));
+  readonly objects = new Column(Int32Array, 1024);
+  readonly moments = new Column(Int32Array, 1024);
   /** Per description: kind, string id of the class name, and where its properties start in the property columns. */
-  readonly kinds = new Column(new Uint8Array(1024));
-  readonly classNames = new Column(new Int32Array(1024));
-  readonly starts = new Column(new Int32Array(1024));
+  readonly kinds = new Column(Uint8Array, 1024);
+  readonly classNames = new Column(Int32Array, 1024);
+  readonly starts = new Column(Int32Array, 1024);
   /** Number of described properties; -1 when the contents were left out. */
-  readonly counts = new Column(new Int32Array(1024));
+  readonly counts = new Column(Int32Array, 1024);
   /** The first event that changed the object after the description; 0 when there is none. */
-  readonly changes = new Column(new Int32Array(1024));
+  readonly changes = new Column(Int32Array, 1024);
   /** Number of elements or properties, which may be larger than the number of described ones. */
-  readonly sizes = new Column(new Int32Array(1024));
-  readonly keys = new Column(new Int32Array(4096));
-  readonly tags = new Column(new Uint8Array(4096));
-  readonly values = new Column(new Float64Array(4096));
+  readonly sizes = new Column(Int32Array, 1024);
+  readonly keys = new Column(Int32Array, 4096);
+  readonly tags = new Column(Uint8Array, 4096);
+  readonly values = new Column(Float64Array, 4096);
   /** Calls that gave an object, and the last events before they did. */
-  readonly calls = new Column(new Int32Array(1024));
-  readonly ends = new Column(new Int32Array(1024));
+  readonly calls = new Column(Int32Array, 1024);
+  readonly ends = new Column(Int32Array, 1024);
   results = 0;
   /** Set while the result of a call is looked at: what is seen then belongs to the events before. */
   isAfterCall = false;
@@ -178,7 +187,7 @@ export class Heap {
         this.describe(object, shadow, level);
       return;
     }
-    const inside: object[] = [];
+    const inside: object[] = new List();
     const isCompared = this.canHaveChanged(shadow);
     const changed = isCompared ? this.compare.changes(object, shadow, kind, inside) : null;
     if (changed !== null) {
@@ -187,7 +196,7 @@ export class Heap {
     }
     if (level === DESCRIBED_LEVELS || (kind === ObjectKind.Object && isModule(object))) return;
     if (!isCompared || !isComparedCompletely(kind))
-      forEachContent(object, DESCRIBED_PROPERTIES, (part) => inside.push(part));
+      forEachContent(object, DESCRIBED_PROPERTIES, (part) => (inside[inside.length] = part));
     for (let i = 0; i < inside.length && i < MOST_REFRESHED; i++) {
       const part = inside[i]!;
       const known = this.shadow(part);
@@ -207,8 +216,10 @@ export class Heap {
    * tells that this code may hold on to it.
    */
   release(object: object, by: number, isKept: boolean): void {
-    const list = [object];
-    for (let next = list.pop(); next; next = list.pop()) {
+    const list = new List<object>();
+    list[0] = object;
+    for (let count = 1; count > 0;) {
+      const next = list[--count]!;
       const shadow = this.shadow(next);
       // What keeps an object can still change it when a builtin that also had it has long returned.
       if (by && (isKept || !shadow.isKept)) shadow.handedTo = by;
@@ -217,14 +228,14 @@ export class Heap {
       shadow.isKept ||= isKept;
       forEachContent(next, Infinity, (value) => {
         const known = shadowOf(value);
-        if (!known?.isReleased || (isKept && !known.isKept)) list.push(value);
+        if (!known?.isReleased || (isKept && !known.isKept)) list[count++] = value;
         else if (by && (isKept || !known.isKept)) known.handedTo = by;
       });
     }
   }
 
   /** The last calls that gave objects to code which may keep them, in the order of `handovers % REMEMBERED_CALLS`. */
-  private readonly given: { by: number; objects: object[] }[] = [];
+  private readonly given: { by: number; objects: object[] }[] = new List();
   private handovers = 0;
 
   /** `release` stops at objects that such code already has, so what is inside them is only looked for on demand. */
@@ -260,7 +271,7 @@ export class Heap {
     const start = this.properties;
     this.starts.put(index, start);
     if (isView(object)) this.findMemory(object, shadow);
-    const inside: object[] = [];
+    const inside: object[] = new List();
     if (!isBrief) this.describeContents(object, kind, inside);
     this.counts.put(index, isBrief ? -1 : this.properties - start);
     shadow.size = sizeOf(object, kind);
@@ -304,7 +315,7 @@ export class Heap {
         this.describeElements(object as unknown[], inside);
         return;
       case ObjectKind.Date:
-        this.property(this.log.string('time'), dateTime.call(object as Date), inside);
+        this.property(this.log.string('time'), apply(dateTime, object, []), inside);
         return;
       case ObjectKind.RegExp:
         this.property(this.log.string('source'), regExpText(object as RegExp), inside);
@@ -312,7 +323,8 @@ export class Heap {
         return;
       case ObjectKind.Error: {
         const message = getOwnPropertyDescriptor(object, 'message');
-        if (message && 'value' in message) this.property(this.log.string('message'), message.value, inside);
+        if (message && hasOwn(message, 'value'))
+          this.property(this.log.string('message'), message.value, inside);
         break;
       }
       case ObjectKind.Object:
@@ -334,7 +346,7 @@ export class Heap {
   private own(object: object, name: PropertyKey, key: number, inside: object[]): void {
     const descriptor = getOwnPropertyDescriptor(object, name);
     if (!descriptor) return;
-    if ('value' in descriptor) this.property(key, descriptor.value, inside);
+    if (hasOwn(descriptor, 'value')) this.property(key, descriptor.value, inside);
     else {
       this.log.tag = Tag.Getter;
       this.log.payload = 0;
@@ -344,7 +356,7 @@ export class Heap {
 
   private property(key: number, value: unknown, inside: object[]): void {
     this.encodeInside(value);
-    if (isReference(value)) inside.push(value);
+    if (isReference(value)) inside[inside.length] = value;
     this.store(key);
   }
 
@@ -369,9 +381,10 @@ export class Heap {
     // Looking at the prototype of a proxy would run a trap.
     if (kind === ObjectKind.Proxy) return this.log.string('Proxy');
     if (kind === ObjectKind.Function) {
-      const name = getOwnPropertyDescriptor(object, 'name')?.value as unknown;
+      const name = valueIn(object, 'name');
+      const prototype = getOwnPropertyDescriptor(object, 'prototype');
       // Only the prototype of a class cannot be replaced.
-      const isClass = getOwnPropertyDescriptor(object, 'prototype')?.writable === false;
+      const isClass = prototype !== undefined && hasOwn(prototype, 'writable') && !prototype.writable;
       const what = isClass ? 'class' : 'function';
       return this.log.string(typeof name === 'string' && name !== '' ? `${what} ${name}` : `a ${what}`);
     }
@@ -379,16 +392,14 @@ export class Heap {
     if (prototype === null) return this.log.string('');
     let name = this.classNameOf.get(prototype);
     if (name === undefined) {
-      const constructor = types.isProxy(prototype)
-        ? undefined
-        : (getOwnPropertyDescriptor(prototype, 'constructor')?.value as unknown);
+      const constructor = types.isProxy(prototype) ? undefined : valueIn(prototype, 'constructor');
       // Iterators of the language have no constructor of their own, but a tag such as "Array Iterator".
       const own =
         typeof constructor === 'function' && !types.isProxy(constructor)
-          ? (getOwnPropertyDescriptor(constructor, 'name')?.value as unknown)
+          ? valueIn(constructor, 'name')
           : types.isProxy(prototype)
             ? ''
-            : (getOwnPropertyDescriptor(prototype, Symbol.toStringTag)?.value as unknown);
+            : valueIn(prototype, Symbol.toStringTag);
       name = this.log.string(typeof own === 'string' ? own : '');
       this.classNameOf.set(prototype, name);
     }
@@ -419,7 +430,7 @@ function forEachContent(object: object, most: number, visit: (value: object) => 
     if (isArray(object)) {
       const shown = min(object.length, most);
       for (let i = 0; i < shown; i++) {
-        const value = getOwnPropertyDescriptor(object, i)?.value as unknown;
+        const value = valueIn(object, i);
         if (isReference(value)) visit(value);
       }
       return;
@@ -434,7 +445,7 @@ function forEachContent(object: object, most: number, visit: (value: object) => 
   const names = ownKeys(object);
   const shown = min(names.length, most);
   for (let i = 0; i < shown; i++) {
-    const value = getOwnPropertyDescriptor(object, names[i]!)?.value as unknown;
+    const value = valueIn(object, names[i]!);
     if (isReference(value)) visit(value);
   }
 }
@@ -442,11 +453,11 @@ function forEachContent(object: object, most: number, visit: (value: object) => 
 /** Whether `wanted` is one of the objects or inside of one. */
 function holds(objects: object[], wanted: object): boolean {
   const seen = new SafeMap<object, true>();
-  const list: object[] = [];
+  const list: object[] = new List();
   const add = (object: object): void => {
     if (seen.size >= MOST_SEARCHED || seen.has(object)) return;
     seen.set(object, true);
-    list.push(object);
+    list[list.length] = object;
   };
   for (let i = 0; i < objects.length; i++) add(objects[i]!);
   // From the outside to the inside, because near objects are the likely ones.
@@ -460,9 +471,9 @@ export function sizeOf(object: object, kind: ObjectKind): number {
     case ObjectKind.Array:
       return (object as unknown[]).length;
     case ObjectKind.Map:
-      return mapSize.call(object as Map<unknown, unknown>);
+      return apply(mapSize, object as Map<unknown, unknown>, []);
     case ObjectKind.Set:
-      return setSize.call(object as Set<unknown>);
+      return apply(setSize, object as Set<unknown>, []);
     case ObjectKind.Object:
     case ObjectKind.Error:
       return ownKeys(object).length;
@@ -479,7 +490,8 @@ const setSize = getOwnPropertyDescriptor(Set.prototype, 'size')!.get! as (this: 
 export const dateTime = Date.prototype.getTime;
 const regExpSource = getOwnPropertyDescriptor(RegExp.prototype, 'source')!.get!;
 const regExpFlags = getOwnPropertyDescriptor(RegExp.prototype, 'flags')!.get!;
-const regExpText = (value: RegExp): string => `/${regExpSource.call(value)}/${regExpFlags.call(value)}`;
+const regExpText = (value: RegExp): string =>
+  `/${apply(regExpSource, value, [])}/${apply(regExpFlags, value, [])}`;
 
 function kindOf(object: object): ObjectKind {
   if (types.isProxy(object)) return ObjectKind.Proxy;
@@ -498,7 +510,7 @@ function kindOf(object: object): ObjectKind {
 
 /** Site of a recorded function, read from the mark in its text; -1 for a function that is not recorded. */
 export function siteOfFunction(fn: object, mark: string): number {
-  const text = toStringOfFunction.call(fn);
-  const start = text.indexOf(mark);
-  return start < 0 ? -1 : parseInt(text.slice(start + mark.length, start + mark.length + 12), 10);
+  const text = apply(toStringOfFunction, fn, []) as string;
+  const start = placeOfText(text, mark);
+  return start < 0 ? -1 : parseInt(partOfText(text, start + mark.length, start + mark.length + 12), 10);
 }

@@ -2,11 +2,11 @@ import { EventKind } from '../trace/kinds.js';
 import { Calls, Spread } from './calls.js';
 import { isObject, NO_TRIGGER } from './core.js';
 import { notAFunction, notAsyncIterable, notIterable, typeError } from './messages.js';
-import { type Cell, CellState, close, type Shadow, shadowOf } from './heap.js';
+import { type Cell, CellState, close, Origins, type Shadow, shadowOf } from './heap.js';
 import { types } from 'node:util';
-import { isArray, SafeMap } from './safe.js';
+import { define, isArray, List, listOf, SafeMap } from './safe.js';
 
-const { defineProperty, getPrototypeOf } = Object;
+const { getPrototypeOf } = Object;
 const { apply } = Reflect;
 
 /** One element on its way from an iterator to a variable. `c` is the item itself, for patterns that need it. */
@@ -49,7 +49,7 @@ class Opened {
     isAsync: boolean,
   ) {
     const open = (): object => apply(method, source, []) as object;
-    defineProperty(this, isAsync ? Symbol.asyncIterator : Symbol.iterator, { value: open });
+    define(this, isAsync ? Symbol.asyncIterator : Symbol.iterator, open, false);
   }
 }
 
@@ -62,6 +62,7 @@ const item = (value: unknown, origin: number): Item => {
 };
 
 const { hasOwn } = Object;
+const { map: mapArray } = Array.prototype;
 const arrayIterator = Array.prototype[Symbol.iterator];
 const ArrayIteratorPrototype = getPrototypeOf([][Symbol.iterator]()) as { next: () => unknown };
 const arrayIteratorNext = ArrayIteratorPrototype.next;
@@ -93,7 +94,7 @@ export class Iteration extends Calls {
     s: number,
     d: number,
   ): number {
-    const known = shadow.elements?.[index] ?? 0;
+    const known = shadow.elements?.get(index) ?? 0;
     if (known !== 0)
       return this.fits(known, value) ? known : this.partOf(list, shadow, index, value, 0, s, d);
     return hasOwn(list, index) ? this.inherit(shadow.base, value) : 0;
@@ -189,7 +190,7 @@ export class Iteration extends Calls {
     const shadow = shadowOf(source);
     if (!shadow) return 0;
     if (shadow.entries) return this.entryOrigin(shadow, source, value);
-    const known = shadow.elements?.[count] ?? 0;
+    const known = shadow.elements?.get(count) ?? 0;
     return known !== 0 && this.fits(known, value) ? known : shadow.base;
   }
 
@@ -204,7 +205,7 @@ export class Iteration extends Calls {
   pairFrom(shadow: Shadow, pair: unknown[]): void {
     const known = shadow.entries?.get(pair[0]);
     const of = this.heap.shadow(pair);
-    if (known) of.elements = [known.key, known.value];
+    if (known) of.elements = new Origins(listOf([known.key, known.value]));
     else of.base = shadow.base;
   }
 
@@ -262,15 +263,21 @@ export class Iteration extends Calls {
   }
 
   cells(s: number, d: number, value: unknown, origin: number): Iterable<Item> {
-    const text = this.sites[s]![3]?.t ?? '';
+    const text = this.extraOf(s).t ?? '';
     return this.items(s, d, value, origin, text);
   }
 
   restOf(items: Item[]): unknown[] {
-    const values = items.map((one) => one.v);
+    const values = apply(mapArray, items, [(one: Item) => one.v]) as unknown[];
     const shadow = this.heap.shadow(values);
-    shadow.elements = items.map((one) => one.o);
-    const pairs = items.flatMap((one, i) => [-(i + 1), one.o]);
+    const origins: number[] = new List();
+    const pairs: number[] = new List();
+    for (let i = 0; i < items.length; i++) {
+      origins[i] = items[i]!.o;
+      pairs[2 * i] = -(i + 1);
+      pairs[2 * i + 1] = origins[i]!;
+    }
+    shadow.elements = new Origins(origins);
     this.o = this.log.write(
       EventKind.Create,
       0,
@@ -286,8 +293,8 @@ export class Iteration extends Calls {
   spread(s: number, d: number, value: unknown, origin: number): Spread {
     if (this.isPlainArray(value)) {
       const shadow = this.heap.shadow(value);
-      const values: unknown[] = [];
-      const origins: number[] = [];
+      const values: unknown[] = new List();
+      const origins: number[] = new List();
       for (let i = 0; i < value.length; i++) {
         // Holes become undefined, as with every iteration.
         values[i] = value[i];
@@ -295,11 +302,11 @@ export class Iteration extends Calls {
       }
       return new Spread(values, origins, origin);
     }
-    const values: unknown[] = [];
-    const origins: number[] = [];
-    for (const one of this.items(s, d, value, origin, this.sites[s]![3]?.t ?? '')) {
-      values.push(one.v);
-      origins.push(one.o);
+    const values: unknown[] = new List();
+    const origins: number[] = new List();
+    for (const one of this.items(s, d, value, origin, this.extraOf(s).t ?? '')) {
+      values[values.length] = one.v;
+      origins[origins.length] = one.o;
     }
     return new Spread(values, origins, this.lastEnd);
   }
@@ -388,7 +395,7 @@ export class Iteration extends Calls {
     if (!this.follow(s, d, value, origin, cell) && !this.isPlainArray(value)) {
       const method = isNullish(value) ? undefined : (value as Iterable<unknown>)[Symbol.iterator];
       if (typeof method !== 'function')
-        return this.fails(s, d, origin, notIterable(this.sites[s]![3]?.t ?? '', value));
+        return this.fails(s, d, origin, notIterable(this.extraOf(s).t ?? '', value));
       return new Opened(value, method, false);
     }
     return value;
@@ -396,7 +403,7 @@ export class Iteration extends Calls {
 
   delegateAsync(s: number, d: number, value: unknown, origin: number, cell: Cell): unknown {
     if (this.follow(s, d, value, origin, cell)) return value;
-    return this.openAsync(s, d, value, origin, this.sites[s]![3]?.t ?? '');
+    return this.openAsync(s, d, value, origin, this.extraOf(s).t ?? '');
   }
 
   /** From now on the values of a generator are those of another one. False when that is not recorded. */
@@ -416,9 +423,10 @@ export class Iteration extends Calls {
     this.awaits.set(id, value);
     if (types.isPromise(value) && value.constructor === Promise && !shadowOf(value)?.cell) {
       // Runs before the await itself sees the rejection, so that the error is known when it is caught.
-      promiseThen.call(value, undefined, (error: unknown) => {
+      const onError = (error: unknown): void => {
         if (this.thrownAt(error) === 0) this.throws(s, d, error, origin, id);
-      });
+      };
+      apply(promiseThen, value, [undefined, onError]);
     }
     return id;
   }

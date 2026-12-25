@@ -1,9 +1,11 @@
 import { EventKind, ObjectKind, Tag } from '../trace/kinds.js';
 import { DESCRIBED_PROPERTIES, dateTime, type Heap, isReference, sizeOf } from './heap.js';
-import { eachEntry, SafeMap } from './safe.js';
+import { eachEntry, List, SafeMap } from './safe.js';
 import type { Shadow } from './shadow.js';
 
 const { ceil, min } = Math;
+const { apply } = Reflect;
+const { includes } = Array.prototype;
 
 const { getOwnPropertyDescriptor, hasOwn, is, keys: ownKeys } = Object;
 
@@ -15,7 +17,7 @@ export class Comparison {
   recalls: (origin: number, value: unknown) => boolean = () => false;
 
   /** Collects the objects in the object that is compared, so that they need not be looked up again. */
-  private inside: object[] = [];
+  private inside: object[] = new List();
 
   constructor(private readonly heap: Heap) {}
 
@@ -27,7 +29,7 @@ export class Comparison {
     this.inside = inside;
     const start = this.heap.starts.data[shadow.description]!;
     const end = start + this.heap.counts.data[shadow.description]!;
-    const changed: unknown[] = [];
+    const changed: unknown[] = new List();
     let isDifferent = false;
     switch (kind) {
       case ObjectKind.Array:
@@ -38,10 +40,10 @@ export class Comparison {
         isDifferent = this.compareEntries(object, shadow, kind === ObjectKind.Map, start, end, changed);
         break;
       case ObjectKind.Date:
-        return this.isRow(start, dateTime.call(object as Date)) ? null : [];
+        return this.isRow(start, apply(dateTime, object, [])) ? null : [];
       case ObjectKind.RegExp:
         if (!this.isKnown(shadow, 'lastIndex', getOwnPropertyDescriptor(object, 'lastIndex')!, start + 1))
-          changed.push('lastIndex');
+          changed[0] = 'lastIndex';
         break;
       case ObjectKind.Object:
       case ObjectKind.Error:
@@ -68,7 +70,7 @@ export class Comparison {
       const own = isDescribed ? row++ : -1;
       const descriptor = getOwnPropertyDescriptor(object, i);
       if (descriptor) {
-        if (!this.isKnown(shadow, i, descriptor, own)) changed.push(i);
+        if (!this.isKnown(shadow, i, descriptor, own)) changed[changed.length] = i;
       } else if (this.wasThere(shadow, i, own)) isAnyGone = true;
     }
     return isDifferent || isAnyGone;
@@ -85,14 +87,15 @@ export class Comparison {
     const { keys, log } = this.heap;
     const names = ownKeys(object);
     // The message of an error is described although it usually is hidden.
-    const isHidden = kind === ObjectKind.Error && start < end && !names.includes('message');
+    const isHidden = kind === ObjectKind.Error && start < end && !apply(includes, names, ['message']);
     const shown = min(names.length, DESCRIBED_PROPERTIES);
     let row = start + Number(isHidden);
     let i = 0;
     // Nearly always the names are the same as before, and then nothing has to be looked up.
     for (; i < shown && row < end && log.strings[keys.data[row]!] === names[i]; i++, row++) {
       const name = names[i]!;
-      if (!this.isKnown(shadow, name, getOwnPropertyDescriptor(object, name)!, row)) changed.push(name);
+      if (!this.isKnown(shadow, name, getOwnPropertyDescriptor(object, name)!, row))
+        changed[changed.length] = name;
     }
     let isAnyGone = false;
     if (row < end || i < shown) {
@@ -102,7 +105,7 @@ export class Comparison {
         const name = names[i]!;
         const key = log.key(name);
         if (!this.isKnown(shadow, name, getOwnPropertyDescriptor(object, name)!, rows.get(key) ?? -1))
-          changed.push(name);
+          changed[changed.length] = name;
         rows.delete(key);
       }
       rows.forEach((row, key) => {
@@ -131,14 +134,14 @@ export class Comparison {
     eachEntry(object, isMap, DESCRIBED_PROPERTIES, (key, value) => {
       const known = shadow.entries?.get(key);
       if (known && known.value >= this.momentOf(shadow)) {
-        if (!this.recalls(known.value, value)) changed.push(key);
+        if (!this.recalls(known.value, value)) changed[changed.length] = key;
         return;
       }
       // Entries keep their order, and those that were deleted since are skipped.
       let at = row;
       while (at < end && !this.isRow(at, key)) at += width;
       if (at < end) row = at + width;
-      if (at >= end || !this.isRow(at + width - 1, value)) changed.push(key);
+      if (at >= end || !this.isRow(at + width - 1, value)) changed[changed.length] = key;
     });
     return sizeOf(object, isMap ? ObjectKind.Map : ObjectKind.Set) !== shadow.size;
   }
@@ -161,8 +164,8 @@ export class Comparison {
   }
 
   private isKnown(shadow: Shadow, name: PropertyKey, now: PropertyDescriptor, row: number): boolean {
-    if (!('value' in now)) return row >= 0 && this.heap.tags.data[row] === Tag.Getter;
-    if (isReference(now.value)) this.inside.push(now.value);
+    if (!hasOwn(now, 'value')) return row >= 0 && this.heap.tags.data[row] === Tag.Getter;
+    if (isReference(now.value)) this.inside[this.inside.length] = now.value;
     const origin = this.originOf(shadow, name);
     // What was stored after the description, or came from somewhere else in an array, must fit its origin.
     if (origin >= this.momentOf(shadow) || shadow.isMoved)

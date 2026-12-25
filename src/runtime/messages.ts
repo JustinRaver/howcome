@@ -1,5 +1,7 @@
 /** Messages of errors that the engine would throw itself if the recorder did not do its work. */
 
+import { isAtStart, partOfText } from './safe.js';
+
 const { apply, construct } = Reflect;
 type Callable = (...args: unknown[]) => unknown;
 type Newable = new (...args: unknown[]) => unknown;
@@ -40,10 +42,10 @@ function described(value: unknown): string {
 
 /** `text` is what is iterated; empty in places where the engine does not name it. */
 export function notIterable(text: string, value: unknown): string {
-  if (text.startsWith('...')) {
+  if (isAtStart(text, '...')) {
     if (value !== null && value !== undefined)
       return 'Spread syntax requires ...iterable[Symbol.iterator] to be a function';
-    return `${text.slice(3)} is not iterable (cannot read property ${String(value)})`;
+    return `${partOfText(text, 3)} is not iterable (cannot read property ${String(value)})`;
   }
   if (text) return `${text} is not iterable`;
   return `${described(value)} is not iterable (cannot read property Symbol(Symbol.iterator))`;

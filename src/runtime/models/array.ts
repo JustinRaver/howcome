@@ -1,12 +1,11 @@
 import { CallFlag, EventKind } from '../../trace/kinds.js';
 import { type Frame, isObject } from '../core.js';
 import type { Model } from '../calls.js';
-import { shadowOf, StepCell } from '../heap.js';
+import { Origins, shadowOf, StepCell } from '../heap.js';
 import type { Modules } from '../modules.js';
-import { isArray, SafeMap } from '../safe.js';
+import { isArray, joined, List, listOf, SafeMap } from '../safe.js';
 import { Trust } from '../trust.js';
 
-const { from: listFrom } = Array;
 const { max, min, trunc } = Math;
 const { entries: objectEntries } = Object;
 const { apply, construct } = Reflect;
@@ -15,10 +14,22 @@ type Method = (...args: unknown[]) => unknown;
 type ArrayModel = (r: Modules, frame: Frame, self: unknown[], run: (args?: unknown[]) => unknown) => unknown;
 
 const { hasOwn } = Object;
+const NONE: number[] = [];
+
+function reversed(list: number[]): number[] {
+  const { length } = list;
+  const result: number[] = new List();
+  for (let i = 0; i < length; i++) result[i] = list[length - 1 - i]!;
+  return result;
+}
+
+function append(list: number[], more: number[]): void {
+  for (let i = 0; i < more.length; i++) list[list.length] = more[i]!;
+}
 
 /** Origins that gave exactly the elements of an array. Holes have none. */
 function exactOrigins(r: Modules, frame: Frame, list: unknown[]): number[] {
-  const origins = new Array<number>(list.length);
+  const origins = new List<number>(list.length);
   for (let i = 0; i < origins.length; i++) origins[i] = exactOrigin(r, frame, list, i);
   return origins;
 }
@@ -31,9 +42,9 @@ function exactOrigin(r: Modules, frame: Frame, list: unknown[], index: number): 
 /** Origins of all elements of an array as far as they are known. */
 export function elementOrigins(r: Modules, list: unknown[]): number[] {
   const { elements } = r.heap.shadow(list);
-  const origins = new Array<number>(list.length);
+  const origins = new List<number>(list.length);
   for (let i = 0; i < origins.length; i++) {
-    const origin = elements?.[i] ?? 0;
+    const origin = elements?.get(i) ?? 0;
     origins[i] = r.recalls(origin, list[i]) ? origin : 0;
   }
   return origins;
@@ -43,7 +54,7 @@ export function elementOrigins(r: Modules, list: unknown[]): number[] {
 export function setElements(r: Modules, value: unknown, origins: number[], call: number): void {
   if (!isArray(value) || value.length !== origins.length) return;
   const shadow = r.heap.shadow(value);
-  shadow.elements = origins;
+  shadow.elements = new Origins(origins);
   shadow.base = call;
 }
 
@@ -55,9 +66,14 @@ function unmodelled(r: Modules, frame: Frame, run: () => unknown): unknown {
 
 const isPrimitive = (value: unknown): boolean => !isObject(value);
 
-function moved(r: Modules, list: unknown[], elements: (number | undefined)[]): void {
+function arePrimitive(values: unknown[], from = 0, to = values.length): boolean {
+  for (let i = from; i < to && i < values.length; i++) if (isObject(values[i])) return false;
+  return true;
+}
+
+function moved(r: Modules, list: unknown[], origins: number[]): void {
   const shadow = r.heap.shadow(list);
-  shadow.elements = elements;
+  shadow.elements = new Origins(origins);
   shadow.isMoved = true;
   r.resized(list, shadow);
 }
@@ -86,7 +102,7 @@ function refilled(r: Modules, frame: Frame, list: unknown[], origins: number[]):
 /** Origins of the arguments from `start` on, for storing them. */
 function argumentOrigins(r: Modules, frame: Frame, start = 0): number[] {
   const { args, origins } = frame;
-  const found: number[] = [];
+  const found: number[] = new List();
   for (let i = start; i < args.length; i++)
     found[i - start] = r.carried(origins![i] ?? 0, args[i], frame.site, frame.id);
   return found;
@@ -94,27 +110,33 @@ function argumentOrigins(r: Modules, frame: Frame, start = 0): number[] {
 
 /** Finds the origins of reordered values. Equal values keep their order, because sorting is stable. */
 class Reordering {
-  private readonly byValue = new SafeMap<unknown, number[]>();
+  private readonly byValue = new SafeMap<unknown, { origins: number[]; taken: number }>();
   constructor(values: unknown[], origins: number[]) {
-    values.forEach((value, i) => {
-      const known = this.byValue.get(value);
-      if (known) known.push(origins[i]!);
-      else this.byValue.set(value, [origins[i]!]);
-    });
+    for (let i = 0; i < values.length; i++) {
+      if (!(i in values)) continue;
+      const known = this.byValue.get(values[i]);
+      if (known) known.origins[known.origins.length] = origins[i]!;
+      else this.byValue.set(values[i], { origins: listOf([origins[i]!]), taken: 0 });
+    }
   }
   /** Origin of a value when only one element has it, otherwise 0. */
   only(value: unknown): number {
     const known = this.byValue.get(value);
-    return known?.length === 1 ? known[0]! : 0;
+    return known?.origins.length === 1 ? known.origins[0]! : 0;
   }
   /** Forgets origins of values that occur more than once. */
   forgetEqual(): void {
-    this.byValue.forEach((origins, value) => {
-      if (origins.length > 1 && isPrimitive(value)) origins.fill(0);
+    this.byValue.forEach(({ origins }, value) => {
+      if (origins.length > 1 && isPrimitive(value)) for (let i = 0; i < origins.length; i++) origins[i] = 0;
     });
   }
   take(values: unknown[]): number[] {
-    return listFrom(values, (value) => this.byValue.get(value)?.shift() ?? 0);
+    const taken: number[] = new List();
+    for (let i = 0; i < values.length; i++) {
+      const known = this.byValue.get(values[i]);
+      taken[i] = known?.origins[known.taken++] ?? 0;
+    }
+    return taken;
   }
 }
 
@@ -141,7 +163,7 @@ function watched(r: Modules, frame: Frame, self: unknown[], visit?: Visit): unkn
     visit?.(origin, result, index, value);
     return result;
   };
-  return [wrapped as unknown].concat(frame.args.slice(1));
+  return joined([wrapped as unknown], listOf(frame.args, 1));
 }
 
 const reduce =
@@ -172,12 +194,13 @@ const reduce =
       origin = r.o;
       return result;
     };
-    const args = [wrapped as unknown].concat(frame.args.slice(1));
+    const args = joined([wrapped as unknown], listOf(frame.args, 1));
     const result = apply(frame.fn as Method, self, args);
     if (origin === -1) {
       // The only element is the result.
-      const only = self.findIndex((_, i) => hasOwn(self, i));
-      if (only >= 0) origin = at(only, result);
+      let only = 0;
+      while (only < self.length && !hasOwn(self, only)) only++;
+      if (only < self.length) origin = at(only, result);
     }
     r.moved = origin === -1 ? 0 : origin;
     return result;
@@ -207,7 +230,7 @@ const hasElement = Array.prototype.includes;
 
 /** Notes for a search without a result that the array has the same element as a text or as a number. */
 const lookup: ArrayModel = (r, frame, self, run) => {
-  if (!frame.args.slice(1).every(isPrimitive)) return unmodelled(r, frame, run);
+  if (!arePrimitive(frame.args, 1)) return unmodelled(r, frame, run);
   const result = run();
   if ((result !== false && result !== -1) || frame.args.length !== 1) return result;
   const other = otherType(frame.args[0]);
@@ -215,14 +238,12 @@ const lookup: ArrayModel = (r, frame, self, run) => {
   return result;
 };
 
-/** Builtins that make a new array by an operation that works on the origins in the same way. */
-const parallel: ArrayModel = (r, frame, self, run) => {
-  if (!frame.args.every(isPrimitive)) return run();
-  const origins = elementOrigins(r, self);
-  const result = run();
-  setElements(r, result, apply(frame.fn as Method, origins, frame.args) as number[], frame.id);
-  return result;
-};
+/** The position that an argument of a builtin means; negative ones count from the end. */
+function positionOf(argument: unknown, length: number, otherwise: number): number {
+  if (argument === undefined) return otherwise;
+  const wanted = trunc(Number(argument)) || 0;
+  return wanted < 0 ? max(length + wanted, 0) : min(wanted, length);
+}
 
 const sort =
   (inPlace: boolean): ArrayModel =>
@@ -253,10 +274,12 @@ const sort =
 
 function flatOrigins(r: Modules, list: unknown[], depth: number, into: number[]): void {
   const origins = elementOrigins(r, list);
-  list.forEach((value, i) => {
+  for (let i = 0; i < list.length; i++) {
+    if (!(i in list)) continue;
+    const value = list[i];
     if (depth >= 1 && r.isPlainArray(value)) flatOrigins(r, value, depth - 1, into);
-    else into.push(origins[i]!);
-  });
+    else into[into.length] = origins[i]!;
+  }
 }
 
 const iterator =
@@ -272,7 +295,7 @@ const iterator =
       let origin = 0;
       if (kind === 'values') origin = at(value);
       else if (kind === 'entries' && isArray(value)) {
-        setElements(r, value, [0, at(value[1])], frame.id);
+        setElements(r, value, listOf([0, at(value[1])]), frame.id);
       }
       step++;
       return origin;
@@ -286,7 +309,7 @@ const models: Record<string, ArrayModel> = {
     const origins = argumentOrigins(r, frame);
     const elements = r.elementsOf(self, r.heap.shadow(self));
     const result = run();
-    for (let i = 0; i < origins.length; i++) elements[start + i] = origins[i];
+    elements.replace(start, 0, origins);
     if (origins.length) inserted(r, frame, self, start, 0, origins);
     return result;
   },
@@ -296,7 +319,7 @@ const models: Record<string, ArrayModel> = {
     const origin = exactOrigin(r, frame, self, last);
     const elements = r.elementsOf(self, r.heap.shadow(self));
     const result = run();
-    elements.length = last;
+    elements.resize(last);
     inserted(r, frame, self, last, 1, []);
     r.moved = origin;
     return result;
@@ -306,7 +329,7 @@ const models: Record<string, ArrayModel> = {
     const origin = exactOrigin(r, frame, self, 0);
     const elements = r.elementsOf(self, r.heap.shadow(self));
     const result = run();
-    elements.shift();
+    elements.replace(0, 1, NONE);
     inserted(r, frame, self, 0, 1, []);
     r.moved = origin;
     return result;
@@ -315,22 +338,21 @@ const models: Record<string, ArrayModel> = {
     const origins = argumentOrigins(r, frame);
     const elements = r.elementsOf(self, r.heap.shadow(self));
     const result = run();
-    elements.unshift(...origins);
+    elements.replace(0, 0, origins);
     if (origins.length) inserted(r, frame, self, 0, 0, origins);
     return result;
   },
   splice(r, frame, self, run) {
-    if (!frame.args.slice(0, 2).every(isPrimitive)) return unmodelled(r, frame, run);
+    if (!arePrimitive(frame.args, 0, 2)) return unmodelled(r, frame, run);
     const added = argumentOrigins(r, frame, 2);
     const known = elementOrigins(r, self);
     const elements = r.elementsOf(self, r.heap.shadow(self));
     const { length } = self;
     const result = run() as unknown[];
     const removed = result.length;
-    const wanted = trunc(Number(frame.args[0])) || 0;
-    const start = wanted < 0 ? max(length + wanted, 0) : min(wanted, length);
-    setElements(r, result, known.slice(start, start + removed), frame.id);
-    elements.splice(start, removed, ...added);
+    const start = positionOf(frame.args[0], length, 0);
+    setElements(r, result, listOf(known, start, start + removed), frame.id);
+    elements.replace(start, removed, added);
     if (removed || added.length) inserted(r, frame, self, start, removed, added);
     return result;
   },
@@ -344,26 +366,27 @@ const models: Record<string, ArrayModel> = {
     return result;
   },
   map(r, frame, self) {
-    const origins = new Array<number>(self.length).fill(0);
+    const origins: number[] = new List();
+    for (let i = 0; i < self.length; i++) origins[i] = 0;
     const args = watched(r, frame, self, (_o, _result, index) => (origins[index] = r.o));
     const result = apply(frame.fn as Method, self, args);
     setElements(r, result, origins, frame.id);
     return result;
   },
   filter(r, frame, self) {
-    const origins: number[] = [];
+    const origins: number[] = new List();
     const args = watched(r, frame, self, (origin, kept) => {
-      if (kept) origins.push(origin);
+      if (kept) origins[origins.length] = origin;
     });
     const result = apply(frame.fn as Method, self, args);
     setElements(r, result, origins, frame.id);
     return result;
   },
   flatMap(r, frame, self) {
-    const origins: number[] = [];
+    const origins: number[] = new List();
     const args = watched(r, frame, self, (_o, part) => {
-      if (r.isPlainArray(part)) for (const origin of elementOrigins(r, part)) origins.push(origin);
-      else origins.push(r.o);
+      if (r.isPlainArray(part)) append(origins, elementOrigins(r, part));
+      else origins[origins.length] = r.o;
     });
     const result = apply(frame.fn as Method, self, args);
     setElements(r, result, origins, frame.id);
@@ -372,7 +395,7 @@ const models: Record<string, ArrayModel> = {
   flat(r, frame, self, run) {
     const result = run();
     if (!isPrimitive(frame.args[0])) return result;
-    const origins: number[] = [];
+    const origins: number[] = new List();
     flatOrigins(r, self, frame.args[0] === undefined ? 1 : Number(frame.args[0]), origins);
     setElements(r, result, origins, frame.id);
     return result;
@@ -381,24 +404,26 @@ const models: Record<string, ArrayModel> = {
     const origins = elementOrigins(r, self);
     for (let i = 0; i < frame.args.length; i++) {
       const arg = frame.args[i];
-      if (r.isPlainArray(arg)) for (const origin of elementOrigins(r, arg)) origins.push(origin);
-      else origins.push(r.recalls(frame.origins![i]!, arg) ? frame.origins![i]! : 0);
+      if (r.isPlainArray(arg)) append(origins, elementOrigins(r, arg));
+      else origins[origins.length] = r.recalls(frame.origins![i]!, arg) ? frame.origins![i]! : 0;
     }
     const result = run();
     setElements(r, result, origins, frame.id);
     return result;
   },
   fill(r, frame, self, run) {
-    if (!frame.args.slice(1).every(isPrimitive)) return unmodelled(r, frame, run);
+    if (!arePrimitive(frame.args, 1)) return unmodelled(r, frame, run);
     const origins = exactOrigins(r, frame, self);
     const value = r.carried(frame.origins![0] ?? 0, frame.args[0], frame.site, frame.id);
     const result = run();
-    refilled(r, frame, self, origins.fill(value, frame.args[1] as number, frame.args[2] as number));
+    const end = positionOf(frame.args[2], origins.length, origins.length);
+    for (let i = positionOf(frame.args[1], origins.length, 0); i < end; i++) origins[i] = value;
+    refilled(r, frame, self, origins);
     r.moved = frame.selfOrigin;
     return result;
   },
   copyWithin(r, frame, self, run) {
-    if (!frame.args.every(isPrimitive)) return unmodelled(r, frame, run);
+    if (!arePrimitive(frame.args)) return unmodelled(r, frame, run);
     const origins = exactOrigins(r, frame, self);
     const result = run();
     refilled(r, frame, self, apply(frame.fn as Method, origins, frame.args) as number[]);
@@ -408,32 +433,48 @@ const models: Record<string, ArrayModel> = {
   reverse(r, frame, self, run) {
     const origins = exactOrigins(r, frame, self);
     const result = run();
-    refilled(r, frame, self, origins.reverse());
+    refilled(r, frame, self, reversed(origins));
     r.moved = frame.selfOrigin;
     return result;
   },
   with(r, frame, self, run) {
     const origins = elementOrigins(r, self);
     const result = run();
-    if (isPrimitive(frame.args[0])) setElements(r, result, origins.with(Number(frame.args[0]), 0), frame.id);
+    if (isPrimitive(frame.args[0])) setElements(r, result, origins, frame.id);
     if (isPrimitive(frame.args[0]) && isArray(result)) {
       const index = trunc(Number(frame.args[0])) || 0;
       const value = r.carried(frame.origins![1] ?? 0, frame.args[1], frame.site, frame.id);
-      r.heap.shadow(result).elements![index < 0 ? self.length + index : index] = value;
+      r.heap.shadow(result).elements!.set(index < 0 ? self.length + index : index, value);
     }
     return result;
   },
   toSpliced(r, frame, self, run) {
-    if (!frame.args.slice(0, 2).every(isPrimitive)) return run();
-    const origins = elementOrigins(r, self);
+    if (!arePrimitive(frame.args, 0, 2)) return run();
+    const known = elementOrigins(r, self);
     const added = argumentOrigins(r, frame, 2);
-    const result = run();
-    origins.splice(...(frame.args.slice(0, 2) as [number, number]), ...added);
+    const result = run() as unknown[];
+    const start = positionOf(frame.args[0], known.length, 0);
+    const removed = known.length + added.length - result.length;
+    const origins = joined(listOf(known, 0, start), added);
+    append(origins, listOf(known, start + removed));
     setElements(r, result, origins, frame.id);
     return result;
   },
-  slice: parallel,
-  toReversed: parallel,
+  slice(r, frame, self, run) {
+    if (!arePrimitive(frame.args)) return run();
+    const origins = elementOrigins(r, self);
+    const result = run();
+    const start = positionOf(frame.args[0], origins.length, 0);
+    const end = positionOf(frame.args[1], origins.length, origins.length);
+    setElements(r, result, listOf(origins, start, end), frame.id);
+    return result;
+  },
+  toReversed(r, frame, self, run) {
+    const origins = elementOrigins(r, self);
+    const result = run();
+    setElements(r, result, reversed(origins), frame.id);
+    return result;
+  },
   sort: sort(true),
   toSorted: sort(false),
   reduce: reduce(false),
@@ -488,14 +529,14 @@ function arrayFrom(r: Modules, frame: Frame): unknown {
   const { 0: source, 1: callback, 2: thisArg } = frame.args;
   const run = (args: unknown[]): unknown => apply(frame.fn as Method, frame.self, args);
   if (callback !== undefined && typeof callback !== 'function') return run(frame.args);
-  const origins: number[] = [];
+  const origins: number[] = new List();
   const convert = (value: unknown, origin: number, index: number): unknown => {
     if (!callback) {
-      origins.push(origin);
+      origins[origins.length] = origin;
       return value;
     }
     const result = r.invoke(frame, callback, frame.origins![1]!, thisArg, [value, index], [origin, 0]);
-    origins.push(r.o);
+    origins[origins.length] = r.o;
     return result;
   };
   let result: unknown;

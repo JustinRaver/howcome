@@ -1,4 +1,4 @@
-import { Numbers, SafeMap } from './safe.js';
+import { List, Numbers, SafeMap } from './safe.js';
 import type { ImportRecord, ModuleLinks } from '../instrument/index.js';
 import type { Slots } from './heap.js';
 import { shadowOf } from './heap.js';
@@ -6,6 +6,7 @@ import { Iteration } from './iteration.js';
 import { EventKind } from '../trace/kinds.js';
 import { isObject } from './core.js';
 
+const { hasOwn } = Object;
 const { apply } = Reflect;
 
 interface CommonJsModule {
@@ -28,7 +29,7 @@ export interface RecordedModule {
 
 /** Origins that cross file borders through imports, exports, `require` and global variables. */
 export class Modules extends Iteration {
-  readonly modules: RecordedModule[] = [];
+  readonly modules: RecordedModule[] = new List();
   readonly byUrl = new SafeMap<string, RecordedModule>();
   /** Set by the loader hook: where an import of a file leads. */
   resolve: (source: string, parentUrl: string) => string | undefined = () => undefined;
@@ -45,7 +46,8 @@ export class Modules extends Iteration {
       resolved: new SafeMap(),
     };
     this.byUrl.set(url, module);
-    return this.modules.push(module) - 1;
+    this.modules[this.modules.length] = module;
+    return this.modules.length - 1;
   }
 
   /** The counters of a file, which its code increases itself. */
@@ -105,13 +107,12 @@ export class Modules extends Iteration {
       const shadow = isObject(exported) ? shadowOf(exported) : undefined;
       return shadow ? this.slot(shadow, name) : 0;
     }
-    const known = module.exports[name];
-    if (known) return known();
+    const { exports, links } = module;
+    if (hasOwn(exports, name)) return exports[name]!();
     if (name === 'default') return module.defaultOrigin;
-    const passed = module.links.reexports[name];
-    if (passed) return this.importOrigin(module, passed, depth + 1);
-    for (const source of module.links.stars) {
-      const target = this.target(module, source);
+    if (hasOwn(links.reexports, name)) return this.importOrigin(module, links.reexports[name]!, depth + 1);
+    for (let i = 0; i < links.stars.length; i++) {
+      const target = this.target(module, links.stars[i]!);
       const origin = target ? this.exportOrigin(target, name, depth + 1) : 0;
       if (origin) return origin;
     }

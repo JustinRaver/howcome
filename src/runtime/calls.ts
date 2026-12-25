@@ -3,16 +3,17 @@ import { types } from 'node:util';
 import { CallFlag, EventKind, type ThrowWay } from '../trace/kinds.js';
 import { restoreAssertMessage } from './assertions.js';
 import { type EscapedError, type Frame, isObject, NO_TRIGGER } from './core.js';
-import { type Cell, CellState, close, newCell, type Shadow, shadowOf, StepCell } from './heap.js';
-import { SafeMap } from './safe.js';
+import { type Cell, CellState, close, newCell, Origins, type Shadow, shadowOf, StepCell } from './heap.js';
+import { joined, List, listOf, SafeMap, valueIn } from './safe.js';
 import { Literals, type SpreadValues } from './literals.js';
 import { Trust, Trusted } from './trust.js';
 
-const { from: arrayFrom, isArray } = Array;
+const { isArray } = Array;
+const { slice } = Array.prototype;
 const { is: objectIs } = Object;
 
 const { apply, construct } = Reflect;
-const { getPrototypeOf, getOwnPropertyDescriptor, hasOwn } = Object;
+const { getPrototypeOf, hasOwn } = Object;
 
 /**
  * Does the work of a builtin function so that origins move along with the values. It returns what the builtin
@@ -46,7 +47,7 @@ export class Calls extends Literals {
   /** What the running unrecorded call may do. */
   private nativeTrust: Trust = Trust.Keeps;
 
-  private readonly rejected: EscapedError[] = [];
+  private readonly rejected: EscapedError[] = new List();
 
   // Preparing a call
 
@@ -56,12 +57,12 @@ export class Calls extends Literals {
       if (Spread.isSpread(value)) {
         const { values } = value;
         for (let j = 0; j < values.length; j++) {
-          args.push(values[j]);
-          origins.push(value.origins[j] ?? 0);
+          args[args.length] = values[j];
+          origins[origins.length] = value.origins[j] ?? 0;
         }
       } else {
-        args.push(value);
-        origins.push(flat[i + 1] as number);
+        args[args.length] = value;
+        origins[origins.length] = flat[i + 1] as number;
       }
     }
   }
@@ -86,11 +87,16 @@ export class Calls extends Literals {
     if (namesLostCall && isNamed && isLostCall(fn, self, args)) this.notCallable(s, d, fo, 'function');
     this.lookAt(self, args);
     const target = isConstruct ? this.constructorSite(fn as object) : this.siteOf(fn as object);
+    if (target <= 0 && (flags & CallFlag.Callback) !== 0) {
+      // Models read arguments that may be missing, and those of a callback are ordinary lists.
+      args = listOf(args);
+      origins = listOf(origins);
+    }
     const kind = target > 0 ? EventKind.Call : EventKind.NativeCall;
     const isBuiltin = target <= 0 && this.trustIn(this.heap.shadow(fn), fn) !== Trust.Keeps;
     const list = this.list(
       [isBuiltin ? flags | CallFlag.Builtin : flags, so, origins.length],
-      element < 0 ? origins : [...origins, element],
+      element < 0 ? origins : joined(origins, [element]),
     );
     const id = this.log.write(kind, s, d, fo, 0, list, undefined);
     this.log.open(id);
@@ -165,7 +171,7 @@ export class Calls extends Literals {
   }
 
   private notCallable(s: number, d: number, fo: number, what: 'function' | 'constructor'): never {
-    const text = this.sites[s]![3]?.t ?? '(intermediate value)';
+    const text = this.extraOf(s).t ?? '(intermediate value)';
     this.refuse(s, d, fo, typeError(`${text} is not a ${what}`));
   }
 
@@ -179,7 +185,7 @@ export class Calls extends Literals {
     for (let at: object | null = fn; typeof at === 'function'; at = getPrototypeOf(at) as object | null) {
       const site = this.siteOf(at);
       if (site < 0) return at === fn ? -1 : site;
-      const facts = this.sites[site]?.[3]?.f;
+      const facts = this.extraOf(site).f;
       if (!facts?.isClass) return site;
       if (facts.constructorSite) return facts.constructorSite;
     }
@@ -187,8 +193,8 @@ export class Calls extends Literals {
   }
 
   call(s: number, d: number, self: unknown, so: number, fn: unknown, fo: number, flat: unknown[]): Frame {
-    let args: unknown[] = [];
-    let origins: number[] = [];
+    let args: unknown[] = new List();
+    let origins: number[] = new List();
     this.flatten(flat, args, origins);
     if (typeof fn !== 'function' && isApplied(flat)) this.refuse(s, d, fo, thrownBy(fn, args, false));
     let flags = 0;
@@ -197,8 +203,10 @@ export class Calls extends Literals {
       if (fn === functionCall && typeof self === 'function') {
         fn = self;
         fo = so;
-        self = args.shift();
-        so = origins.shift() ?? 0;
+        self = args[0];
+        so = origins[0] ?? 0;
+        args = listOf(args, 1);
+        origins = listOf(origins, 1);
         flags = CallFlag.Unwrapped;
       } else if (fn === functionApply && typeof self === 'function' && this.canUnpack(args[1])) {
         fn = self;
@@ -206,15 +214,15 @@ export class Calls extends Literals {
         self = args[0];
         so = origins[0] ?? 0;
         const list = args[1];
-        origins = list ? this.originsOf(list, origins[1]!, s, d) : [];
-        args = list ? arrayFrom(list) : [];
+        origins = list ? this.originsOf(list, origins[1]!, s, d) : new List();
+        args = list ? listOf(list) : new List();
         flags = CallFlag.Unwrapped;
       } else {
         const bound = typeof fn === 'function' ? shadowOf(fn)?.bound : null;
         if (!bound) break;
         ({ fn, origin: fo, self, selfOrigin: so } = bound);
-        args = [...bound.args, ...args];
-        origins = [...bound.origins, ...origins];
+        args = joined(bound.args, args);
+        origins = joined(bound.origins, origins);
       }
     }
     return this.prepare(s, d, self, so, fn, fo, args, origins, flags);
@@ -227,15 +235,15 @@ export class Calls extends Literals {
   /** Origins of all elements of an array or an `arguments` object. */
   private originsOf(list: unknown[], otherwise: number, s: number, d: number): number[] {
     const shadow = this.heap.shadow(list);
-    const origins: number[] = [];
+    const origins: number[] = new List();
     for (let i = 0; i < list.length; i++)
-      origins.push(hasOwn(list, i) ? this.partOf(list, shadow, i, list[i], otherwise, s, d) : 0);
+      origins[i] = hasOwn(list, i) ? this.partOf(list, shadow, i, list[i], otherwise, s, d) : 0;
     return origins;
   }
 
   create(s: number, d: number, fn: unknown, fo: number, flat: unknown[]): Frame {
-    const args: unknown[] = [];
-    const origins: number[] = [];
+    const args: unknown[] = new List();
+    const origins: number[] = new List();
     this.flatten(flat, args, origins);
     if (isApplied(flat) && !(typeof fn === 'function' && this.canConstruct(fn)))
       this.refuse(s, d, fo, thrownBy(fn, args, true));
@@ -263,14 +271,14 @@ export class Calls extends Literals {
   ): Frame {
     const bound = typeof fn === 'function' ? shadowOf(fn)?.bound : null;
     if (bound) {
-      const all = [...bound.args, ...args];
+      const all = joined(bound.args, args);
       return this.callback(
         caller,
         bound.fn,
         bound.origin,
         bound.self,
         all,
-        [...bound.origins, ...origins],
+        joined(bound.origins, origins),
         element,
       );
     }
@@ -286,7 +294,9 @@ export class Calls extends Literals {
       this.settleObjects(frame, value, moved === 0);
       this.log.finish(id, moved, value);
       if (this.escaped.length) this.settleErrorsSince(id);
-      if (this.rejected.length) this.escaped.push(...this.rejected.splice(0));
+      const { rejected, escaped } = this;
+      for (let i = 0; i < rejected.length; i++) escaped[escaped.length] = rejected[i]!;
+      if (rejected.length) rejected.length = 0;
     } else {
       // The result of an async function or a generator comes later, through its cell.
       const from = frame.construct || frame.cell ? 0 : this.o;
@@ -417,10 +427,11 @@ export class Calls extends Literals {
     frame.trust = trust;
     if (trust !== Trust.Keeps) return;
     const { args, self, id } = frame;
-    const objects: object[] = isObject(self) ? [self] : [];
+    const objects: object[] = new List();
+    if (isObject(self)) objects[0] = self;
     for (let i = 0; i < args.length; i++) {
       const arg = args[i];
-      if (isObject(arg)) objects.push(arg);
+      if (isObject(arg)) objects[objects.length] = arg;
     }
     this.heap.handOver(objects, id);
   }
@@ -428,8 +439,8 @@ export class Calls extends Literals {
   // `super(...)`
 
   superCall(s: number, d: number, flat: unknown[]): Frame {
-    const args: unknown[] = [];
-    const origins: number[] = [];
+    const args: unknown[] = new List();
+    const origins: number[] = new List();
     this.flatten(flat, args, origins);
     const list = this.list([CallFlag.Construct, 0, origins.length], origins);
     const id = this.log.write(EventKind.Call, s, d, 0, 0, list, undefined);
@@ -469,7 +480,7 @@ export class Calls extends Literals {
   /** A class that is not recorded made `value` for a recorded one that extends it. */
   private madeOutside(frame: Frame, value: object): void {
     const prototype = types.isProxy(value) ? null : (getPrototypeOf(value) as object | null);
-    const made = prototype && (getOwnPropertyDescriptor(prototype, 'constructor')?.value as unknown);
+    const made = prototype && valueIn(prototype, 'constructor');
     const trust = isObject(made) ? this.trustOf(made) : Trust.Keeps;
     if (trust === Trust.Keeps) {
       this.heap.epoch++;
@@ -488,7 +499,7 @@ export class Calls extends Literals {
     const frame = this.pending;
     // The fields of a class get their values before its constructor starts, and other functions may run for that.
     this.pending = null;
-    if (frame && (frame.target === s || (frame.target === -1 && !this.sites[s]![3]?.f?.arrow))) {
+    if (frame && (frame.target === s || (frame.target === -1 && !this.extraOf(s).f?.arrow))) {
       this.frame = frame;
       this.entry = frame.id;
       this.receiver = frame.selfOrigin;
@@ -514,19 +525,22 @@ export class Calls extends Literals {
       undefined,
     );
     this.trigger = NO_TRIGGER;
-    this.interrupted.push(this.entry, this.current);
+    this.interrupted[this.depth++] = this.entry;
+    this.interrupted[this.depth++] = this.current;
     return (this.current = this.entry);
   }
 
   /** Entries without a call in recorded code, and what ran before: nobody else can go back to it. */
-  private readonly interrupted: number[] = [];
+  private readonly interrupted: number[] = new List();
+  /** How much of that list is in use. */
+  private depth = 0;
 
   /** The function that began with `entry` ends, or an error left everything that began after `entry`. */
   private leave(entry: number, isEnd: boolean): void {
     const { interrupted } = this;
-    while (interrupted.length > 0 && interrupted[interrupted.length - 2]! >= entry + Number(!isEnd)) {
-      this.current = interrupted.pop()!;
-      interrupted.pop();
+    while (this.depth > 0 && interrupted[this.depth - 2]! >= entry + (isEnd ? 0 : 1)) {
+      this.current = interrupted[this.depth - 1]!;
+      this.depth -= 2;
     }
   }
 
@@ -538,7 +552,15 @@ export class Calls extends Literals {
   param(s: number, position: number, value: unknown): number {
     const { frame, entry } = this;
     if (frame)
-      return this.log.write(EventKind.Param, s, entry, frame.origins![position] ?? 0, entry, position, value);
+      return this.log.write(
+        EventKind.Param,
+        s,
+        entry,
+        originAt(frame.origins!, position),
+        entry,
+        position,
+        value,
+      );
     if (this.setterOrigin !== 0 && objectIs(value, this.setterValue)) {
       return this.log.write(EventKind.Param, s, entry, this.setterOrigin, entry, position, value);
     }
@@ -558,7 +580,7 @@ export class Calls extends Literals {
   restParam(s: number, position: number, value: unknown[]): number {
     const { frame, entry } = this;
     const shadow = this.heap.shadow(value);
-    shadow.elements = frame ? frame.origins!.slice(position) : [];
+    shadow.elements = new Origins(frame ? listOf(frame.origins!, position) : new List());
     if (!frame) shadow.base = this.log.write(EventKind.ForeignParam, s, entry, entry, 0, position, undefined);
     return this.log.write(EventKind.Param, s, entry, 0, entry, position, value);
   }
@@ -566,16 +588,14 @@ export class Calls extends Literals {
   argumentsObject(value: IArguments): number {
     const { frame, entry } = this;
     const shadow = this.heap.shadow(value);
-    if (frame) shadow.elements = frame.origins!.slice();
+    if (frame) shadow.elements = new Origins(listOf(frame.origins!));
     else shadow.base = entry;
     return entry;
   }
 
   /** Arguments behind the named parameters. */
   tail(list: ArrayLike<unknown>, start: number): unknown[] {
-    const rest: unknown[] = [];
-    for (let i = start; i < list.length; i++) rest.push(list[i]);
-    return rest;
+    return apply(slice, list, [start]) as unknown[];
   }
 
   /** For async functions and generators: the place where their results are announced. */
@@ -640,7 +660,7 @@ export class Calls extends Literals {
     value?: unknown,
     b = 0,
   ): number {
-    return this.heap.changed(shadow, this.note(kind, frame, [shadow.id, ...list], more, value, b));
+    return this.heap.changed(shadow, this.note(kind, frame, joined([shadow.id], list), more, value, b));
   }
 
   /** A promise was rejected without a `throw` in recorded code. */
@@ -650,9 +670,13 @@ export class Calls extends Literals {
 
   /** The error of a promise executor is not settled when the constructor returns: it rejects the promise. */
   keepEscaped(error: unknown): void {
-    this.rejected.push({ id: this.thrownAt(error), error });
+    this.rejected[this.rejected.length] = { id: this.thrownAt(error), error };
   }
 }
+
+/** Origin of an argument; 0 when there is none at that position. */
+export const originAt = (origins: readonly number[], position: number): number =>
+  position < origins.length ? origins[position]! : 0;
 
 /** An iterator that a builtin got may have moved on. */
 function notePassed(value: unknown): void {

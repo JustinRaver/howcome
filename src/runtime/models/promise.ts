@@ -3,9 +3,10 @@ import { EventKind, ThrowWay } from '../../trace/kinds.js';
 import { type Frame, isObject } from '../core.js';
 import { type Cell, CellState, close, newCell, newSlots, shadowOf } from '../heap.js';
 import type { Modules } from '../modules.js';
+import { isArray, joined, List, listOf } from '../safe.js';
 import { elementOrigins, setElements } from './array.js';
 
-const { isArray } = Array;
+const { any } = Promise;
 const { apply, construct } = Reflect;
 
 type Callback = (value: unknown) => unknown;
@@ -135,24 +136,26 @@ const originOfInput = (r: Modules, input: unknown, origin: number): number => {
 
 const combineAll: Combine = (r, value, inputs, origins, call) => {
   if (!isArray(value)) return;
-  const known = inputs.map((one, i) => {
-    const origin = originOfInput(r, one, origins[i]!);
-    return r.recalls(origin, value[i]) ? origin : 0;
-  });
+  const known: number[] = new List();
+  for (let i = 0; i < inputs.length; i++) {
+    const origin = originOfInput(r, inputs[i], origins[i]!);
+    known[i] = r.recalls(origin, value[i]) ? origin : 0;
+  }
   setElements(r, value, known, call);
 };
 
 const combineSettled: Combine = (r, value, inputs, origins, call) => {
   if (!isArray(value)) return;
   r.heap.shadow(value).base = call;
-  (value as { status: string }[]).forEach((outcome, i) => {
+  for (let i = 0; i < value.length; i++) {
+    const outcome = value[i] as { status: string };
     const named = newSlots();
     const origin = originOfInput(r, inputs[i], origins[i]!);
     named.value = r.recalls(origin, (outcome as { value?: unknown }).value) ? origin : 0;
     r.heap.shadow(outcome).base = call;
     if (outcome.status === 'fulfilled') r.heap.shadow(outcome).named = named;
     else r.settleError((outcome as unknown as { reason: unknown }).reason);
-  });
+  }
 };
 
 /** Which input of `race` or `any` came first; -1 as long as that is not known. */
@@ -161,8 +164,9 @@ function firstSettled(r: Modules, inputs: unknown[], isAny: boolean): { position
   // Asking an object with a `then` of its own would run that a second time.
   const isThenable = (one: unknown): boolean =>
     isObject(one) && !types.isPromise(one) && (types.isProxy(one) || 'then' in one);
-  if (inputs.some(isThenable)) return first;
-  inputs.forEach((one, i) => {
+  for (let i = 0; i < inputs.length; i++) if (isThenable(inputs[i])) return first;
+  for (let i = 0; i < inputs.length; i++) {
+    const one = inputs[i];
     const won = (): void => {
       if (first.position < 0) first.position = i;
     };
@@ -171,7 +175,7 @@ function firstSettled(r: Modules, inputs: unknown[], isAny: boolean): { position
       else won();
     };
     apply(promiseThen, types.isPromise(one) ? one : resolvePromise(one), [won, lost]);
-  });
+  }
   return first;
 }
 const resolvePromise = Promise.resolve.bind(Promise);
@@ -181,10 +185,10 @@ function combination(r: Modules, frame: Frame, combine: Combine | null): unknown
   const made = apply(frame.fn as Callback, frame.self, frame.args as [unknown]) as object;
   const { 0: inputs } = frame.args;
   if (!r.isPlainArray(inputs)) return made;
-  const list = inputs.slice();
+  const list = listOf(inputs);
   const origins = elementOrigins(r, inputs);
   const cell = newCell(frame.id);
-  const first = combine ? null : firstSettled(r, list, frame.fn === Promise.any);
+  const first = combine ? null : firstSettled(r, list, frame.fn === any);
   cell.settle = (value) => {
     if (combine) return combine(r, value, list, origins, frame.id);
     const position = first!.position;
@@ -205,9 +209,9 @@ function scheduled(r: Modules, frame: Frame, firstArgument: number): unknown {
     r.isLoading = false;
     r.native = 0;
     r.pending = null;
-    return r.invoke(frame, callback, origins![0]!, this, values, origins!.slice(firstArgument));
+    return r.invoke(frame, callback, origins![0]!, this, listOf(values), listOf(origins!, firstArgument));
   };
-  return apply(frame.fn as Callback, frame.self, [later, ...args.slice(1)] as unknown as [unknown]);
+  return apply(frame.fn as Callback, frame.self, joined([later as unknown], listOf(args, 1)) as [unknown]);
 }
 
 export function installPromiseModels(recorder: Modules): void {

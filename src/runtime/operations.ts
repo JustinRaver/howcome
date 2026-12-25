@@ -301,7 +301,7 @@ export class Operations extends Core {
   /* eslint-enable @typescript-eslint/no-explicit-any */
 
   text(s: number, d: number, value: string, origins: number[]): string {
-    if (value.length > LONGEST_STRING) this.log.joined(value, this.sites[s]![3]!.v as string, origins[0]!);
+    if (value.length > LONGEST_STRING) this.log.joined(value, this.extraOf(s).v as string, origins[0]!);
     this.o = this.log.write(EventKind.Text, s, d, 0, 0, this.list([origins.length], origins), value);
     return value;
   }

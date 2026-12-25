@@ -1,4 +1,4 @@
-import { SafeMap } from './safe.js';
+import { List, partOfText, SafeMap } from './safe.js';
 import { type EventKind, Tag } from '../trace/kinds.js';
 import type { StoredString } from '../trace/format.js';
 import type { Heap } from './heap.js';
@@ -13,8 +13,10 @@ const CHUNK_MASK = CHUNK_SIZE - 1;
 
 const LARGE = 1n << 256n;
 /** Decimal digits of a huge number take long to compute, hexadecimal ones do not. */
-const bigIntText = (value: bigint): string =>
-  value < LARGE && value > -LARGE ? String(value) : value.toString(16).replace(/^-?/, '$&0x');
+function bigIntText(value: bigint): string {
+  if (value < LARGE && value > -LARGE) return `${value}`;
+  return value < 0n ? `-0x${(-value).toString(16)}` : `0x${value.toString(16)}`;
+}
 
 /** Longer strings are stored with their beginning only. */
 export const LONGEST_STRING = 4000;
@@ -27,6 +29,14 @@ const MOST_STRINGS = 4_000_000;
 const NOT_STORED = 0;
 /** Long texts that are recognised without reading them, for programs that build several in turns. */
 const RECENT_TEXTS = 8;
+
+/** The number that a text writes like an array position; -1 for other texts. */
+export function positionIn(text: string): number {
+  // Neither a method of texts nor a regular expression: the program can replace what they use.
+  if (text < '0' || text >= ':' || text.length > 10) return -1;
+  const number = +text;
+  return number >= 0 && number % 1 === 0 && `${number}` === text ? number : -1;
+}
 
 export class Chunk {
   readonly kind = new Uint8Array(CHUNK_SIZE);
@@ -41,7 +51,7 @@ export class Chunk {
 
 /** A list of 32-bit integers in blocks, so that growing never copies. Old blocks are dropped with old events. */
 export class IntegerPool {
-  readonly blocks: (Int32Array | null)[] = [];
+  readonly blocks: (Int32Array | null)[] = new List();
   private block = new Int32Array(0);
   private fill = 0;
   private start = -1;
@@ -51,8 +61,8 @@ export class IntegerPool {
   reserve(count: number): number {
     if (this.fill + count > this.block.length) {
       this.block = new Int32Array(max(CHUNK_SIZE, count));
-      this.blocks.push(this.block);
-      this.starts.push((this.start = this.length));
+      this.blocks[this.blocks.length] = this.block;
+      this.starts[this.starts.length] = this.start = this.length;
       this.fill = 0;
     }
     const position = this.start + this.fill;
@@ -61,7 +71,7 @@ export class IntegerPool {
     return position;
   }
 
-  readonly starts: number[] = [];
+  readonly starts: number[] = new List();
 
   /** Writes to a slot of the latest reservation. */
   set(position: number, value: number): void {
@@ -90,11 +100,11 @@ export class IntegerPool {
  * chunk is used again, so memory stays bounded and the most recent events survive.
  */
 export class Log {
-  readonly chunks: Chunk[] = [];
+  readonly chunks: Chunk[] = new List();
   readonly pool = new IntegerPool();
   /** The first one stands for all texts that came after the limit was reached. */
-  readonly strings: StoredString[] = [[0, 0]];
-  private readonly poolStarts: number[] = [];
+  readonly strings: StoredString[] = new List();
+  private readonly poolStarts: number[] = new List();
   private readonly stringIds = new SafeMap<string, number>();
   private stringCharacters = 0;
   private chunk = new Chunk();
@@ -110,8 +120,9 @@ export class Log {
     private readonly mostStrings = MOST_STRINGS,
     private readonly mostCharacters = MOST_STRING_CHARACTERS,
   ) {
-    this.chunks.push(this.chunk);
-    this.poolStarts.push(0);
+    this.strings[NOT_STORED] = [0, 0];
+    this.chunks[0] = this.chunk;
+    this.poolStarts[0] = 0;
   }
 
   get nextId(): number {
@@ -160,7 +171,7 @@ export class Log {
     const number = this.base >> CHUNK_BITS;
     if (number < this.maxChunks) {
       this.chunk = new Chunk();
-      this.chunks.push(this.chunk);
+      this.chunks[number] = this.chunk;
     } else {
       this.chunk = this.chunks[number % this.maxChunks]!;
       this.firstId = this.base - (this.maxChunks - 1) * CHUNK_SIZE;
@@ -322,8 +333,10 @@ export class Log {
     let id = this.stringIds.get(text);
     if (id === undefined) {
       if (this.strings.length >= this.mostStrings) return NOT_STORED;
-      if (text.length > this.mostKept) return this.keepLong(text, this.string(text.slice(0, this.mostKept)));
-      id = this.strings.push(text) - 1;
+      if (text.length > this.mostKept)
+        return this.keepLong(text, this.string(partOfText(text, 0, this.mostKept)));
+      id = this.strings.length;
+      this.strings[id] = text;
       this.stringIds.set(text, id);
       this.stringCharacters += text.length;
     }
@@ -350,7 +363,7 @@ export class Log {
       const known = this.recent[i]!;
       if (known.length === text.length && known === text) return this.recentIds[i]!;
     }
-    return this.keepLong(text, this.string(text.slice(0, this.mostKept)));
+    return this.keepLong(text, this.string(partOfText(text, 0, this.mostKept)));
   }
 
   private keepLong(text: string, start: number): number {
@@ -358,7 +371,8 @@ export class Log {
     let id = this.longIds.get(key);
     if (id === undefined) {
       if (this.strings.length >= this.mostStrings) return NOT_STORED;
-      id = this.strings.push([start, text.length]) - 1;
+      id = this.strings.length;
+      this.strings[id] = [start, text.length];
       this.longIds.set(key, id);
     }
     this.recent[this.next] = text;
@@ -373,11 +387,11 @@ export class Log {
     if (chunk?.tag[origin & CHUNK_MASK] !== Tag.String) return;
     const rest = this.strings[chunk.value[origin & CHUNK_MASK]!]!;
     if (typeof rest === 'string' || rest[1] <= LONGEST_STRING) return;
-    let [start] = rest;
+    let start = rest[0];
     if (first !== '') {
       let beginning = this.strings[start]!;
       while (typeof beginning !== 'string') beginning = this.strings[beginning[0]]!;
-      start = this.string((first + beginning).slice(0, this.mostKept));
+      start = this.string(partOfText(first + beginning, 0, this.mostKept));
     }
     this.keepLong(text, start);
   }
@@ -388,9 +402,9 @@ export class Log {
       if (key >= 0 && key < 0x7ffffffe && key === (key | 0)) return -(key + 1);
       return this.string(String(key));
     }
-    if (typeof key === 'symbol') return this.string(`[${String(key.description ?? '')}]`);
+    if (typeof key === 'symbol') return this.string(`[${key.description ?? ''}]`);
     if (typeof key !== 'string') return this.string(String(key));
-    if (key.length < 10 && /^(0|[1-9]\d*)$/.test(key)) return -(Number(key) + 1);
-    return this.string(key);
+    const position = key.length < 10 ? positionIn(key) : -1;
+    return position >= 0 ? -(position + 1) : this.string(key);
   }
 }

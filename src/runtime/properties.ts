@@ -3,7 +3,9 @@ import { AssignmentEffect, ChangeReason, EventKind, ObjectKind } from '../trace/
 import { isObject, NO_TRIGGER } from './core.js';
 import { nameKey, RECORDER_CODE, withRoom } from './messages.js';
 import { env, newSlots, type Shadow, shadowOf } from './heap.js';
+import { positionIn } from './log.js';
 import { Operations } from './operations.js';
+import { Origins } from './shadow.js';
 
 const { floor } = Math;
 const { is: objectIs } = Object;
@@ -17,7 +19,7 @@ export type Loose = Record<PropertyKey, unknown>;
 /** What an assignment has done to the property. */
 function effectOf(object: object, key: PropertyKey, value: unknown): AssignmentEffect {
   const descriptor = getOwnPropertyDescriptor(object, key);
-  if (descriptor && 'value' in descriptor) {
+  if (descriptor && hasOwn(descriptor, 'value')) {
     if (objectIs(descriptor.value, value)) return AssignmentEffect.Stored;
     // `process.env`, typed arrays and the length of arrays convert what they get; other properties keep their value or take it.
     const converts =
@@ -29,7 +31,8 @@ function effectOf(object: object, key: PropertyKey, value: unknown): AssignmentE
   for (let at: object | null = object; at !== null; at = getPrototypeOf(at) as object | null) {
     if (types.isProxy(at)) return AssignmentEffect.Proxy;
     const found = getOwnPropertyDescriptor(at, key);
-    if (found) return found.set ? AssignmentEffect.Setter : AssignmentEffect.Ignored;
+    if (found)
+      return !hasOwn(found, 'value') && found.set ? AssignmentEffect.Setter : AssignmentEffect.Ignored;
   }
   return AssignmentEffect.Ignored;
 }
@@ -51,10 +54,8 @@ const isIndex = (key: PropertyKey): key is number =>
 /** Array positions as numbers, also when they are written as strings. */
 function normal(key: PropertyKey): PropertyKey {
   if (typeof key !== 'string') return key;
-  const code = key.charCodeAt(0);
-  if (code < 48 || code > 57 || key.length > 10) return key;
-  const number = Number(key);
-  return String(number) === key ? number : key;
+  const position = positionIn(key);
+  return position >= 0 ? position : key;
 }
 
 /** Property access. The origin of every property value is kept beside the object, in its shadow. */
@@ -67,7 +68,7 @@ export class Properties extends Operations {
 
   /** Origin of an own property as far as it is known. It always gave exactly the value of the property. */
   slot(shadow: Shadow, key: PropertyKey): number {
-    if (shadow.elements !== null && isIndex(key)) return shadow.elements[key] ?? 0;
+    if (shadow.elements !== null && isIndex(key)) return shadow.elements.get(key);
     return shadow.named?.[key] ?? shadow.shared?.[key] ?? 0;
   }
 
@@ -76,12 +77,12 @@ export class Properties extends Operations {
     if (isArray(object)) {
       const position = normal(key);
       if (isIndex(position)) {
-        this.elementsOf(object, shadow)[position] = origin;
+        this.elementsOf(object, shadow).set(position, origin);
         this.resized(object, shadow);
         return;
       }
       if (key === 'length') {
-        this.elementsOf(object, shadow).length = object.length;
+        this.elementsOf(object, shadow).resize(object.length);
         this.resized(object, shadow);
       }
     }
@@ -90,15 +91,15 @@ export class Properties extends Operations {
 
   /** Another origin for a property that stays the same. */
   private replaceSlot(shadow: Shadow, key: PropertyKey, origin: number): void {
-    if (shadow.elements !== null && isIndex(key)) shadow.elements[key] = origin;
+    if (shadow.elements !== null && isIndex(key)) shadow.elements.set(key, origin);
     else (shadow.named ??= newSlots())[key] = origin;
   }
 
   /** Origins of array elements, for a change. Elements without one come from `base`. */
-  elementsOf(array: unknown[], shadow: Shadow): (number | undefined)[] {
+  elementsOf(array: unknown[], shadow: Shadow): Origins {
     if (shadow.elements === null) {
-      shadow.elements = [];
-      shadow.elements.length = array.length;
+      shadow.elements = new Origins();
+      shadow.elements.resize(array.length);
     }
     return shadow.elements;
   }
@@ -142,7 +143,7 @@ export class Properties extends Operations {
     }
     const name = key as PropertyKey;
     const descriptor = getOwnPropertyDescriptor(object, name);
-    if (!descriptor || !('value' in descriptor)) {
+    if (!descriptor || !hasOwn(descriptor, 'value')) {
       // A getter that somebody has defined: what it gives is told when it runs.
       this.replaceSlot(shadow, normal(name), 0);
       return;
@@ -209,7 +210,7 @@ export class Properties extends Operations {
     if (own !== 0 && this.recalls(own, value)) return own;
     const descriptor = getOwnPropertyDescriptor(object, key);
     // What a getter gives is not kept in the property.
-    if (!descriptor || !('value' in descriptor)) return this.carried(0, value, s, d, container);
+    if (!descriptor || !hasOwn(descriptor, 'value')) return this.carried(0, value, s, d, container);
     const from = own > 0 && this.fits(own, value) ? own : shadow.base || container;
     if (from > 0) this.inherit(from, value);
     const list = this.list([shadow.id, this.log.key(key), 0, 0]);
@@ -222,7 +223,7 @@ export class Properties extends Operations {
       : this.log.write(EventKind.Part, s, d, from, 0, list, value);
     if (!isArray(object) || shadow.elements !== null || !isIndex(position)) {
       this.replaceSlot(shadow, position, part);
-    } else this.elementsOf(object, shadow)[position] = part;
+    } else this.elementsOf(object, shadow).set(position, part);
     return part;
   }
 

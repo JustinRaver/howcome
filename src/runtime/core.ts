@@ -1,12 +1,19 @@
 import { types } from 'node:util';
-import { FUNCTION_MARK, type LiteralValue, type Site, SiteKind } from '../instrument/sites.js';
+import {
+  FUNCTION_MARK,
+  type LiteralValue,
+  type Site,
+  type SiteExtra,
+  SiteKind,
+} from '../instrument/sites.js';
 import { EventKind, ThrowWay } from '../trace/kinds.js';
 import { Heap, shadowOf, siteOfFunction } from './heap.js';
 import type { Log } from './log.js';
 import { OVERFLOW_MESSAGE } from './messages.js';
+import { define, hasText, List, valueIn, withPart } from './safe.js';
 import type { Trust } from './trust.js';
 
-const { defineProperty, is: objectIs } = Object;
+const { create, hasOwn, is: objectIs, setPrototypeOf } = Object;
 
 /** One call that is being prepared or running. */
 export interface Frame {
@@ -38,6 +45,8 @@ export interface EscapedError {
   error: unknown;
 }
 
+const NO_EXTRA = create(null) as SiteExtra;
+
 /** Nothing is running that starts functions by itself. */
 export const NO_TRIGGER = -1;
 
@@ -60,7 +69,7 @@ export class Core {
   readonly heap: Heap;
   readonly log: Log;
   /** Site id → site. Files add their sites when they are loaded. */
-  readonly sites: Site[] = [];
+  readonly sites: Site[] = new List();
 
   /** The innermost running call of unrecorded code, 0 when recorded code runs. */
   native = 0;
@@ -73,16 +82,35 @@ export class Core {
   /** Decision of the running property access or operator, for getters and conversions that it starts. */
   trigger = NO_TRIGGER;
   /** Errors that left the recorded code and were not caught by it. */
-  readonly escaped: EscapedError[] = [];
+  readonly escaped: EscapedError[] = new List();
   /** The latest errors that unrecorded code caught: a test runner may have reported them. */
-  readonly swallowed: EscapedError[] = [];
-  private readonly thrownPrimitives: EscapedError[] = [];
+  readonly swallowed: EscapedError[] = new List();
+  private readonly thrownPrimitives: EscapedError[] = new List();
 
   constructor(maxChunks: number) {
     this.heap = new Heap(maxChunks);
     this.log = this.heap.log;
     this.heap.compare.recalls = (origin, value) => this.recalls(origin, value);
-    this.sites.push([SiteKind.Module, 0, 0]);
+    this.sites[0] = [SiteKind.Module, 0, 0];
+  }
+
+  /** Adds the sites of a file. What is not told about them must not be found on `Object.prototype` instead. */
+  addSites(sites: readonly Site[]): void {
+    for (let i = 0; i < sites.length; i++) {
+      const site = sites[i]!;
+      this.sites[this.sites.length] = site;
+      const extra = site.length > 3 ? site[3]! : NO_EXTRA;
+      if (extra === NO_EXTRA) continue;
+      setPrototypeOf(extra, null);
+      if (hasOwn(extra, 'f')) setPrototypeOf(extra.f, null);
+      if (isObject(extra.v)) setPrototypeOf(extra.v, null);
+    }
+  }
+
+  /** What the source tells at a site. */
+  protected extraOf(siteId: number): SiteExtra {
+    const site = this.sites[siteId];
+    return site !== undefined && site.length > 3 ? site[3]! : NO_EXTRA;
   }
 
   /** A statement that is not recorded has run. */
@@ -109,7 +137,7 @@ export class Core {
 
   /** The value that a static origin stands for, or `undefined` when the source does not tell it. */
   private literal(origin: number): LiteralValue | undefined {
-    return this.sites[-origin]?.[3]?.v;
+    return this.extraOf(-origin).v;
   }
 
   /** Whether the origin can belong to the value. Only a value that was changed behind our back fails this. */
@@ -123,10 +151,10 @@ export class Core {
   /** Whether the origin is certain to have given exactly this value. */
   recalls(origin: number, value: unknown): boolean {
     if (origin > 0) return this.log.recalls(origin, value);
-    const [kind, , , extra] = this.sites[-origin] ?? [];
+    const kind = this.sites[-origin]?.[0];
     if (kind === SiteKind.Function || kind === SiteKind.Class)
       return typeof value === 'function' && this.siteOf(value) === -origin;
-    const literal = extra?.v;
+    const literal = this.literal(origin);
     if (literal === undefined || origin === 0) return false;
     if (typeof literal !== 'object' || literal === null) return objectIs(literal, value);
     if ('u' in literal) return value === undefined;
@@ -159,25 +187,13 @@ export class Core {
   /** The engine puts the text of functions into some messages, and that text is not what the program contains. */
   restoreMessage(error: unknown): void {
     if (!types.isNativeError(error) && !isDOMException(error)) return;
-    const message = isDOMException(error)
-      ? error.message
-      : (getOwnPropertyDescriptor(error, 'message')?.value as unknown);
-    if (typeof message !== 'string' || !message.includes(FUNCTION_MARK)) return;
+    const message = isDOMException(error) ? error.message : valueIn(error, 'message');
+    if (typeof message !== 'string' || !hasText(message, FUNCTION_MARK)) return;
     const original = this.originalText(message);
     const { stack } = error;
-    const replace = (name: string, value: string): void =>
-      void defineProperty(error, name, {
-        value,
-        writable: true,
-        configurable: true,
-        enumerable: false,
-      });
+    const replace = (name: string, value: string): void => define(error, name, value, false);
     replace('message', original);
-    if (typeof stack === 'string')
-      replace(
-        'stack',
-        stack.replace(message, () => original),
-      );
+    if (typeof stack === 'string') replace('stack', withPart(stack, message, original));
   }
 
   protected throws(
@@ -194,8 +210,8 @@ export class Core {
       const shadow = this.heap.shadow(error);
       shadow.thrown = id;
       shadow.thrownSite = site;
-    } else this.thrownPrimitives.push({ id, error });
-    this.escaped.push({ id, error });
+    } else this.thrownPrimitives[this.thrownPrimitives.length] = { id, error };
+    this.escaped[this.escaped.length] = { id, error };
     return id;
   }
 
@@ -244,7 +260,8 @@ export class Core {
   /** Unrecorded code returned normally, so it dealt with all errors that were thrown while it ran. */
   protected settleErrorsSince(id: number): void {
     const { escaped, swallowed } = this;
-    while (escaped.length && escaped[escaped.length - 1]!.id > id) swallowed.push(escaped.pop()!);
+    while (escaped.length && escaped[escaped.length - 1]!.id > id)
+      swallowed[swallowed.length] = escaped.pop()!;
     if (swallowed.length > 100) swallowed.splice(0, 50);
   }
 }
@@ -255,7 +272,6 @@ function forget(errors: EscapedError[], error: unknown): void {
 
 export { isObject };
 
-const { getOwnPropertyDescriptor } = Object;
 const Exception = typeof DOMException === 'undefined' ? null : DOMException;
 const isDOMException = (error: unknown): error is DOMException =>
   Exception !== null && isObject(error) && !types.isProxy(error) && error instanceof Exception;

@@ -1,8 +1,8 @@
 import { types } from 'node:util';
 import { CallFlag, EventKind } from '../../trace/kinds.js';
 import type { Frame } from '../core.js';
-import { eachEntry, isArray, SafeMap, SafeWeakMap } from '../safe.js';
-import { type EntryOrigins, newCell, newSlots, type Shadow, shadowOf, StepCell } from '../heap.js';
+import { eachEntry, isArray, listOf, SafeMap, SafeWeakMap } from '../safe.js';
+import { type EntryOrigins, newCell, newSlots, Origins, type Shadow, shadowOf, StepCell } from '../heap.js';
 import type { Modules } from '../modules.js';
 import { elementOrigins, otherType } from './array.js';
 
@@ -24,6 +24,8 @@ const { get: sizeOfMap } = getOwnPropertyDescriptor(Map.prototype, 'size')!;
 const { get: sizeOfSet } = getOwnPropertyDescriptor(Set.prototype, 'size')!;
 const { keys: keysOfMap, has: hasKey } = Map.prototype;
 const { keys: keysOfSet, has: hasMember } = Set.prototype;
+const { next: nextOfMap } = getPrototypeOf(new Map().keys()) as { next: Method };
+const { next: nextOfSet } = getPrototypeOf(new Set().keys()) as { next: Method };
 
 /** The collection has another number of entries now. */
 function resized(shadow: Shadow, self: unknown): void {
@@ -149,7 +151,7 @@ const iteratorModel =
     // Runs beside the iterator of the program, so it also meets entries that are added or deleted on the way.
     const keys = apply(isMap ? keysOfMap : keysOfSet, frame.self, []) as Iterator<unknown>;
     r.heap.shadow(result).cell = new StepCell((value) => {
-      const { value: key } = keys.next();
+      const { value: key } = apply(isMap ? nextOfMap : nextOfSet, keys, []) as { value: unknown };
       const known = shadow.entries?.get(key);
       if (what !== 'entries') {
         const origin = known?.[what === 'keys' ? 'key' : 'value'] ?? 0;
@@ -158,7 +160,7 @@ const iteratorModel =
       if (isArray(value)) {
         const of = r.heap.shadow(value);
         of.base = shadow.base || frame.id;
-        if (known) of.elements = [known.key, isMap ? known.value : known.key];
+        if (known) of.elements = new Origins(listOf([known.key, isMap ? known.value : known.key]));
       }
       return 0;
     });
@@ -197,14 +199,16 @@ function construction(r: Modules, frame: Frame, isMap: boolean): unknown {
   const entries = entriesOf(shadow);
   if (r.isPlainArray(source)) {
     const origins = elementOrigins(r, source);
-    source.forEach((element, i) => {
+    for (let i = 0; i < source.length; i++) {
+      if (!(i in source)) continue;
+      const element = source[i];
       if (!isMap) {
         if (!entries.get(element)) entries.set(element, { key: origins[i]!, value: origins[i]! });
       } else if (r.isPlainArray(element)) {
-        const [key = 0, value = 0] = elementOrigins(r, element);
-        entries.set(element[0], { key, value });
+        const known = elementOrigins(r, element);
+        entries.set(element[0], { key: known[0] ?? 0, value: known[1] ?? 0 });
       }
-    });
+    }
   } else if (typeof source === 'object' && source !== null) {
     const from = shadowOf(source)?.entries;
     if (from && (types.isMap(source) || types.isSet(source)))
