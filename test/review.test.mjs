@@ -50,7 +50,7 @@ for (const [name, handled] of Object.entries({
   told(
     `${name} that is handled is not why the run failed`,
     `${handled}\nprocess.exitCode = 1;`,
-    [['why', /no recorded failure/]],
+    [['why', /ended with code 1, but howcome saw no error that came out of it/]],
     { run: 'main.mjs' },
   );
 

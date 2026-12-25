@@ -128,6 +128,24 @@ export class Investigation {
     return { question: 'why did it fail', summary, steps, remarks: this.remarks() };
   }
 
+  /** For a program that failed without an error: where it caught the last one, or where it ended itself. */
+  ending(): { error: string | null; place: string } | null {
+    const { trace } = this;
+    let found = 0;
+    for (let id = trace.end - 1; id >= trace.first && !found; id--) {
+      const isExit = trace.kind(id) === EventKind.NativeCall && trace.extra(id).t === 'process.exit';
+      if (isExit || trace.kind(id) === EventKind.Catch) found = id;
+    }
+    // `process.exit` in a `catch` block: the error is the reason.
+    let reason = found;
+    while (trace.has(reason) && trace.kind(reason) !== EventKind.Catch) reason = trace.decision(reason);
+    if (trace.has(reason)) found = reason;
+    const place = found ? this.explainer.place(found) : null;
+    if (!place) return null;
+    const error = trace.kind(found) === EventKind.Catch ? this.notes.format.origin(found, found) : null;
+    return { error, place: `${this.rows.path(place.file)}:${place.line}` };
+  }
+
   event(id: number): Answer {
     if (!this.trace.has(id)) throw new NoAnswer(`There is no event #${id} in the last run.`);
     const steps = this.rows.rows([id], this.lines);
