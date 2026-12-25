@@ -1,7 +1,6 @@
-import type { Binding, Node } from '../instrument/scope.js';
-import type { TraceFile } from '../trace/format.js';
 import { EventKind } from '../trace/kinds.js';
 import { type Graph, lastBefore } from './graph.js';
+import { ASSIGNS } from './variables.js';
 import { Ways } from './ways.js';
 
 /** An assignment that threw away a newer value, because it was calculated from an older one. */
@@ -20,24 +19,12 @@ interface Version {
 
 /** A search for the older value ends here, without an answer. */
 const MOST_VISITED = 500;
-/** So many stores of other calls with a variable of the same name are passed over. */
-const MOST_PASSED = 50;
-/** `count++` and `total += price` have no other event when the target is a variable. */
-const ASSIGNS = new Set<EventKind>([EventKind.Assign, EventKind.Operation, EventKind.Pick]);
-const STORES = new Set<EventKind>([
-  ...ASSIGNS,
-  EventKind.Param,
-  EventKind.ForeignParam,
-  EventKind.Item,
-  EventKind.Catch,
-]);
 
 /**
  * Finds lost updates: one call reads a variable or a property, another one changes it, and then the first one stores
  * what it calculated from the value that it had read.
  */
 export class Updates {
-  private readonly sitesOf = new Map<TraceFile, Map<Binding, number[]>>();
   private readonly found = new Map<number, StaleUpdate | null>();
 
   constructor(private readonly graph: Graph) {}
@@ -64,13 +51,26 @@ export class Updates {
     const version = isWrite ? this.propertyVersion(id) : this.variableVersion(id);
     // A function that sets a variable aside and puts it back later does so on purpose.
     if (!version || this.callOf(version.replaced) === this.callOf(id)) return null;
-    const older = this.olderSource(id, version);
+    const older = this.olderSource(id, version, this.taskOf(id, version.replaced));
     return older === 0 ? null : { replaced: version.replaced, older };
   }
 
   /** The recorded call that an event belongs to; 0 for the code of a file. */
   private callOf(id: number): number {
     return this.graph.callAround(this.graph.trace.decision(id));
+  }
+
+  /**
+   * The call around an event that did all of its work: `add` and not `write` when `add` has called a function `write`.
+   * It is the outermost one that has nothing to do with another event.
+   */
+  private taskOf(id: number, other: number): number {
+    let task = this.callOf(id);
+    for (;;) {
+      const next = task > 0 ? this.callOf(task) : 0;
+      if (next <= 0 || this.isInside(other, next)) return task;
+      task = next;
+    }
   }
 
   private propertyVersion(id: number): Version | null {
@@ -103,7 +103,7 @@ export class Updates {
   }
 
   private variableVersion(id: number): Version | null {
-    const { trace, omissions } = this.graph;
+    const { trace, variables } = this.graph;
     if (!ASSIGNS.has(trace.kind(id))) return null;
     const file = trace.fileOfSite(trace.siteId(id));
     if (!file) return null;
@@ -113,50 +113,18 @@ export class Updates {
     const name = source.boundName(trace.siteId(id));
     const binding = name && source.bindings.get(name);
     if (!binding) return null;
-    const scope: Node = binding.scope.node;
-    const home = omissions.homeOf(id, source, scope);
-    if (home === null) return null;
-    const sites = this.storesIn(file).get(binding) ?? [];
-    const isStore = (at: number): boolean =>
-      sites.includes(trace.siteId(at)) &&
-      (at < 0 || (STORES.has(trace.kind(at)) && omissions.homeOf(at, source, scope) === home));
-    let replaced = 0;
-    for (const site of sites) {
-      const events = this.graph.eventsAt(site);
-      let passed = 0;
-      for (let i = lastBefore(events, id); i >= 0 && events[i]! > replaced; i--) {
-        if (isStore(events[i]!)) replaced = events[i]!;
-        else if (++passed > MOST_PASSED) return null;
-      }
-    }
-    if (replaced === 0) return null;
-    return { replaced, isOlder: (at) => at < replaced && isStore(at) };
-  }
-
-  /** The places in a file that give a value to each variable. */
-  storesIn(file: TraceFile): Map<Binding, number[]> {
-    let sites = this.sitesOf.get(file);
-    if (sites) return sites;
-    this.sitesOf.set(file, (sites = new Map()));
-    const source = this.graph.source(file);
-    for (let i = 0; i < file.sites.length; i++) {
-      const name = source.boundName(file.siteBase + i);
-      const binding = name && source.bindings.get(name);
-      if (!binding) continue;
-      const known = sites.get(binding);
-      if (known) known.push(file.siteBase + i);
-      else sites.set(binding, [file.siteBase + i]);
-    }
-    return sites;
+    const home = variables.homeOf(id, source, binding.scope.node);
+    const replaced = variables.storeBefore(id, binding, source);
+    if (home === null || !replaced) return null;
+    return { replaced, isOlder: (at) => at < replaced && variables.isStore(at, binding, source, home) };
   }
 
   /**
-   * The older version that the call of an event calculated its value from; 0 when there is none, when the value also
+   * The older version that a call calculated the value of an event from; 0 when there is none, when the value also
    * comes from the version that it replaces, or when the search takes too long.
    */
-  private olderSource(id: number, { replaced, isOlder }: Version): number {
+  private olderSource(id: number, { replaced, isOlder }: Version, call: number): number {
     const { trace } = this.graph;
-    const call = this.callOf(id);
     const seen = new Set<string>();
     const open = [{ at: id, isCalculated: false, isOwn: true }];
     let older = 0;

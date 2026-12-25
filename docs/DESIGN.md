@@ -75,6 +75,8 @@ find a value, a **decision** edge to the reason why the code ran. Two kinds of e
 - **Omissions.** A condition can be the cause because it was false: `if (vip) rate = 0.1;` explains why `rate` is
   still 0. For a value that was read, howcome looks at the decisions between its definition and its use whose
   other branch would have changed that variable or property. (The literature calls this potential dependence.)
+  `if (extra[key]) result[key] = extra[key];` is about another property each time, so howcome looks up what `key` and
+  `result` held when the condition ran (`src/answer/variables.ts`).
 
 The transitive closure of these edges is the _full slice_. It is large, so an answer shows only a part of it:
 
@@ -101,7 +103,7 @@ also state that the object was not changed.
 **Sentences.** The text next to a step is made in two stages: `src/answer/notes.ts` collects a _fact_, a kind with its
 values, and `src/answer/facts.ts` turns it into words. This is what makes the sentences testable.
 `bench/truth/sentences` generates programs with builtins, unrecorded packages, rejected promises, missing properties,
-callbacks and skipped conditions. One copy runs under howcome. The other is rewritten by a small separate instrumenter
+callbacks, classes, async tasks and skipped conditions. One copy runs under howcome. The other is rewritten by a small separate instrumenter
 that shares no code with the recorder and notes what happened at each place. Then every fact is compared with these
 notes. A second mode keeps so few events that the old ones are dropped.
 
@@ -131,7 +133,7 @@ What an answer can miss:
   condition in front of it.
 - **Skipped effects behind a method or a callback.** For a condition that was false, howcome knows what the skipped code
   would have changed: directly, or in a local function that it calls by name. It does not look into methods
-  (`this.update()`) or into callbacks that never ran.
+  (`this.update()`) or into callbacks that never ran, and it does not calculate a key such as `names[i + 1]`.
 - **An exception that did not happen.** `assert.throws` is understood. The older pattern of a `throw` after the call that
   should have failed leads to that `throw` only.
 - **Implicit conversions.** `a == b` with objects calls `valueOf` or `toString`; that these were found on the object is

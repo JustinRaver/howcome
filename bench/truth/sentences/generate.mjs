@@ -576,6 +576,153 @@ export function sentences(seed) {
     },
   };
 
+  /** What people write every day: names from a list, helper functions around a value, a test that does not wait. */
+  const everyday = {
+    merge: () => {
+      const [from, base] = [make.object(), make.object()];
+      const target = fresh('merged');
+      const isOther = chance(0.3);
+      const names = pick([
+        `Object.keys(${from})`,
+        `['${key()}', '${key()}', '${key()}', '${key()}']`,
+        `[${int(3)}, '${key()}', '${key()}']`,
+      ]);
+      const test = pick([`${from}[k]`, `${from}[k] !== undefined`, `k !== '${key()}'`, `!${from}[k]`]);
+      const store = `${target}[k] = ${pick([`${from}[k]`, number(), 'k'])};`;
+      const body = pick([
+        `if (${test}) ${store}`,
+        `{ if (${test}) { ${store} } else { ${target}.other = 1; } }`,
+        `{ if (${test}) continue; ${store} }`,
+        `{ const name = k; if (${test}) ${target}[name] = 2; }`,
+        `{ if (${test}) { k = '${key()}'; ${store} } }`,
+      ]);
+      const isChanged = body.includes(`k = '`);
+      const loop = pick([
+        `for (${isChanged ? 'let' : 'const'} k of ${names}) ${body}`,
+        `for (${isChanged ? 'let' : 'const'} k in ${from}) ${body}`,
+        `${names}.forEach((k) => { ${body.replace('continue;', 'return;').replace(/^\{(.*)\}$/, '$1')} });`,
+      ]);
+      const copy = pick([`{ ...${base} }`, `{ a: 1, id: 2, port: 3 }`]);
+      if (isOther) {
+        // The same code for several objects.
+        const fill = fresh('f');
+        line(`function ${fill}(${target}) {`);
+        line(`  ${loop}`);
+        line(`  return ${target};`);
+        line('}');
+        const all = [define('object', `${fill}(${copy})`), define('object', `${fill}({ b: 1, name: 2 })`)];
+        for (const one of all) for (let i = 0; i < 2; i++) define('any', `${one}.${key()}`);
+        return;
+      }
+      line(`const ${target} = ${copy};`);
+      line(loop);
+      for (let i = 0; i < 4; i++) define('any', pick([`${target}.${key()}`, `${target}['${key()}']`]));
+    },
+    places: () => {
+      const list = fresh('places');
+      line(`const ${list} = [${int(9)}, ${int(9)}, ${int(9)}, ${int(9)}];`);
+      line(
+        pick([
+          `for (let i = 0; i < ${1 + int(4)}; i++) if (${list}[i] > ${int(9)}) ${list}[i] = 0;`,
+          `for (const i of [0, 2, 3]) { if (${list}[i] < ${int(9)}) ${list}[i] = 0; }`,
+        ]),
+      );
+      for (let i = 0; i < 3; i++) define('any', `${list}[${int(4)}]`);
+    },
+    /** Functions that the rounds of a loop have made run after it, each with the values of its own round. */
+    closures: () => {
+      const [from, target, places, all] = [make.object(), fresh('merged'), fresh('places'), fresh('all')];
+      line(`const ${target} = { a: 1, id: 2, port: 3 };`);
+      line(`const ${places} = [${int(9)}, ${int(9)}, ${int(9)}];`);
+      line(`const ${all} = [];`);
+      const three = [key(), key(), key()];
+      const names = `['${three.join(`', '`)}']`;
+      const test = pick([`${from}[k]`, `!${from}[k]`, `k !== '${pick(three)}'`]);
+      const store = `if (${test}) ${target}[k] = ${number()};`;
+      const place = `if (${places}[i] > ${int(6)}) ${places}[i] = 0;`;
+      // The function has a name, because an answer shows the code of one without a name.
+      const keep = (body) => `function act() { ${body} } ${all}.push(act);`;
+      line(
+        pick([
+          `for (const k of ${names}) { ${keep(store)} }`,
+          `${names}.forEach((k) => { ${keep(store)} });`,
+          `${names}.forEach((k, i) => { ${keep(`${store} ${place}`)} });`,
+          `for (let i = 0; i < 3; i++) { ${keep(place)} }`,
+          `for (let i = 0; i < 3; i++) { const k = ${names}[i]; ${keep(store)} }`,
+        ]),
+      );
+      line(pick([`for (const run of ${all}) run();`, `${all}.reverse().forEach((run) => run());`]));
+      for (const name of three) define('any', `${target}.${name}`);
+      define('any', `${places}[${int(3)}]`);
+    },
+    /** The same code for several objects and lists. */
+    fill: () => {
+      const [fill, spare] = [fresh('f'), make.object()];
+      const [first, second] = [key(), key()];
+      const test = () => `p ${pick(['<', '>', '!==', '==='])} ${int(9)}`;
+      line(`function ${fill}(target, list, p) {`);
+      line(`  if (${test()}) target.${first} = p;`);
+      line(`  if (${test()}) list.push(p);`);
+      if (chance(0.4)) line(`  if (${test()}) { target = ${spare}; target.${second} = p; }`);
+      if (chance(0.4)) line(`  if (${test()}) return;`);
+      line(`  target.${second} = -p;`);
+      line('}');
+      const all = [0, 1].map(() => ({ target: make.object(), list: define('list', '[]') }));
+      for (let i = 0; i < 5; i++) {
+        const { target, list } = pick(all);
+        line(`${fill}(${target}, ${list}, ${int(9)});`);
+      }
+      for (const { target, list } of all)
+        for (const code of [`${target}.${first}`, `${target}.${second}`, `${list}.length`, `${list}[0]`])
+          define('any', code);
+    },
+    instances: () => {
+      const name = `Box${++count}`;
+      const test = () => `p ${pick(['<', '>', '!==', '==='])} ${int(9)}`;
+      line(`class ${name} {`);
+      line(`  constructor(p) { this.v = p; this.all = []; this.inner = { w: p }; }`);
+      line(`  put(p) { if (${test()}) this.v = p; }`);
+      line(`  add(p) { if (${test()}) return; this.all.push(p); }`);
+      line(`  deep(p) { [p].forEach((x) => { if (${test()}) this.inner.w = x; }); }`);
+      line('}');
+      const all = [0, 1].map(() => define('object', `new ${name}(${int(9)})`));
+      for (let i = 0; i < 6; i++) line(`${pick(all)}.${pick(['put', 'add', 'deep'])}(${int(9)});`);
+      for (const one of all)
+        for (const path of ['v', 'all.length', 'all[0]', 'inner.w']) define('any', `${one}.${path}`);
+    },
+    /** `own` is another number for each task, and `instrument.mjs` sees all functions with the same one as one. */
+    helpers: () => {
+      const [shared, take, put, task] = [fresh('shared'), fresh('f'), fresh('f'), fresh('f')];
+      const wait = () => pick(['await null;', 'await null;', 'await null; await null;', '']);
+      line(`const ${shared} = { n: ${int(9)} };`);
+      line(`const ${take} = async (own) => { ${wait()} return ${shared}.n; };`);
+      const isSum = chance(0.8);
+      const value = isSum ? 'sum' : 'kept';
+      line(`const ${put} = async (own, ${value}) => { ${wait()} ${shared}.n = ${value}; };`);
+      const next = isSum ? pick([`before + p`, `before * 2 - p`, `Math.max(before, p)`]) : 'before';
+      const inner = chance(0.3) ? fresh('f') : null;
+      if (inner) line(`async function ${inner}(p, own) { return ${take}(own); }`);
+      line(`async function ${task}(p, own) {`);
+      line(`  const before = await ${inner ? `${inner}(p, own)` : `${take}(own)`};`);
+      line(`  ${wait()}`);
+      line(`  await ${put}(own, ${next});`);
+      if (chance(0.3)) line(`  await ${put}(own, ${isSum ? `${next} + 1` : next});`);
+      line('}');
+      const calls = Array.from({ length: 1 + int(3) }, () => `${task}(${int(9)}, ${++count})`);
+      line(`Promise.all([${calls.join(', ')}]);`);
+    },
+    test: () => {
+      const [assert, shared] = [fresh('assert'), fresh('shared')];
+      line(`const ${assert} = require('node:assert');`);
+      line(`const ${shared} = { n: ${int(9)} };`);
+      line(
+        `[${int(9)}, ${int(9)}].forEach(async (p) => { ${pick(['await null;', ''])} ${shared}.n += p; });`,
+      );
+      caught(`${assert}.${pick(['equal', 'strictEqual'])}(${shared}.n, ${int(20)})`);
+      caught(`${assert}.deepStrictEqual(${shared}, { n: ${int(20)} })`);
+    },
+  };
+
   for (const first of [make.object, make.nested, make.list, make.number, make.map]) first();
   const groups = [make, properties, properties, change, outside, outside, calls, calls, flow, flow, waiting];
   for (let i = 0; i < 22; i++) pick(Object.values(pick(groups)))();
@@ -591,5 +738,8 @@ export function sentences(seed) {
   define('any', `${date}.${pick(local)}`);
   line(`${pick(['function*', 'async function*'])} steps() { yield 1; }`);
   define('any', pick(['steps()', '[1].values()', `[steps(), ${int(3)}]`, 'new Set([2]).values()']));
+  random = randomFrom(seed ^ 0x3c6ef372);
+  everyday.merge();
+  for (const one of Object.values(everyday)) one();
   return lines.join('\n');
 }

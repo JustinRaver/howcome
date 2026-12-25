@@ -175,7 +175,8 @@ export class RowBuilder {
       // `reject(error)` is told as the end of the promise; what the call itself returned does not matter.
       if (rejecting.has(id)) continue;
       if (this.isWrittenTo(id, here)) continue;
-      if (cause.isAdded || this.isRedundant(id, here) || this.tellsMessage(id, causes)) continue;
+      const isRedundant = cause.edge?.skips === undefined && this.isRedundant(id, here);
+      if (cause.isAdded || isRedundant || this.tellsMessage(id, causes)) continue;
       // A call that is on the line for its value and as the caller of another line is told once.
       if (
         cause.edge?.mode === 'run' &&
@@ -308,10 +309,22 @@ export class RowBuilder {
     const fact = root ?? this.notes.fact(id);
     if (edge.kind !== 'omission') return fact;
     const { skips } = edge;
+    const decision = this.comparisonOf(id) ?? fact;
     if (skips === undefined || skips === SKIPPED_THROW)
-      return { kind: 'skipped', decision: fact, what: skips ?? null, isAgain: false };
+      return { kind: 'skipped', decision: skips ? decision : fact, what: skips ?? null, isAgain: false };
     const isAgain = this.rounds.changed(id, skips, parent?.id ?? 0);
-    return { kind: 'skipped', decision: fact, what: isAgain === null ? null : skips, isAgain: !!isAgain };
+    return { kind: 'skipped', decision, what: isAgain === null ? null : skips, isAgain: !!isAgain };
+  }
+
+  /** "3 > 5 is false" tells more than "the condition is false". */
+  private comparisonOf(branch: number): Fact | null {
+    const { trace } = this.graph;
+    const from = trace.kind(branch) === EventKind.Branch ? trace.a(branch) : 0;
+    if (from <= 0 || !trace.has(from) || trace.kind(from) !== EventKind.Operation) return null;
+    const fact = this.notes.fact(from);
+    const tag = trace.value(from)?.tag;
+    const isComparison = tag === Tag.True || tag === Tag.False;
+    return isComparison && (fact.kind === 'binary' || fact.kind === 'unary') ? fact : null;
   }
 
   /** For an exception, the first row names the value that broke the operation. */

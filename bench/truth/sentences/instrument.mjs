@@ -61,7 +61,7 @@ export function instrument(source, name) {
     const usesIt =
       node.type === 'UpdateExpression' ||
       node.operator !== '=' ||
-      /(shared\S*|before) \+|\$\{shared/.test(right);
+      /(shared\S*|before) \+|\$\{shared|^sum$/.test(right);
     const line = source.slice(0, node.start).split('\n').length;
     return `__o.store(__f, ${at(node)}, __v_${target.split('.')[0]}, ${line}, ${usesIt}`;
   };
@@ -81,32 +81,58 @@ export function instrument(source, name) {
     const head = source.slice(node.start, node.params[0]?.start ?? node.body.start);
     const params = node.params.map((param) => around(param)).join(', ');
     const middle = node.params.length ? source.slice(node.params.at(-1).end, node.body.start) : '';
+    // Functions that work for the same task have the same map.
+    const isShared = node.params.some((param) => param.type === 'Identifier' && param.name === 'own');
+    const frame = isShared ? '__o.frameOf(own)' : 'new Map()';
     const body =
       node.body.type === 'BlockStatement'
-        ? `{ const __f = new Map(); ${parameters(node)}; ${node.body.body.map((child) => go(child, node.body)).join('\n')} }`
+        ? `{ const __f = ${frame}; ${parameters(node)}; ${node.body.body.map((child) => go(child, node.body)).join('\n')} }`
         : `(${parameters(node)}, __o.value(${at(node.body)}, 'return', ${go(node.body)}))`;
     return head + params + middle + body;
   }
 
-  /** What the statements of an arm would change, for the claim that they did not. */
-  function targets(node) {
-    const statements = node?.type === 'BlockStatement' ? node.body : node ? [node] : [];
-    return statements.flatMap(({ type, expression }) => {
-      if (type !== 'ExpressionStatement') return [];
-      if (expression.type === 'AssignmentExpression') {
-        const { left } = expression;
-        if (left.type === 'Identifier') return `{ name: '${left.name}' }`;
-        if (left.type === 'MemberExpression' && left.object.type === 'Identifier' && !left.computed)
-          return `{ name: '${left.property.name}', object: ${left.object.name} }`;
+  const JUMPS = /^(Break|Continue|Return)Statement$/;
+  /** `user`, `this` or `user.id`, which can be read once more without any effect. */
+  const isPath = (node) =>
+    node.type === 'Identifier' ||
+    node.type === 'ThisExpression' ||
+    (node.type === 'MemberExpression' && !node.computed && isPath(node.object));
+  /**
+   * What some statements would change, for the claim that they did not. `changed` are the variables that they have
+   * set before, whose values at the decision say nothing.
+   */
+  function targets(statements, changed = new Set()) {
+    const isKnown = (node) =>
+      node.type === 'Literal' || (isPath(node) && !changed.has(text(node).split('.')[0]));
+    return statements.flatMap((node) => {
+      if (!node) return [];
+      if (node.type === 'BlockStatement') return targets(node.body, changed);
+      if (node.type === 'IfStatement') return targets([node.consequent, node.alternate], changed);
+      if (node.type !== 'ExpressionStatement') return [];
+      const { expression } = node;
+      const target = expression.type === 'LogicalExpression' ? expression.right : expression;
+      if (target.type === 'AssignmentExpression') {
+        const { left } = target;
+        if (left.type === 'Identifier') {
+          changed.add(left.name);
+          return `{ name: '${left.name}' }`;
+        }
+        if (left.type !== 'MemberExpression' || !isKnown(left.object)) return [];
+        if (left.computed && !isKnown(left.property)) return [];
+        const name = left.computed ? text(left.property) : quoted(left.property.name);
+        return `{ name: String(${name}), object: ${text(left.object)} }`;
       }
-      if (
-        expression.type === 'CallExpression' &&
-        expression.callee.type === 'MemberExpression' &&
-        expression.callee.object.type === 'Identifier'
-      )
-        return `{ name: '${expression.callee.object.name}', contents: ${expression.callee.object.name} }`;
-      return [];
+      if (target.type !== 'CallExpression' || target.callee.type !== 'MemberExpression') return [];
+      const { object } = target.callee;
+      if (!isKnown(object)) return [];
+      const name = object.type === 'MemberExpression' ? object.property.name : text(object);
+      return `{ name: '${name}', contents: ${text(object)} }`;
     });
+  }
+  /** The statements that do not run when one arm of a decision runs. */
+  function skippedBy(arm, other, rest) {
+    const last = arm?.type === 'BlockStatement' ? arm.body.at(-1) : arm;
+    return targets([other, ...(last && JUMPS.test(last.type) ? rest : [])]);
   }
 
   function call(node) {
@@ -225,7 +251,11 @@ export function instrument(source, name) {
       case 'ThrowStatement':
         return `throw __o.value(${at(node)}, 'throw', ${go(node.argument)});`;
       case 'IfStatement': {
-        const skipped = `() => [[${targets(node.consequent)}], [${targets(node.alternate)}]]`;
+        const list = parent?.type === 'BlockStatement' ? parent.body : [];
+        const rest = list.slice(list.indexOf(node) + 1);
+        const { consequent, alternate } = node;
+        const [yes, no] = [skippedBy(alternate, consequent, rest), skippedBy(consequent, alternate, rest)];
+        const skipped = `() => [[${yes}], [${no}]]`;
         const other = node.alternate ? ` else ${go(node.alternate)}` : '';
         return `if (__o.decide(${at(node)}, ${go(node.test)}, ${skipped})) ${go(node.consequent)}${other}`;
       }

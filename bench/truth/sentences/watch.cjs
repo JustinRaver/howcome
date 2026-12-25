@@ -71,6 +71,8 @@ const MUTATORS = new Set([
   'delete',
   'add',
 ]);
+/** A function that these get is an element and no callback. */
+const TAKES_VALUES = new Set(['push', 'unshift', 'fill', 'includes', 'indexOf', 'lastIndexOf', 'concat']);
 const BYTES_PROTOTYPE = Object.getPrototypeOf(Uint8Array.prototype);
 const sizeOf = (object) => (Array.isArray(object) || types.isTypedArray(object) ? object.length : -1);
 
@@ -111,7 +113,7 @@ globalThis.__watch = (file) => {
     const isBuiltinArray =
       sizeOf(self) >= 0 && (fn === Array.prototype[method] || fn === BYTES_PROTOTYPE[method]);
     let given = args;
-    if (isBuiltinArray && typeof args[0] === 'function') {
+    if (isBuiltinArray && typeof args[0] === 'function' && !TAKES_VALUES.has(method)) {
       const [test] = args;
       const isReduce = /reduce/.test(callee);
       const watched = function (...got) {
@@ -181,6 +183,8 @@ globalThis.__watch = (file) => {
     return result;
   };
 
+  /** Number of a task → the versions that it read last. */
+  const frames = new Map();
   /** Everything that was changed, so that a loop can tell what happened in its rounds. */
   const changes = [];
   const changesSince = (start) => [...new Set(changes.slice(start).map((one) => JSON.stringify(one)))];
@@ -264,6 +268,10 @@ globalThis.__watch = (file) => {
       const versions = { latest: { value, line, frame } };
       records.versions.push(versions);
       return versions;
+    },
+    frameOf(task) {
+      if (!frames.has(task)) frames.set(task, new Map());
+      return frames.get(task);
     },
     seen(frame, versions, value) {
       frame.set(versions, versions.latest);

@@ -165,6 +165,14 @@ function quotedApart(a: string, b: string): [string, string] {
     `"${start > 0 ? '…' : ''}${shorten(name.slice(start), MOST_OF_NAME - Number(start > 0))}"`;
   return [part(a), part(b)];
 }
+const isPosition = (key: string): boolean => /^\d+$/.test(key);
+/** A variable or a property in the middle of a sentence. */
+const named = (key: string): string =>
+  isPosition(key)
+    ? `element ${key}`
+    : /^#?[\p{ID_Start}$_][\p{ID_Continue}$]*$/u.test(key)
+      ? key
+      : quote(key);
 const counted = (count: number, name: string): string => `${count} ${name}${count === 1 ? '' : 's'}`;
 /** As many names as there is place for; an object can have very many. */
 function quoted(names: string[]): string {
@@ -236,7 +244,7 @@ export function say(fact: Fact): string {
     case 'part':
       // From an unknown place inside of the object: the step before tells more.
       if (fact.key === '') return '';
-      return `${/^\d+$/.test(fact.key) ? `element ${fact.key}` : quote(fact.key)} is ${fact.value}`;
+      return `${isPosition(fact.key) ? named(fact.key) : quote(fact.key)} is ${fact.value}`;
     case 'called':
       if (fact.isNew) return `${/^super/.test(fact.text) ? '' : 'new '}${fact.text}`;
       return fact.outcome === 'returned' ? `${fact.text} returned ${fact.value}` : ended(fact);
@@ -335,7 +343,7 @@ export function say(fact: Fact): string {
       if (fact.what === null) return text;
       return fact.what === SKIPPED_THROW
         ? `${text}, so nothing was thrown here`
-        : `${text}, so ${fact.what || 'the value'} was not changed ${fact.isAgain ? 'again' : 'here'}`;
+        : `${text}, so ${fact.what ? named(fact.what) : 'the value'} was not changed ${fact.isAgain ? 'again' : 'here'}`;
     }
   }
 }

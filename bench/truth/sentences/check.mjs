@@ -276,7 +276,8 @@ function claims(fact, id, matcher, stated) {
       const reads = Object.entries(matcher.records.at).flatMap(([place, all]) =>
         place.endsWith(' get') ? all : [],
       );
-      const ofText = (text) => reads.filter((read) => read.text === text && read.id !== 0);
+      const ofText = (text) =>
+        reads.filter((read) => read.text.replaceAll("'", '"') === text && read.id !== 0);
       const isTrue = ofText(fact.name).some((one) =>
         ofText(fact.other).some(
           (other) => one.id === other.id && (one.object !== other.object || one.key !== other.key),
@@ -407,7 +408,8 @@ function claims(fact, id, matcher, stated) {
       return [[isTrue ? 'made there' : `${fact.what} is ${fact.value} through ${fact.call}`, 'made there']];
     }
     case 'skipped': {
-      const own = claims(fact.decision, id, matcher, stated) ?? [];
+      const isComparison = kind === EventKind.Branch && /^(binary|unary)$/.test(fact.decision.kind);
+      const own = claims(fact.decision, isComparison ? trace.a(id) : id, matcher, stated) ?? [];
       if (fact.what === null) return own;
       const isOwn = kind === EventKind.Branch || kind === EventKind.ItemsEnd;
       const branch = isOwn ? record : matcher.recordOf(trace.b(id));
@@ -650,7 +652,7 @@ function checkCalls({ trace, investigation, file, records }, seed, source, found
     if (outcome !== 'returned') continue;
     const said = investigation.at(file, { path: file.path, line, column: null }, null).summary;
     // What a callback on the line stores is a subject of its own.
-    if (/=>/.test(code) && /^[\w.]+ is /.test(said)) continue;
+    if (/=>/.test(code) && /^[\w.]+(\[\w+\])? is /.test(said)) continue;
     const times = calls.length > 1 ? ` (the last of ${calls.length} values)` : '';
     const isPrint = /^console\./.test(code.trim());
     found.sentences['headline of a call'] = (found.sentences['headline of a call'] ?? 0) + 1;
