@@ -1,7 +1,10 @@
 # JSON output
 
-`--json` works with every question. The JSON goes to standard output. After a recorded run that fails, the same JSON
-goes to standard error, because standard output belongs to the program.
+`--json` works with every question. The JSON goes to standard output.
+
+When a command is recorded, both outputs belong to the program. `howcome --json=why.json node app.js` writes the
+explanation of a failure to the file `why.json` instead of printing it. The file is not written when the program ends
+well, so remove an old one first. `--json` without a file is a usage error there.
 
 Fields are only added within a major version, never renamed or removed.
 
@@ -9,7 +12,7 @@ Fields are only added within a major version, never renamed or removed.
 
 ```jsonc
 {
-  "question": "why",
+  "question": "why did it fail", // the question in words, for example "why shop.js:16"
   "summary": "TypeError: Cannot read properties of undefined (reading 'price')",
   "error": { "name": "TypeError", "message": "Cannot read …" }, // only for a failure
   "steps": [
@@ -19,16 +22,22 @@ Fields are only added within a major version, never renamed or removed.
       "line": 16, // lines and columns count from 1
       "column": 24,
       "code": "console.log(findRate(region).price);",
+      "codeStart": 23, // where in `code` the part begins that the step is about, counted from 0
       "notes": ["findRate(region) is undefined"], // what happened there, with values
       "rank": 1, // 1 for the most important line of the answer
       "relation": "start", // how this step belongs to the answer, see below
     },
   ],
+  "process": 1, // only when several processes were recorded: which one the answer is about, from 1
   "remarks": ["The run had …"], // limits of this answer: dropped events, files that were not recorded
 }
 ```
 
-The first step is the place that was asked about. The other steps are its causes; the most important ones come first.
+The first step is the place that was asked about. The other steps are its causes, and each of them comes after the
+step that led to it. To see the most important ones first, sort by `rank`.
+
+Each process numbers its events on its own. When an answer has a `process`, name it in the next question:
+`howcome why '#41' --process 1`.
 
 | `relation` | The step                                                                         |
 | ---------- | -------------------------------------------------------------------------------- |
@@ -47,7 +56,10 @@ The first step is the place that was asked about. The other steps are its causes
   "question": "values shop.js:8 step",
   "summary": "3 values",
   "count": 3, // all values; at most 50 are listed without --all
-  "values": [{ "event": 52, "line": 8, "code": "for (const step of [1, 2, 3]) {", "value": "1" }],
+  "process": 1, // as above
+  "values": [
+    { "event": 52, "line": 8, "code": "for (const step of [1, 2, 3]) {", "expression": "step", "value": "1" },
+  ],
   "remarks": [],
 }
 ```

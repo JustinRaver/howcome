@@ -1,9 +1,11 @@
 import type { Trust } from './trust.js';
 
+const { create } = Object;
+
 /** Origins of the named properties of an object. No prototype, so every key is safe. */
 export type Slots = Record<PropertyKey, number>;
 const SlotTable = function () {} as unknown as new () => Slots;
-SlotTable.prototype = Object.create(null) as object;
+SlotTable.prototype = create(null) as object;
 export const newSlots = (): Slots => new SlotTable();
 
 /** Where the result of a promise, or the values handed out by a generator, come from. */

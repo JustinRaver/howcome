@@ -9,6 +9,10 @@ import {
 } from 'node:fs';
 import { join } from 'node:path';
 
+const { isArray } = Array;
+const { parse, stringify } = JSON;
+const { isInteger } = Number;
+
 const FOLDER = '.howcome';
 const RESULT = 'result.json';
 /** What a process has loaded while it runs. It is replaced by the trace when the process ends. */
@@ -29,7 +33,7 @@ export interface RunResult {
 }
 
 export const writeResult = (folder: string, result: RunResult): void =>
-  writeFileSync(join(folder, RESULT), JSON.stringify(result));
+  writeFileSync(join(folder, RESULT), stringify(result));
 
 /** Null when howcome was stopped before the command ended, or when the file is damaged. */
 export function readResult(folder: string): RunResult | null {
@@ -39,12 +43,12 @@ export function readResult(folder: string): RunResult | null {
 const isResult = (value: unknown): value is RunResult =>
   typeof value === 'object' &&
   value !== null &&
-  Array.isArray((value as RunResult).command) &&
-  Number.isInteger((value as RunResult).exitCode);
+  isArray((value as RunResult).command) &&
+  isInteger((value as RunResult).exitCode);
 
 function readJson<T>(path: string, isValid: (value: unknown) => value is T): T | null {
   try {
-    const value: unknown = JSON.parse(readFileSync(path, 'utf8'));
+    const value: unknown = parse(readFileSync(path, 'utf8'));
     return isValid(value) ? value : null;
   } catch {
     return null;
@@ -89,6 +93,6 @@ function isAlive(id: string): boolean {
 
 /** The recording before stays, but a question about it must say that a later command was not recorded. */
 export function noteSkipped(root: string, result: RunResult): void {
-  if (existsSync(lastRun(root))) writeFileSync(skippedFile(root), JSON.stringify(result));
+  if (existsSync(lastRun(root))) writeFileSync(skippedFile(root), stringify(result));
 }
 export const readSkipped = (root: string): RunResult | null => readJson(skippedFile(root), isResult);

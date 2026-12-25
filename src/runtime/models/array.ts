@@ -7,6 +7,11 @@ import type { Modules } from '../modules.js';
 import { isArray, SafeMap } from '../safe.js';
 import { Trust } from '../trust.js';
 
+const { from: listFrom } = Array;
+const { max, min, trunc } = Math;
+const { entries: objectEntries } = Object;
+const { apply, construct } = Reflect;
+
 type Method = (...args: unknown[]) => unknown;
 type ArrayModel = (r: Modules, frame: Frame, self: unknown[], run: (args?: unknown[]) => unknown) => unknown;
 
@@ -110,7 +115,7 @@ class Reordering {
     });
   }
   take(values: unknown[]): number[] {
-    return Array.from(values, (value) => this.byValue.get(value)?.shift() ?? 0);
+    return listFrom(values, (value) => this.byValue.get(value)?.shift() ?? 0);
   }
 }
 
@@ -195,7 +200,7 @@ const parallel: ArrayModel = (r, frame, self, run) => {
   if (!frame.args.every(isPrimitive)) return run();
   const origins = elementOrigins(r, self);
   const result = run();
-  setElements(r, result, Reflect.apply(frame.fn as Method, origins, frame.args) as number[], frame.id);
+  setElements(r, result, apply(frame.fn as Method, origins, frame.args) as number[], frame.id);
   return result;
 };
 
@@ -302,8 +307,8 @@ const models: Record<string, ArrayModel> = {
     const { length } = self;
     const result = run() as unknown[];
     const removed = result.length;
-    const wanted = Math.trunc(Number(frame.args[0])) || 0;
-    const start = wanted < 0 ? Math.max(length + wanted, 0) : Math.min(wanted, length);
+    const wanted = trunc(Number(frame.args[0])) || 0;
+    const start = wanted < 0 ? max(length + wanted, 0) : min(wanted, length);
     setElements(r, result, known.slice(start, start + removed), frame.id);
     elements.splice(start, removed, ...added);
     if (removed || added.length) inserted(r, frame, self, start, removed, added);
@@ -312,7 +317,7 @@ const models: Record<string, ArrayModel> = {
   at(r, frame, self, run) {
     const result = run();
     if (!isPrimitive(frame.args[0])) return result;
-    const wanted = Math.trunc(Number(frame.args[0])) || 0;
+    const wanted = trunc(Number(frame.args[0])) || 0;
     const index = wanted < 0 ? self.length + wanted : wanted;
     if (index >= 0 && index < self.length)
       r.moved = r.elementOrigin(self, r.heap.shadow(self), index, result, frame.site, frame.id);
@@ -373,7 +378,7 @@ const models: Record<string, ArrayModel> = {
     if (!frame.args.every(isPrimitive)) return unmodelled(r, frame, run);
     const origins = exactOrigins(r, frame, self);
     const result = run();
-    refilled(r, frame, self, Reflect.apply(frame.fn as Method, origins, frame.args) as number[]);
+    refilled(r, frame, self, apply(frame.fn as Method, origins, frame.args) as number[]);
     r.moved = frame.selfOrigin;
     return result;
   },
@@ -389,7 +394,7 @@ const models: Record<string, ArrayModel> = {
     const result = run();
     if (isPrimitive(frame.args[0])) setElements(r, result, origins.with(Number(frame.args[0]), 0), frame.id);
     if (isPrimitive(frame.args[0]) && isArray(result)) {
-      const index = Math.trunc(Number(frame.args[0])) || 0;
+      const index = trunc(Number(frame.args[0])) || 0;
       const value = r.carried(frame.origins![1] ?? 0, frame.args[1], frame.site, frame.id);
       r.heap.shadow(result).elements![index < 0 ? self.length + index : index] = value;
     }
@@ -424,12 +429,12 @@ const models: Record<string, ArrayModel> = {
 
 export function installArrayModels(recorder: Modules): void {
   const prototype = Array.prototype as unknown as Record<string, Method>;
-  for (const [name, model] of Object.entries(models)) {
+  for (const [name, model] of objectEntries(models)) {
     const builtin = prototype[name];
     if (!builtin) continue;
     recorder.models.set(builtin, (_r, frame) => {
       const { self } = frame;
-      const run = (args = frame.args): unknown => Reflect.apply(builtin, self, args);
+      const run = (args = frame.args): unknown => apply(builtin, self, args);
       // Array-likes and proxies keep the plain builtin.
       if (!isArray(self) || recorder.isProxy(self) || shadowOf(self)?.hasAccessors)
         return unmodelled(recorder, frame, run);
@@ -438,12 +443,12 @@ export function installArrayModels(recorder: Modules): void {
   }
   recorder.models.set(Array.from, (_r, frame) => arrayFrom(recorder, frame));
   recorder.models.set(Array.of, (_r, frame) => {
-    const result = Reflect.apply(frame.fn as Method, frame.self, frame.args) as unknown[];
+    const result = apply(frame.fn as Method, frame.self, frame.args) as unknown[];
     setElements(recorder, result, argumentOrigins(recorder, frame), frame.id);
     return result;
   });
   const construction: Model = (_r, frame) => {
-    const result = Reflect.construct(frame.fn as ArrayConstructor, frame.args) as unknown[];
+    const result = construct(frame.fn as ArrayConstructor, frame.args) as unknown[];
     if (frame.args.length !== 1 || typeof frame.args[0] !== 'number')
       setElements(recorder, result, argumentOrigins(recorder, frame), frame.id);
     else recorder.elementsOf(result, recorder.heap.shadow(result));
@@ -455,7 +460,7 @@ export function installArrayModels(recorder: Modules): void {
 
 function arrayFrom(r: Modules, frame: Frame): unknown {
   const { 0: source, 1: callback, 2: thisArg } = frame.args;
-  const run = (args: unknown[]): unknown => Reflect.apply(frame.fn as Method, frame.self, args);
+  const run = (args: unknown[]): unknown => apply(frame.fn as Method, frame.self, args);
   if (callback !== undefined && typeof callback !== 'function') return run(frame.args);
   const origins: number[] = [];
   const convert = (value: unknown, origin: number, index: number): unknown => {

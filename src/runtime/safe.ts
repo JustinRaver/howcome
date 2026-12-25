@@ -1,3 +1,5 @@
+const { setPrototypeOf } = Object;
+const { defineProperty, getOwnPropertyDescriptor, ownKeys } = Reflect;
 type AnyClass = new (...args: never[]) => object;
 
 /**
@@ -6,12 +8,12 @@ type AnyClass = new (...args: never[]) => object;
  */
 function protect<T extends AnyClass>(builtin: T): T {
   const copy = class extends (builtin as unknown as new () => object) {};
-  for (const key of Reflect.ownKeys(builtin.prototype as object)) {
+  for (const key of ownKeys(builtin.prototype as object)) {
     if (key === 'constructor') continue;
-    const descriptor = Reflect.getOwnPropertyDescriptor(builtin.prototype as object, key)!;
-    Reflect.defineProperty(copy.prototype, key, descriptor);
+    const descriptor = getOwnPropertyDescriptor(builtin.prototype as object, key)!;
+    defineProperty(copy.prototype, key, descriptor);
   }
-  Object.setPrototypeOf(copy.prototype, null);
+  setPrototypeOf(copy.prototype, null);
   return copy as unknown as T;
 }
 

@@ -1,7 +1,8 @@
 # How howcome works
 
-howcome records a run and then answers questions from the recording alone. Every line of an answer is a recorded event,
-and every step follows an edge from an event to an event that it used.
+howcome records a run and then answers questions from the recording alone. Every value in an answer was observed while the
+program ran. A step follows an edge from an event to an event that it used, or it names a condition that kept something
+from happening.
 
 ## Recording
 
@@ -119,10 +120,19 @@ What an answer can miss:
 
 Where a program can notice the recorder:
 
-- It runs slower, so tests that measure time can fail, and calls use more of the stack.
+- It runs slower, so tests that measure time can fail.
+- Calls use more of the stack: a simple recursion gets about 3,900 levels deep instead of 10,300. A program that
+  recurses deeper than that fails with "Maximum call stack size exceeded" only when it is recorded. howcome cannot raise
+  the limit, because Node does not take `--stack-size` from `NODE_OPTIONS`; `howcome node --stack-size=3000 app.js` does.
 - `Error.stackTraceLimit` starts at 60 instead of 10, because frames of the recorder are removed from stack traces
-  afterwards. Programs that read `CallSite` objects themselves see the frames. Functions without a name appear as
-  `<anonymous>`.
+  afterwards. Programs that read `CallSite` objects themselves see the frames.
+- Places in error messages have the right file and line. The column can be another one inside the same expression, and
+  after `extends` with a value on several lines the line can be a later one.
+- A `TypeError` that quotes the code can quote it in other words, for example `(intermediate value).id is not a function`
+  instead of `nothing.id is not a function`. This happens in nested spreads and conditions, in patterns, and for objects
+  that are not iterable. The type of the error is always the same.
+- When a program dies of an error from inside a builtin, such as `JSON.parse`, the lines in front of the error show the
+  call in the program instead of a place inside Node. `bench/behaviour` compares random programs in these points.
 - The cases of test262 below.
 
 ## What changes in test262

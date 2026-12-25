@@ -1,10 +1,13 @@
 import { types } from 'node:util';
-import { compileFunction } from 'node:vm';
 import { AssignmentEffect, ChangeReason, EventKind, ObjectKind } from '../trace/kinds.js';
 import { isObject, NO_TRIGGER } from './core.js';
-import { withRoom } from './messages.js';
+import { RECORDER_CODE, withRoom } from './messages.js';
 import { newSlots, type Shadow, shadowOf } from './heap.js';
 import { Operations } from './operations.js';
+
+const { floor } = Math;
+const { is: objectIs } = Object;
+const { ownKeys } = Reflect;
 
 const { getPrototypeOf, getOwnPropertyDescriptor, hasOwn } = Object;
 const { isArray } = Array;
@@ -15,7 +18,7 @@ export type Loose = Record<PropertyKey, unknown>;
 function effectOf(object: object, key: PropertyKey, value: unknown): AssignmentEffect {
   const descriptor = getOwnPropertyDescriptor(object, key);
   if (descriptor && 'value' in descriptor) {
-    if (Object.is(descriptor.value, value)) return AssignmentEffect.Stored;
+    if (objectIs(descriptor.value, value)) return AssignmentEffect.Stored;
     // Typed arrays and the length of arrays convert what they get; other properties keep their value or take it.
     const converts = key === 'length' ? isArray(object) : types.isTypedArray(object) && isIndex(normal(key));
     return converts && descriptor.writable ? AssignmentEffect.Converted : AssignmentEffect.Ignored;
@@ -28,22 +31,19 @@ function effectOf(object: object, key: PropertyKey, value: unknown): AssignmentE
   return AssignmentEffect.Ignored;
 }
 
-/** The file name lets these frames be left out of stack traces like those of the rest of the recorder. */
-const sloppy = { filename: import.meta.url };
-
 /** Assignments of code without "use strict" fail silently, so they have to run in such code. */
-const assignSloppily = compileFunction('o[k]=v', ['o', 'k', 'v'], sloppy) as (
+const assignSloppily = new Function('o', 'k', 'v', `o[k]=v${RECORDER_CODE}`) as (
   o: unknown,
   k: PropertyKey,
   v: unknown,
 ) => void;
-const deleteSloppily = compileFunction('return delete o[k]', ['o', 'k'], sloppy) as (
+const deleteSloppily = new Function('o', 'k', `return delete o[k]${RECORDER_CODE}`) as (
   o: unknown,
   k: PropertyKey,
 ) => boolean;
 
 const isIndex = (key: PropertyKey): key is number =>
-  typeof key === 'number' && key >= 0 && key < 0xffffffff && Math.floor(key) === key;
+  typeof key === 'number' && key >= 0 && key < 0xffffffff && floor(key) === key;
 
 /** Array positions as numbers, also when they are written as strings. */
 function normal(key: PropertyKey): PropertyKey {
@@ -282,7 +282,7 @@ export class Properties extends Operations {
   /** The conversion of a computed key to a property key, which must happen only once. */
   key(key: unknown): PropertyKey {
     if (typeof key === 'number' || typeof key === 'string' || typeof key === 'symbol') return key;
-    return Reflect.ownKeys({ [key as string]: 0 })[0]!;
+    return ownKeys({ [key as string]: 0 })[0]!;
   }
 
   keyOf(object: unknown, key: unknown): unknown {
@@ -438,7 +438,9 @@ export class Properties extends Operations {
     }
     const name = this.key(key);
     if (isObject(object)) this.heap.see(object);
-    const existed = isObject(object) && !this.isProxy(object) && hasOwn(object, name);
+    // Exports cannot be deleted, and asking for one that has no value yet is an error.
+    const canDelete = isObject(object) && !this.isProxy(object) && !types.isModuleNamespaceObject(object);
+    const existed = canDelete && hasOwn(object, name);
     const done = sloppy ? deleteSloppily(object, name) : delete (object as Loose)[name];
     if (isObject(object) && done && existed) {
       const shadow = this.heap.shadow(object);

@@ -5,6 +5,9 @@ import { type Cell, newCell, newSlots, shadowOf } from '../heap.js';
 import type { Modules } from '../modules.js';
 import { elementOrigins, setElements } from './array.js';
 
+const { isArray } = Array;
+const { apply, construct } = Reflect;
+
 type Callback = (value: unknown) => unknown;
 const promiseThen = Promise.prototype.then;
 
@@ -26,8 +29,8 @@ function runLater(r: Modules, frame: Frame, position: number, value: unknown, or
 
 function attach(r: Modules, frame: Frame, onValue: number, onError: number): unknown {
   const source = frame.self;
-  const run = (args: unknown[]): unknown => Reflect.apply(promiseThen, source, args);
-  if (!types.isPromise(source)) return Reflect.apply(frame.fn as Callback, source, frame.args as [unknown]);
+  const run = (args: unknown[]): unknown => apply(promiseThen, source, args);
+  if (!types.isPromise(source)) return apply(frame.fn as Callback, source, frame.args as [unknown]);
   const result = newCell(frame.id);
   const from = cellOf(source);
   const finish = (value: unknown): unknown => {
@@ -55,14 +58,14 @@ function attach(r: Modules, frame: Frame, onValue: number, onError: number): unk
 function attachFinally(r: Modules, frame: Frame): unknown {
   const { 0: callback } = frame.args;
   const native = frame.fn as Callback;
-  if (typeof callback !== 'function') return Reflect.apply(native, frame.self, frame.args as [unknown]);
+  if (typeof callback !== 'function') return apply(native, frame.self, frame.args as [unknown]);
   const run = (): unknown => {
     r.heap.epoch++;
     r.native = 0;
     r.pending = null;
     return r.invoke(frame, callback, frame.origins![0]!, undefined, [], []);
   };
-  const made = Reflect.apply(native, frame.self, [run]) as object;
+  const made = apply(native, frame.self, [run]) as object;
   r.heap.shadow(made).cell = cellOf(frame.self);
   return made;
 }
@@ -77,7 +80,7 @@ function watchResolve(r: Modules, resolve: Callback, cell: Cell): void {
       const event = r.note(EventKind.Return, frame, [], [], value, 0, frame.origins![0] ?? 0);
       resolveCell(cell, value, event);
     }
-    return Reflect.apply(resolve, frame.self, frame.args as [unknown]);
+    return apply(resolve, frame.self, frame.args as [unknown]);
   };
 }
 
@@ -85,14 +88,14 @@ function watchReject(r: Modules, reject: Callback): void {
   r.heap.shadow(reject).model = (_r: unknown, frame: Frame): unknown => {
     const { 0: error } = frame.args;
     if (r.thrownAt(error) === 0) r.noteRejection(frame, error, frame.origins![0] ?? 0);
-    return Reflect.apply(reject, frame.self, frame.args as [unknown]);
+    return apply(reject, frame.self, frame.args as [unknown]);
   };
 }
 
 function construction(r: Modules, frame: Frame): unknown {
   const { 0: executor } = frame.args;
   if (typeof executor !== 'function')
-    return Reflect.construct(frame.fn as PromiseConstructor, frame.args as [() => void]);
+    return construct(frame.fn as PromiseConstructor, frame.args as [() => void]);
   const cell = newCell(frame.id);
   const made = new (frame.fn as PromiseConstructor)((resolve, reject) => {
     watchResolve(r, resolve, cell);
@@ -116,7 +119,7 @@ const originOfInput = (r: Modules, input: unknown, origin: number): number => {
 };
 
 const combineAll: Combine = (r, value, inputs, origins, call) => {
-  if (!Array.isArray(value)) return;
+  if (!isArray(value)) return;
   const known = inputs.map((one, i) => {
     const origin = originOfInput(r, one, origins[i]!);
     return r.recalls(origin, value[i]) ? origin : 0;
@@ -125,7 +128,7 @@ const combineAll: Combine = (r, value, inputs, origins, call) => {
 };
 
 const combineSettled: Combine = (r, value, inputs, origins, call) => {
-  if (!Array.isArray(value)) return;
+  if (!isArray(value)) return;
   r.heap.shadow(value).base = call;
   (value as { status: string }[]).forEach((outcome, i) => {
     const named = newSlots();
@@ -139,7 +142,7 @@ const combineSettled: Combine = (r, value, inputs, origins, call) => {
 
 /** `all`, `allSettled`, `race` and `any`. */
 function combination(r: Modules, frame: Frame, combine: Combine | null): unknown {
-  const made = Reflect.apply(frame.fn as Callback, frame.self, frame.args as [unknown]) as object;
+  const made = apply(frame.fn as Callback, frame.self, frame.args as [unknown]) as object;
   const { 0: inputs } = frame.args;
   if (!r.isPlainArray(inputs)) return made;
   const list = inputs.slice();
@@ -160,8 +163,7 @@ function combination(r: Modules, frame: Frame, combine: Combine | null): unknown
 function scheduled(r: Modules, frame: Frame, firstArgument: number): unknown {
   const { args, origins } = frame;
   const { 0: callback } = args;
-  if (typeof callback !== 'function')
-    return Reflect.apply(frame.fn as Callback, frame.self, args as [unknown]);
+  if (typeof callback !== 'function') return apply(frame.fn as Callback, frame.self, args as [unknown]);
   const later = function (this: unknown, ...values: unknown[]): unknown {
     r.heap.epoch++;
     r.isLoading = false;
@@ -169,7 +171,7 @@ function scheduled(r: Modules, frame: Frame, firstArgument: number): unknown {
     r.pending = null;
     return r.invoke(frame, callback, origins![0]!, this, values, origins!.slice(firstArgument));
   };
-  return Reflect.apply(frame.fn as Callback, frame.self, [later, ...args.slice(1)] as unknown as [unknown]);
+  return apply(frame.fn as Callback, frame.self, [later, ...args.slice(1)] as unknown as [unknown]);
 }
 
 export function installPromiseModels(recorder: Modules): void {
@@ -183,7 +185,7 @@ export function installPromiseModels(recorder: Modules): void {
     // `catch` calls the `then` of the promise, which the program may have replaced.
     (frame.self as Promise<unknown> | undefined)?.then === promiseThen
       ? attach(r, frame, -1, 0)
-      : (Reflect.apply(frame.fn as Callback, frame.self, frame.args as [unknown]) as unknown),
+      : (apply(frame.fn as Callback, frame.self, frame.args as [unknown]) as unknown),
   );
   model(Promise.prototype.finally, attachFinally);
   model(Promise.all, (r, frame) => combination(r, frame, combineAll));
@@ -191,17 +193,17 @@ export function installPromiseModels(recorder: Modules): void {
   model(Promise.race, (r, frame) => combination(r, frame, null));
   model(Promise.any, (r, frame) => combination(r, frame, null));
   model(Promise.resolve, (r, frame) => {
-    const made = Reflect.apply(frame.fn as Callback, frame.self, frame.args as [unknown]) as object;
+    const made = apply(frame.fn as Callback, frame.self, frame.args as [unknown]) as object;
     if (made === frame.args[0]) r.moved = frame.origins![0]!;
     else resolveCell((r.heap.shadow(made).cell = newCell()), frame.args[0], frame.origins![0] ?? 0);
     return made;
   });
   model(Promise.reject, (r, frame) => {
     if (r.thrownAt(frame.args[0]) === 0) r.noteRejection(frame, frame.args[0], frame.origins![0] ?? 0);
-    return Reflect.apply(frame.fn as Callback, frame.self, frame.args as [unknown]);
+    return apply(frame.fn as Callback, frame.self, frame.args as [unknown]);
   });
   model(Promise.withResolvers, (r, frame) => {
-    const made = Reflect.apply(frame.fn as () => unknown, frame.self, []) as PromiseWithResolvers<unknown>;
+    const made = apply(frame.fn as () => unknown, frame.self, []) as PromiseWithResolvers<unknown>;
     const cell = (r.heap.shadow(made.promise).cell = newCell(frame.id));
     watchResolve(r, made.resolve, cell);
     watchReject(r, made.reject);

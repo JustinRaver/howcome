@@ -8,6 +8,8 @@ import { type Node, patternNames, type Scope } from './scope.js';
 import { MarkKind, SiteKind } from './sites.js';
 import { iterableText, printLikeV8 } from './text.js';
 
+const { stringify } = JSON;
+
 /** A statement list. `scope` is the scope whose functions may need a shadow at the start of the list. */
 export function statements(g: Generator, body: readonly Node[], scope?: Scope): string {
   let code = '';
@@ -249,9 +251,7 @@ function iteration(g: Generator, node: acorn.ForInStatement | acorn.ForOfStateme
     if (isAwait) {
       const { right: from } = node;
       const isCall = from.type === 'CallExpression';
-      const text = JSON.stringify(
-        printLikeV8(from) + (isCall ? ' is not a function or its return value' : ''),
-      );
+      const text = stringify(printLikeV8(from) + (isCall ? ' is not a function or its return value' : ''));
       const list = g.fn.temporary();
       const origin = g.fn.temporary();
       const items = `${list}=${h}.eachAsync(${s},${g.decision},${right.c},${origin}=${right.o},${text})`;
@@ -259,7 +259,7 @@ function iteration(g: Generator, node: acorn.ForInStatement | acorn.ForOfStateme
       round = `${h}.asyncItem(${s},${g.decision},${list},${origin},${item})`;
       value = { c: item, o: d };
     } else {
-      const text = JSON.stringify(iterableText(node.right));
+      const text = stringify(iterableText(node.right));
       head = `const ${item} of ${h}.each(${s},${g.decision},${g.operands(right)},${text})`;
       round = `${item}.o`;
       value = { c: `${item}.v`, o: d };

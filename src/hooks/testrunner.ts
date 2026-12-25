@@ -1,5 +1,7 @@
 import { types } from 'node:util';
 
+const { getOwnPropertyDescriptors, getPrototypeOf } = Object;
+
 type Functions = Record<string, unknown>;
 const KINDS = ['test', 'it', 'describe', 'suite'];
 const VARIANTS = ['skip', 'todo', 'only', 'expectFailure'];
@@ -28,8 +30,8 @@ export function asksForCaller(): (fn: unknown, self: unknown) => boolean {
 /** `t.test` and `t.before`; their class is not public. */
 function isOfContext(fn: unknown, self: unknown): boolean {
   if (typeof self !== 'object' || self === null || types.isProxy(self)) return false;
-  const prototype = Object.getPrototypeOf(self) as object | null;
-  const own = prototype && !types.isProxy(prototype) ? Object.getOwnPropertyDescriptors(prototype) : {};
+  const prototype = getPrototypeOf(self) as object | null;
+  const own = prototype && !types.isProxy(prototype) ? getOwnPropertyDescriptors(prototype) : {};
   const value = (name: string): unknown => (own as PropertyDescriptorMap)[name]?.value;
   const maker = value('constructor') as { name?: unknown } | undefined;
   return maker?.name === 'TestContext' && ['test', ...HOOKS].some((name) => value(name) === fn);

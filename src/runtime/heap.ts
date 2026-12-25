@@ -16,6 +16,9 @@ export {
   type Slots,
 } from './shadow.js';
 
+const { isView } = ArrayBuffer;
+const { min } = Math;
+
 // Importing `node:process` would open the standard input of the program.
 const env = (globalThis.process as NodeJS.Process | undefined)?.env;
 
@@ -37,7 +40,7 @@ const MOST_DESCRIBED_VALUES = 24_000_000;
 const DESCRIBED_LEVELS = 2;
 /** Objects inside of an object that are compared again with it. An answer has no room for more of them. */
 const MOST_REFRESHED = 24;
-const { getPrototypeOf, getOwnPropertyDescriptor, keys: ownKeys } = Object;
+const { getPrototypeOf, getOwnPropertyDescriptor, getOwnPropertyNames, keys: ownKeys } = Object;
 const toStringOfFunction = Function.prototype.toString;
 
 const isReference = (value: unknown): value is object =>
@@ -203,7 +206,7 @@ export class Heap {
     this.classNames.put(index, this.classNameFor(object, kind));
     const start = this.properties;
     this.starts.put(index, start);
-    if (ArrayBuffer.isView(object)) this.findMemory(object, shadow);
+    if (isView(object)) this.findMemory(object, shadow);
     const inside: object[] = [];
     if (!isBrief) this.describeContents(object, kind, inside);
     this.counts.put(index, isBrief ? -1 : this.properties - start);
@@ -264,13 +267,13 @@ export class Heap {
         // Functions are shown by name, and looking into a proxy would run the traps of the program.
         return;
     }
-    const names = ownKeys(object);
-    const shown = Math.min(names.length, DESCRIBED_PROPERTIES);
+    const names = namesOf(object);
+    const shown = min(names.length, DESCRIBED_PROPERTIES);
     for (let i = 0; i < shown; i++) this.own(object, names[i]!, this.log.key(names[i]!), inside);
   }
 
   private describeElements(array: unknown[], inside: object[]): void {
-    const shown = Math.min(array.length, DESCRIBED_PROPERTIES);
+    const shown = min(array.length, DESCRIBED_PROPERTIES);
     for (let i = 0; i < shown; i++) this.own(array, i, -(i + 1), inside);
   }
 
@@ -358,9 +361,9 @@ function forEachContent(object: object, most: number, visit: (value: object) => 
       if (isReference(key)) visit(key);
       if (isReference(value) && value !== key) visit(value);
     });
-  if (ArrayBuffer.isView(object)) return;
+  if (isView(object)) return;
   if (isArray(object)) {
-    const shown = Math.min(object.length, most);
+    const shown = min(object.length, most);
     for (let i = 0; i < shown; i++) {
       const value = getOwnPropertyDescriptor(object, i)?.value as unknown;
       if (isReference(value)) visit(value);
@@ -368,11 +371,27 @@ function forEachContent(object: object, most: number, visit: (value: object) => 
     return;
   }
   const names = ownKeys(object);
-  const shown = Math.min(names.length, most);
+  const shown = min(names.length, most);
   for (let i = 0; i < shown; i++) {
     const value = getOwnPropertyDescriptor(object, names[i]!)?.value as unknown;
     if (isReference(value)) visit(value);
   }
+}
+
+/** The enumerable names of an object, without the exports of a module that is not that far yet: they cannot be read. */
+export function namesOf(object: object): string[] {
+  if (!types.isModuleNamespaceObject(object)) return ownKeys(object);
+  const names: string[] = [];
+  const all = getOwnPropertyNames(object);
+  for (let i = 0; i < all.length; i++) {
+    try {
+      getOwnPropertyDescriptor(object, all[i]!);
+      names[names.length] = all[i]!;
+    } catch {
+      // The engine offers no other way to find out.
+    }
+  }
+  return names;
 }
 
 export function sizeOf(object: object, kind: ObjectKind): number {
@@ -385,7 +404,7 @@ export function sizeOf(object: object, kind: ObjectKind): number {
       return setSize.call(object as Set<unknown>);
     case ObjectKind.Object:
     case ObjectKind.Error:
-      return ownKeys(object).length;
+      return namesOf(object).length;
     default:
       return 0;
   }

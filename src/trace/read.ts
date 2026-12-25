@@ -12,6 +12,10 @@ import {
 } from './format.js';
 import { EventKind, Tag } from './kinds.js';
 
+const { parse } = JSON;
+const { min } = Math;
+const { isInteger } = Number;
+
 export interface EncodedValue {
   tag: Tag;
   payload: number;
@@ -221,7 +225,7 @@ const damaged = (path: string): UnreadableTrace =>
 
 function parsed<T>(path: string, text: string): T {
   try {
-    return JSON.parse(text) as T;
+    return parse(text) as T;
   } catch {
     throw damaged(path);
   }
@@ -231,7 +235,7 @@ function readHeader(path: string, data: ArrayBuffer): TraceHeader {
   const { byteLength } = data;
   const isTrace = byteLength > 24 && Buffer.from(data, 0, 8).toString() === TRACE_MAGIC;
   const start = isTrace ? new DataView(data).getFloat64(byteLength - 8, true) : -1;
-  if (!Number.isInteger(start) || start < 8 || start > byteLength - 8) throw damaged(path);
+  if (!isInteger(start) || start < 8 || start > byteLength - 8) throw damaged(path);
   const header = parsed<TraceHeader>(path, Buffer.from(data, start, byteLength - 8 - start).toString());
   if (header.version !== TRACE_VERSION)
     throw new UnreadableTrace(`${basename(path)} was written by another version of howcome`);
@@ -246,7 +250,7 @@ function readWhole(path: string): ArrayBuffer {
     const data = new ArrayBuffer(fstatSync(file).size);
     const bytes = new Uint8Array(data);
     for (let done = 0; done < bytes.length;) {
-      const count = readSync(file, bytes, done, Math.min(bytes.length - done, 1 << 30), done);
+      const count = readSync(file, bytes, done, min(bytes.length - done, 1 << 30), done);
       if (count === 0) throw damaged(path);
       done += count;
     }

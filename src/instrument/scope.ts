@@ -1,5 +1,7 @@
 import type * as acorn from 'acorn';
 
+const { isArray } = Array;
+
 export type Node = acorn.AnyNode;
 export type FunctionNode =
   | acorn.FunctionDeclaration
@@ -61,7 +63,7 @@ export function* children(node: Node): Generator<Node> {
   for (const key in node) {
     if (key === 'type' || key === 'start' || key === 'end') continue;
     const value = (node as unknown as Record<string, unknown>)[key];
-    if (Array.isArray(value)) {
+    if (isArray(value)) {
       for (const item of value) if (isNode(item)) yield item;
     } else if (isNode(value)) yield value;
   }

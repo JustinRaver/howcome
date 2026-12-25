@@ -6,6 +6,9 @@ import { type Cell, type Shadow, shadowOf } from './heap.js';
 import { types } from 'node:util';
 import { isArray, SafeMap } from './safe.js';
 
+const { defineProperty, getPrototypeOf } = Object;
+const { apply } = Reflect;
+
 /** One element on its way from an iterator to a variable. `c` is the item itself, for patterns that need it. */
 export interface Item {
   v: unknown;
@@ -58,8 +61,8 @@ class Opened {
     method: Method,
     isAsync: boolean,
   ) {
-    const open = (): object => Reflect.apply(method, source, []) as object;
-    Object.defineProperty(this, isAsync ? Symbol.asyncIterator : Symbol.iterator, { value: open });
+    const open = (): object => apply(method, source, []) as object;
+    defineProperty(this, isAsync ? Symbol.asyncIterator : Symbol.iterator, { value: open });
   }
 }
 
@@ -73,7 +76,7 @@ const item = (value: unknown, origin: number): Item => {
 
 const { hasOwn } = Object;
 const arrayIterator = Array.prototype[Symbol.iterator];
-const ArrayIteratorPrototype = Object.getPrototypeOf([][Symbol.iterator]()) as { next: () => unknown };
+const ArrayIteratorPrototype = getPrototypeOf([][Symbol.iterator]()) as { next: () => unknown };
 const arrayIteratorNext = ArrayIteratorPrototype.next;
 
 interface AnyIterator {
@@ -139,7 +142,7 @@ export class Iteration extends Calls {
         const { native, current } = recorder;
         recorder.trigger = d;
         recorder.native = 0;
-        const result = Reflect.apply(step, iterator, []) as { done?: boolean; value: unknown };
+        const result = apply(step, iterator, []) as { done?: boolean; value: unknown };
         recorder.trigger = NO_TRIGGER;
         if (!isObject(result)) throw typeError(`Iterator result ${String(result)} is not an object`);
         if (result.done) {
@@ -156,7 +159,7 @@ export class Iteration extends Calls {
       close = () => {
         const { o } = recorder;
         const method = iterator.return;
-        const result = method === undefined || method === null ? {} : Reflect.apply(method, iterator, []);
+        const result = method === undefined || method === null ? {} : apply(method, iterator, []);
         recorder.o = o;
         return result;
       };
@@ -240,7 +243,7 @@ export class Iteration extends Calls {
 
   /** Calls a method without arguments. Only recorded functions leave a call event. */
   enterDirectly(s: number, d: number, method: unknown, self: unknown): unknown {
-    if (this.siteOf(method as object) < 0) return Reflect.apply(method as () => unknown, self, []);
+    if (this.siteOf(method as object) < 0) return apply(method as () => unknown, self, []);
     const frame = this.call(s, d, self, 0, method, 0, []);
     return this.done(frame, this.apply(this.f as () => unknown, this.self, this.a));
   }

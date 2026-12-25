@@ -4,6 +4,10 @@ const { apply, construct } = Reflect;
 type Callable = (...args: unknown[]) => unknown;
 type Newable = new (...args: unknown[]) => unknown;
 
+/** The name of code that the recorder makes from text, so that its frames can be left out like the others. */
+export const RECORDER_SCRIPT = 'howcome-recorder';
+export const RECORDER_CODE = `\n//# sourceURL=${RECORDER_SCRIPT}`;
+
 /** Frames of the recorder that can be on top of the ones of the program. */
 const RECORDER_FRAMES = 8;
 

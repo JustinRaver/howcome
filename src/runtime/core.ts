@@ -5,6 +5,8 @@ import { Heap, shadowOf, siteOfFunction } from './heap.js';
 import type { Log } from './log.js';
 import type { Trust } from './trust.js';
 
+const { defineProperty, is: objectIs } = Object;
+
 /** One call that is being prepared or running. */
 export interface Frame {
   id: number;
@@ -121,9 +123,9 @@ export class Core {
       return typeof value === 'function' && this.siteOf(value) === -origin;
     const literal = extra?.v;
     if (literal === undefined || origin === 0) return false;
-    if (typeof literal !== 'object' || literal === null) return Object.is(literal, value);
+    if (typeof literal !== 'object' || literal === null) return objectIs(literal, value);
     if ('u' in literal) return value === undefined;
-    if ('n' in literal) return Object.is(Number(literal.n), value);
+    if ('n' in literal) return objectIs(Number(literal.n), value);
     return value === BigInt(literal.big);
   }
 
@@ -159,7 +161,7 @@ export class Core {
     const original = this.originalText(message);
     const { stack } = error;
     const replace = (name: string, value: string): void =>
-      void Object.defineProperty(error, name, {
+      void defineProperty(error, name, {
         value,
         writable: true,
         configurable: true,
@@ -205,7 +207,7 @@ export class Core {
   thrownAt(error: unknown): number {
     if (isObject(error)) return shadowOf(error)?.thrown ?? 0;
     for (let i = this.thrownPrimitives.length - 1; i >= 0; i--) {
-      if (Object.is(this.thrownPrimitives[i]!.error, error)) return this.thrownPrimitives[i]!.id;
+      if (objectIs(this.thrownPrimitives[i]!.error, error)) return this.thrownPrimitives[i]!.id;
     }
     return 0;
   }
@@ -224,7 +226,7 @@ export class Core {
   settleError(error: unknown): void {
     const { escaped } = this;
     for (let i = escaped.length - 1; i >= 0; i--)
-      if (Object.is(escaped[i]!.error, error)) escaped.splice(i, 1);
+      if (objectIs(escaped[i]!.error, error)) escaped.splice(i, 1);
   }
 
   /** Unrecorded code returned normally, so it dealt with all errors that were thrown while it ran. */

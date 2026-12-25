@@ -6,6 +6,9 @@ import { newSlots, type Slots } from './heap.js';
 import { type Loose, Properties } from './properties.js';
 import { SafeMap } from './safe.js';
 
+const { defineProperty } = Object;
+const { apply, getOwnPropertyDescriptor: reflectGetOwnPropertyDescriptor, ownKeys } = Reflect;
+
 const { getOwnPropertyDescriptor } = Object;
 
 const isEnumerable = Object.prototype.propertyIsEnumerable;
@@ -13,9 +16,9 @@ const isEnumerable = Object.prototype.propertyIsEnumerable;
 function enumerable(object: object): PropertyKey[] {
   const found: PropertyKey[] = [];
   if (types.isProxy(object)) return found;
-  const keys = Reflect.ownKeys(object);
+  const keys = ownKeys(object);
   for (let i = 0; i < keys.length; i++)
-    if (Reflect.apply(isEnumerable, object, [keys[i]!])) found[found.length] = keys[i]!;
+    if (apply(isEnumerable, object, [keys[i]!])) found[found.length] = keys[i]!;
   return found;
 }
 
@@ -134,11 +137,11 @@ export class Literals extends Properties {
     const excluded = new Set(taken.map((key) => (typeof key === 'number' ? String(key) : key)));
     const source = Object(object) as Loose;
     const rest: Loose = {};
-    for (const key of Reflect.ownKeys(source)) {
+    for (const key of ownKeys(source)) {
       if (excluded.has(key)) continue;
-      const descriptor = Reflect.getOwnPropertyDescriptor(source, key);
+      const descriptor = reflectGetOwnPropertyDescriptor(source, key);
       if (!descriptor?.enumerable) continue;
-      Object.defineProperty(rest, key, {
+      defineProperty(rest, key, {
         value: source[key],
         writable: true,
         enumerable: true,
@@ -146,7 +149,7 @@ export class Literals extends Properties {
       });
     }
     const named = newSlots();
-    for (const key of Reflect.ownKeys(rest)) named[key] = this.copied(source, key, rest[key], oo, s, d);
+    for (const key of ownKeys(rest)) named[key] = this.copied(source, key, rest[key], oo, s, d);
     return this.madeObject(s, d, rest, named, oo);
   }
 
@@ -155,7 +158,7 @@ export class Literals extends Properties {
     const shadow = this.heap.shadow(object);
     shadow.named = named;
     const pairs: number[] = [];
-    for (const key of Reflect.ownKeys(named)) pairs.push(this.log.key(key), named[key]!);
+    for (const key of ownKeys(named)) pairs.push(this.log.key(key), named[key]!);
     const list = this.list([shadow.id, pairs.length / 2], pairs);
     this.o = this.log.write(EventKind.Create, s, d, from, 0, list, object);
     return object;

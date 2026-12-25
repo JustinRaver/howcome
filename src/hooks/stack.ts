@@ -1,6 +1,6 @@
 import { fileURLToPath } from 'node:url';
 import { inspect } from 'node:util';
-import { RECORDED_FRAMES } from '../runtime/messages.js';
+import { RECORDED_FRAMES, RECORDER_SCRIPT } from '../runtime/messages.js';
 
 type Prepare = (error: Error, trace: NodeJS.CallSite[]) => unknown;
 
@@ -21,7 +21,10 @@ export function hideRecorderFrames(
   if (Error.stackTraceLimit === FRAMES) Error.stackTraceLimit = RECORDED_FRAMES;
   holder.prepareStackTrace = function ErrorPrepareStackTrace(error, trace) {
     onRead(error);
-    const own = trace.filter((frame) => !frame.getFileName()?.startsWith(recorderFolder));
+    const own = trace.filter((frame) => {
+      const name = frame.getScriptNameOrSourceURL();
+      return !name?.startsWith(recorderFolder) && name !== RECORDER_SCRIPT;
+    });
     if (own.length === 0) return standard(error, trace);
     const text = standard(
       error,

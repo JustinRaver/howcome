@@ -1,5 +1,8 @@
 import { SafeMap } from './safe.js';
 
+const { getPrototypeOf } = Object;
+const { getOwnPropertyDescriptor, ownKeys } = Reflect;
+
 /** What a function that is not recorded may do to the objects that it gets. */
 export const Trust = {
   Unknown: 0,
@@ -24,7 +27,7 @@ const CHANGING: [holder: unknown, names: PropertyKey[]][] = [
     RegExp.prototype,
     ['exec', 'test', 'compile', Symbol.match, Symbol.matchAll, Symbol.replace, Symbol.search, Symbol.split],
   ],
-  [Atomics, Reflect.ownKeys(Atomics)],
+  [Atomics, ownKeys(Atomics)],
   [ArrayBuffer.prototype, ['resize', 'transfer', 'transferToFixedLength']],
   [Error, ['captureStackTrace']],
 ];
@@ -69,23 +72,23 @@ export class Trusted {
 
   constructor() {
     const globals = globalThis as unknown as Methods;
-    const TypedArray = Object.getPrototypeOf(Uint8Array) as { prototype: object };
+    const TypedArray = getPrototypeOf(Uint8Array) as { prototype: object };
     for (const name of NAMESPACES) this.addAll(globals[name]);
     for (const name of FUNCTIONS) this.add(globals[name]);
     for (const name of CLASSES) this.addClass(globals[name]);
     this.addClass(TypedArray);
-    for (const name of Reflect.ownKeys(globalThis))
+    for (const name of ownKeys(globalThis))
       if (typeof name === 'string' && /^(Big)?(Ui|I|F)[a-z]+\d+(Clamped)?Array$/.test(name))
         this.addClass(globals[name]);
     for (const iterator of [[].values(), new Map().keys(), new Set().keys(), ''[Symbol.iterator]()])
-      this.addAll(Object.getPrototypeOf(iterator));
-    this.addAll(Object.getPrototypeOf(function* () {}.prototype));
+      this.addAll(getPrototypeOf(iterator));
+    this.addAll(getPrototypeOf(function* () {}.prototype));
     for (const [holder, names] of CHANGING)
       for (const name of names) this.mark((holder as Methods)[name], Trust.Changes);
     for (const holder of [Array.prototype, TypedArray.prototype] as unknown as Methods[])
       for (const name of CHANGING_ARRAYS) this.mark(holder[name], Trust.Changes);
     for (const holder of [Date.prototype, DataView.prototype] as unknown as Methods[])
-      for (const name of Reflect.ownKeys(holder))
+      for (const name of ownKeys(holder))
         if (typeof name === 'string' && name.startsWith('set')) this.mark(holder[name], Trust.Changes);
   }
 
@@ -101,8 +104,8 @@ export class Trusted {
   /** The same for all methods and getters of an object. */
   addAll(holder: unknown): void {
     if ((typeof holder !== 'object' && typeof holder !== 'function') || holder === null) return;
-    for (const name of Reflect.ownKeys(holder)) {
-      const descriptor = Reflect.getOwnPropertyDescriptor(holder, name)!;
+    for (const name of ownKeys(holder)) {
+      const descriptor = getOwnPropertyDescriptor(holder, name)!;
       this.add(descriptor.value);
       this.add(descriptor.get);
     }

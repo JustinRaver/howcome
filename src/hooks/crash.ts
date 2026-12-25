@@ -3,6 +3,8 @@ import type { Failures } from './failures.js';
 import type { Loader } from './loader.js';
 import { crashReport, firstPlace } from './stack.js';
 
+const { apply } = Reflect;
+
 type Monitor = (error: unknown, origin: string) => void;
 const EVENT = 'uncaughtExceptionMonitor';
 
@@ -21,7 +23,7 @@ export function reportCrashes(failures: Failures, loader: Loader): void {
     // Exiting here would leave out the monitors of the program.
     const listeners = process.rawListeners(EVENT) as Monitor[];
     for (const listener of listeners.slice(listeners.indexOf(onCrash) + 1))
-      Reflect.apply(listener, process, [error, origin]);
+      apply(listener, process, [error, origin]);
     process.stderr.write(report);
     process.exit(1);
   };

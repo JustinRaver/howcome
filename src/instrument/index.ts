@@ -6,6 +6,8 @@ import { analyze, hasUseStrict, type Node, patternNames } from './scope.js';
 import { type Mark, type Site, SiteTable } from './sites.js';
 import { statements } from './statements.js';
 
+const { stringify } = JSON;
+
 export type Goal = 'module' | 'commonjs' | 'script';
 
 export interface InstrumentOptions {
@@ -146,7 +148,7 @@ function moduleExports(g: Generator, program: acorn.Program, moduleIndex: number
   const add = (exported: string, local: string): void => {
     const binding = scope.names.get(local);
     if (!binding || binding.kind === 'import') return;
-    entries.push(`[${JSON.stringify(exported)}]:()=>${g.originOf(binding)}`);
+    entries.push(`[${stringify(exported)}]:()=>${g.originOf(binding)}`);
   };
   for (const node of program.body) {
     if (node.type === 'ExportDefaultDeclaration') {

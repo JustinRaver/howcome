@@ -10,6 +10,9 @@ import {
   type TraceHeader,
 } from './format.js';
 
+const { stringify } = JSON;
+const { floor } = Math;
+
 type Column = Uint8Array | Int32Array | Float64Array;
 /** What the columns have one value for, when it is not the descriptions. */
 const COUNTED_BY: Partial<Record<(typeof HEAP_COLUMNS)[number], 'properties' | 'results'>> = {
@@ -24,8 +27,8 @@ const bytes = (column: Column): Uint8Array =>
 
 function* eventColumn(log: Log, name: (typeof EVENT_COLUMNS)[number]): Generator<Uint8Array> {
   const { nextId, firstId, chunks } = log;
-  const firstChunk = Math.floor(firstId / CHUNK_SIZE);
-  const lastChunk = Math.floor((nextId - 1) / CHUNK_SIZE);
+  const firstChunk = floor(firstId / CHUNK_SIZE);
+  const lastChunk = floor((nextId - 1) / CHUNK_SIZE);
   for (let number = firstChunk; number <= lastChunk; number++) {
     const column = chunks[number % chunks.length]![name];
     const from = number === firstChunk ? firstId % CHUNK_SIZE : 0;
@@ -70,7 +73,7 @@ export function writeTrace(
     section(`heap.${name}`, [bytes(heap[name].data.subarray(0, count))]);
   }
   section('pool', poolBlocks(log.pool));
-  section('strings', [Buffer.from(JSON.stringify(log.strings))]);
+  section('strings', [Buffer.from(stringify(log.strings))]);
   const firstKept = log.pool.blocks.findIndex((block) => block !== null);
   const complete: TraceHeader = {
     version: TRACE_VERSION,
@@ -81,7 +84,7 @@ export function writeTrace(
     sections,
   };
   const start = offset;
-  write(Buffer.from(JSON.stringify(complete)));
+  write(Buffer.from(stringify(complete)));
   const tail = Buffer.alloc(8);
   tail.writeDoubleLE(start);
   write(tail);

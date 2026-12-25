@@ -2,6 +2,8 @@ import type * as acorn from 'acorn';
 import { type Analysis, type Binding, type Node, children, isFunction } from './scope.js';
 import { type LiteralValue, type Mark, MarkKind, type SiteExtra, SiteKind, type SiteTable } from './sites.js';
 
+const { isFinite } = Number;
+
 /**
  * Generated code of an expression. `c` is the code that yields the value. `o` is the code that yields the origin
  * of that value; it is valid right after `c` was evaluated and has no side effects.
@@ -272,7 +274,7 @@ export class Generator {
 export function literalValue(node: acorn.Literal): LiteralValue {
   if (node.bigint != null) return { big: node.bigint };
   if (typeof node.value === 'bigint') return { big: String(node.value) };
-  if (typeof node.value === 'number' && !Number.isFinite(node.value)) return { n: String(node.value) };
+  if (typeof node.value === 'number' && !isFinite(node.value)) return { n: String(node.value) };
   return node.value as LiteralValue;
 }
 

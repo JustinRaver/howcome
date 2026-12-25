@@ -1,6 +1,9 @@
 import { createRequire, stripTypeScriptTypes } from 'node:module';
 import type { Mapping } from '../instrument/layout.js';
 
+const { parse } = JSON;
+const { defineProperty, getOwnPropertyDescriptor } = Object;
+
 export interface JavaScript {
   code: string;
   /** Present when `code` is not the text of the file. Without an entry, positions are the same in both. */
@@ -31,12 +34,12 @@ export function toJavaScript(source: string, path: string, isModule: boolean): J
 
 /** Node warns that this function is experimental, but the program does not call it. */
 function withoutTypes(source: string): string {
-  const own = Object.getOwnPropertyDescriptor(process, 'emitWarning');
-  Object.defineProperty(process, 'emitWarning', { value: () => {}, configurable: true, writable: true });
+  const own = getOwnPropertyDescriptor(process, 'emitWarning');
+  defineProperty(process, 'emitWarning', { value: () => {}, configurable: true, writable: true });
   try {
     return stripTypeScriptTypes(source, { mode: 'strip' });
   } finally {
-    if (own) Object.defineProperty(process, 'emitWarning', own);
+    if (own) defineProperty(process, 'emitWarning', own);
     else delete (process as Partial<NodeJS.Process>).emitWarning;
   }
 }
@@ -79,7 +82,7 @@ const DIGITS = new Map(
 
 /** The positions of a source map with a single source. */
 export function decodeMappings(map: string): Mapping[] {
-  const { mappings } = JSON.parse(map) as { mappings: string };
+  const { mappings } = parse(map) as { mappings: string };
   const result: Mapping[] = [];
   let sourceLine = 0;
   let sourceColumn = 0;

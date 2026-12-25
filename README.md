@@ -2,8 +2,8 @@
 
 Ask a JavaScript or TypeScript program why a value is what it is.
 
-Run the program under `howcome`. It records where every value came from. When the program fails, howcome prints the
-chain of causes, and you can ask about any other line afterwards without running it again.
+Run the program under `howcome`. It records where values came from. When the program fails, howcome prints the chain of
+causes below Node's own error message, and you can ask about any other line afterwards without running it again.
 
 ```js
 const isNumber = /\d+/g;
@@ -23,7 +23,7 @@ if (count !== 3) throw new Error(`Found ${count} numbers`);
 Four words, three of them numbers, but the program counts two:
 
 ```
-$ howcome node last-index.js
+$ npx howcome node last-index.js
 
 Error: Found 2 numbers
 
@@ -39,23 +39,24 @@ Error: Found 2 numbers
                          word is "56" (element 3); word is "12" (element 0); word is "34" (element 1)
 #6   last-index.js:4   let count = 0;                                    ← count is 0
 
-Ask about one step: howcome why '#31'
+Ask about one step: npx howcome why '#23'
 ```
 
-The answer says it: the `g` flag makes the shared pattern remember where its last match ended.
+The answer points to the cause: the search in "34" did not start at the beginning, but at `lastIndex` 2, which the match
+before had left behind. A pattern with the `g` flag does that.
 
-Every line of an answer is something that was recorded in this run, and every step follows a recorded use of a value.
-No language model is involved.
+Every value in an answer was observed in this run. A step follows a recorded use of a value, or it names a condition that
+kept something from happening. No language model is involved.
 
 ## Install
 
 Node 24 or later; it is tested with Node 26 on macOS.
 
 ```
-npm install --save-dev github:JustinRaver/howcome
+curl -LO https://github.com/JustinRaver/howcome/releases/latest/download/howcome.tgz
+npm install --save-dev ./howcome.tgz
+npx howcome node app.js
 ```
-
-or without installing: `npx github:JustinRaver/howcome node app.js`
 
 ## Use
 
@@ -68,10 +69,10 @@ or without installing: `npx github:JustinRaver/howcome node app.js`
 | `howcome why --print "NaN"`       | why was this text printed                                    |
 | `howcome why '#123'`              | goes deeper at one step of an answer                         |
 | `howcome why-not cart.js:20`      | why did line 20 not run                                      |
-| `howcome values cart.js:12 total` | every value that `total` had there                           |
+| `howcome values cart.js:12 total` | every value that was assigned to `total` there               |
 
-The exit code of a recorded run is the one of the program. `--json` prints any answer for tools and coding agents; see
-[docs/JSON.md](docs/JSON.md). Recordings are kept in `.howcome/`, which ignores itself in git. A recording contains
+Put `npx` in front when howcome is installed in the project only. The exit code of a recorded run is the one of the
+program. `--json` prints any answer for tools and coding agents; see [docs/JSON.md](docs/JSON.md). Recordings are kept in `.howcome/`, which ignores itself in git. A recording contains
 the values of your program, so treat it like a log file. `process.env` itself is never listed, only the variables that
 the program reads; a copy or a text that the program makes of it is a value like any other.
 
@@ -96,6 +97,12 @@ A median of 326 lines had run. When the printed answer does not show the fault, 
 step. In 51 faults a whole statement was removed; such a line did not run, so it can only be found through a condition
 in front of it. The search was tuned with other faults (`--seed 1` and `2`).
 `node bench/faults/run.mjs --count 40 --seed 3`
+
+**Is what it says true?** 500 generated programs report all their variables themselves. howcome gives 107,409 answers about
+them; none is wrong, and 94 questions get no answer. `node bench/truth/run.mjs 300001 500`
+
+In the test suites of nine libraries, howcome and the coverage of V8 agree for all but 6 of 39,047 lines whether the line
+ran. In those 6, V8 counts a line after a call that threw. `node bench/coverage/run.mjs`
 
 **Does a program still do the same?** The test suites of braces, cookie, ejs, express, fraction.js, js-yaml, koa,
 picomatch and punycode have 5257 tests; none has another result with howcome. `node bench/packages/run.mjs`

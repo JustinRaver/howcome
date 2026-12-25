@@ -6,6 +6,8 @@ import { Iteration } from './iteration.js';
 import { EventKind } from '../trace/kinds.js';
 import { isObject } from './core.js';
 
+const { apply } = Reflect;
+
 interface CommonJsModule {
   exports: unknown;
   filename: string;
@@ -59,7 +61,7 @@ export class Modules extends Iteration {
     const own = this.modules[index]!;
     own.commonjs = module;
     this.models.set(require, (recorder, frame) => {
-      const value = Reflect.apply(require, frame.self, frame.args) as unknown;
+      const value = apply(require, frame.self, frame.args) as unknown;
       const target = require.cache[resolveQuietly(require, frame.args[0])] as CommonJsModule | undefined;
       const shadow = target ? shadowOf(target) : undefined;
       if (shadow) recorder.moved = this.slot(shadow, 'exports');

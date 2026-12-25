@@ -19,6 +19,11 @@ import { withOriginalCode } from './original.js';
 import { hideRecorderFrames } from './stack.js';
 import { Stop } from './stop.js';
 
+const { parse } = JSON;
+const { ceil, max } = Math;
+const { defineProperty } = Object;
+const { apply } = Reflect;
+
 /** Records one process, or one worker thread, from its start to its end. */
 class Session {
   private readonly recorder: Recorder;
@@ -29,7 +34,7 @@ class Session {
   private stopped: TraceHeader['stopped'];
 
   constructor(private readonly settings: RecordSettings) {
-    this.recorder = new Recorder(Math.max(2, Math.ceil(settings.events / CHUNK_SIZE)));
+    this.recorder = new Recorder(max(2, ceil(settings.events / CHUNK_SIZE)));
     this.loader = new Loader(this.recorder, settings);
     this.failures = new Failures(this.recorder);
   }
@@ -75,7 +80,7 @@ class Session {
     const { reallyExit } = process as unknown as { reallyExit: (code: number) => never };
     const save = (): void => this.save();
     const replace = (name: 'emit' | 'reallyExit', value: unknown): void =>
-      void Object.defineProperty(process, name, {
+      void defineProperty(process, name, {
         value,
         configurable: true,
         writable: true,
@@ -83,14 +88,14 @@ class Session {
       });
     replace('emit', function (this: NodeJS.Process, ...args: Parameters<typeof emit>): boolean {
       try {
-        return Reflect.apply(emit, this, args) as boolean;
+        return apply(emit, this, args) as boolean;
       } finally {
         if (args[0] === ('exit' as string)) save();
       }
     });
     replace('reallyExit', function (this: NodeJS.Process, code: number): never {
       save();
-      return Reflect.apply(reallyExit, this, [code]) as never;
+      return apply(reallyExit, this, [code]) as never;
     });
   }
 
@@ -126,4 +131,4 @@ class Session {
 }
 
 const settings = process.env[SETTINGS_VARIABLE];
-if (settings) new Session(JSON.parse(settings) as RecordSettings).start();
+if (settings) new Session(parse(settings) as RecordSettings).start();

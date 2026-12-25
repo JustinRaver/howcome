@@ -8,6 +8,9 @@ import { SafeMap } from './safe.js';
 import { Literals, type SpreadValues } from './literals.js';
 import { Trust, Trusted } from './trust.js';
 
+const { from: arrayFrom, isArray } = Array;
+const { is: objectIs } = Object;
+
 const { apply, construct } = Reflect;
 const { getPrototypeOf, getOwnPropertyDescriptor, hasOwn } = Object;
 
@@ -194,7 +197,7 @@ export class Calls extends Literals {
         so = origins[0] ?? 0;
         const list = args[1];
         origins = list ? this.originsOf(list, origins[1]!, s, d) : [];
-        args = list ? Array.from(list) : [];
+        args = list ? arrayFrom(list) : [];
       } else {
         const bound = typeof fn === 'function' ? shadowOf(fn)?.bound : null;
         if (!bound) break;
@@ -207,9 +210,7 @@ export class Calls extends Literals {
   }
 
   private canUnpack(list: unknown): list is unknown[] | null | undefined {
-    return (
-      list === null || list === undefined || (Array.isArray(list) && !this.isProxy(list)) || isArguments(list)
-    );
+    return list === null || list === undefined || (isArray(list) && !this.isProxy(list)) || isArguments(list);
   }
 
   /** Origins of all elements of an array or an `arguments` object. */
@@ -482,7 +483,7 @@ export class Calls extends Literals {
     const { frame, entry } = this;
     if (frame)
       return this.log.write(EventKind.Param, s, entry, frame.origins![position] ?? 0, entry, position, value);
-    if (this.setterOrigin !== 0 && Object.is(value, this.setterValue)) {
+    if (this.setterOrigin !== 0 && objectIs(value, this.setterValue)) {
       return this.log.write(EventKind.Param, s, entry, this.setterOrigin, entry, position, value);
     }
     // An error that reaches a handler is dealt with.

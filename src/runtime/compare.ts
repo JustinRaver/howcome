@@ -1,9 +1,11 @@
 import { EventKind, ObjectKind, Tag } from '../trace/kinds.js';
-import { DESCRIBED_PROPERTIES, dateTime, type Heap, sizeOf } from './heap.js';
+import { DESCRIBED_PROPERTIES, dateTime, type Heap, namesOf, sizeOf } from './heap.js';
 import { eachEntry, SafeMap } from './safe.js';
 import type { Shadow } from './shadow.js';
 
-const { getOwnPropertyDescriptor, hasOwn, is, keys: ownKeys } = Object;
+const { ceil, min } = Math;
+
+const { getOwnPropertyDescriptor, hasOwn, is } = Object;
 
 /** Finds out whether an object still is what its last description and the recorded changes after it say. */
 export class Comparison {
@@ -52,7 +54,7 @@ export class Comparison {
     const { keys } = this.heap;
     const { length } = object as unknown[];
     const isDifferent = length !== shadow.size;
-    const shown = Math.min(length, DESCRIBED_PROPERTIES);
+    const shown = min(length, DESCRIBED_PROPERTIES);
     let isAnyGone = false;
     for (let i = 0, row = start; i < shown; i++) {
       const isDescribed = !shadow.isMoved && row < end && keys.data[row] === -(i + 1);
@@ -74,12 +76,12 @@ export class Comparison {
     changed: unknown[],
   ): boolean {
     const { keys, log } = this.heap;
-    const names = ownKeys(object);
+    const names = namesOf(object);
     // The message of an error is described although it usually is hidden.
     const isHidden = kind === ObjectKind.Error && start < end && !names.includes('message');
     const rows = new SafeMap<number, number>();
     for (let row = start + Number(isHidden); row < end; row++) rows.set(keys.data[row]!, row);
-    const shown = Math.min(names.length, DESCRIBED_PROPERTIES);
+    const shown = min(names.length, DESCRIBED_PROPERTIES);
     for (let i = 0; i < shown; i++) {
       const name = names[i]!;
       const key = log.key(name);
@@ -127,7 +129,7 @@ export class Comparison {
 
   /** The first event after the last description. */
   private momentOf(shadow: Shadow): number {
-    return Math.ceil(this.heap.moments.data[shadow.description]! / 2);
+    return ceil(this.heap.moments.data[shadow.description]! / 2);
   }
 
   /** Whether a property that does not exist now should exist. */

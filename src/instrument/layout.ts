@@ -1,5 +1,8 @@
 import { MARK } from './context.js';
 
+const { stringify } = JSON;
+const { min } = Math;
+
 export interface Position {
   line: number;
   column: number;
@@ -25,7 +28,7 @@ export class LineIndex {
   }
 
   offset(line: number): number {
-    return this.starts[Math.min(line, this.starts.length - 1)]!;
+    return this.starts[min(line, this.starts.length - 1)]!;
   }
 
   get lines(): number {
@@ -128,5 +131,5 @@ export function sourceMap(file: string, source: string, mappings: Mapping[]): st
     sourceLine = sl;
     sourceColumn = sc;
   }
-  return JSON.stringify({ version: 3, sources: [file], sourcesContent: [source], names: [], mappings: text });
+  return stringify({ version: 3, sources: [file], sourcesContent: [source], names: [], mappings: text });
 }

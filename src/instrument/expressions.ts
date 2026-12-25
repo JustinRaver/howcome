@@ -7,6 +7,10 @@ import type { Node } from './scope.js';
 import { type LiteralValue, SiteKind } from './sites.js';
 import { iterableText, printLikeV8 } from './text.js';
 
+const { stringify } = JSON;
+const { isFinite } = Number;
+const { is: objectIs } = Object;
+
 export const BINARY_METHODS: Record<string, string> = {
   '+': 'add',
   '-': 'sub',
@@ -41,7 +45,7 @@ const UNARY_METHODS: Record<string, string> = {
 export const LOGICAL_METHODS: Record<string, string> = { '&&': 'land', '||': 'lor', '??': 'lnull' };
 
 export const quote = (text: string): string =>
-  JSON.stringify(text).replaceAll('\u2028', '\\u2028').replaceAll('\u2029', '\\u2029');
+  stringify(text).replaceAll('\u2028', '\\u2028').replaceAll('\u2029', '\\u2029');
 
 /** Name of a property that is written in the source, or null when it is computed. */
 export function staticKey(node: { computed: boolean; key: Node }): string | null {
@@ -316,9 +320,7 @@ function unary(g: Generator, node: acorn.UnaryExpression): Code {
   ) {
     const value = node.operator === '-' ? -argument.value : argument.value;
     const encoded =
-      Object.is(value, -0) || !Number.isFinite(value)
-        ? { n: Object.is(value, -0) ? '-0' : String(value) }
-        : value;
+      objectIs(value, -0) || !isFinite(value) ? { n: objectIs(value, -0) ? '-0' : String(value) } : value;
     // The space keeps `- -1` from becoming a decrement.
     return constant(g, node, encoded, ` ${node.operator}${argument.raw}`);
   }

@@ -3,6 +3,10 @@ import { EventKind, Tag } from '../trace/kinds.js';
 import type { StoredString } from '../trace/format.js';
 import type { Heap } from './heap.js';
 
+const { from: arrayFrom } = Array;
+const { max } = Math;
+const { is: objectIs } = Object;
+
 const CHUNK_BITS = 16;
 export const CHUNK_SIZE = 1 << CHUNK_BITS;
 const CHUNK_MASK = CHUNK_SIZE - 1;
@@ -46,7 +50,7 @@ export class IntegerPool {
   /** Reserves `count` neighbouring slots and returns the position of the first one. */
   reserve(count: number): number {
     if (this.fill + count > this.block.length) {
-      this.block = new Int32Array(Math.max(CHUNK_SIZE, count));
+      this.block = new Int32Array(max(CHUNK_SIZE, count));
       this.blocks.push(this.block);
       this.starts.push((this.start = this.length));
       this.fill = 0;
@@ -215,7 +219,7 @@ export class Log {
       case Tag.BigInt:
         return typeof value === 'bigint' && this.string(bigIntText(value)) === chunk.value[i];
       case Tag.Number:
-        return Object.is(chunk.value[i], value);
+        return objectIs(chunk.value[i], value);
       case Tag.Open:
         return false;
       default:
@@ -318,7 +322,7 @@ export class Log {
   // Reading any character of a string that `+` made copies all of it once. A program that adds to a long text again
   // and again would become quadratic, so the beginning of such a text comes from the texts that it was made of.
 
-  private readonly recent: string[] = Array.from({ length: RECENT_TEXTS }, () => '');
+  private readonly recent: string[] = arrayFrom({ length: RECENT_TEXTS }, () => '');
   private readonly recentIds = new Int32Array(RECENT_TEXTS);
   private next = 0;
   private readonly longIds = new SafeMap<number, number>();
