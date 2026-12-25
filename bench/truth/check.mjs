@@ -23,6 +23,30 @@ function assignedOn({ code }) {
   );
 }
 
+/**
+ * A print from the outside cannot see the private field `#n` that some classes have. An answer lists it, or counts it
+ * in the "… 2 more" at the end of an instance, which is then one more than the print has.
+ */
+function showsPrivate(said, truth) {
+  if (said.includes('#n: ')) return true;
+  return [...said.matchAll(/, … (\d+) more(?= \})/g)].some(({ 0: text, 1: count, index }) => {
+    const start = openingBrace(said, index);
+    const less = count === '1' ? '' : `, … ${count - 1} more`;
+    const corrected = said.slice(0, index) + less + said.slice(index + text.length);
+    return /\bC\d+ $/.test(said.slice(0, start)) && corrected === truth;
+  });
+}
+
+/** Where the braces begin that are open at a position. */
+function openingBrace(text, position) {
+  let depth = 0;
+  for (let i = position - 1; i >= 0; i--) {
+    if (text[i] === '}') depth++;
+    else if (text[i] === '{' && depth-- === 0) return i;
+  }
+  return 0;
+}
+
 /** Runs the programs of some seeds. The result lists everything that howcome says and the run contradicts. */
 export function check(folder, seeds) {
   rmSync(folder, { recursive: true, force: true });
@@ -83,7 +107,7 @@ function compare(investigation, { seed, lines, name }, reports, found) {
         const truth = truths[k];
         if (!truth) return;
         // A print from the outside cannot see private fields; getters show them.
-        if (!value.includes('#n: ')) equal(number, variable, value, [truth.long]);
+        if (!showsPrivate(value, truth.long)) equal(number, variable, value, [truth.long]);
         const { trace } = investigation;
         const given = event && trace.kind(event) === EventKind.Assign ? trace.a(event) : 0;
         if (trace.has(given) && trace.kind(given) === EventKind.NativeCall) {
@@ -107,12 +131,7 @@ function compare(investigation, { seed, lines, name }, reports, found) {
     const [, subject, last] = /^(\w+) is (.*?)(?: \(the last of \d+ values\))?$/s.exec(answer.summary) ?? [];
     const lastTruth = subject && after.at(-1)[subject]?.short;
     // After a loop its counter has one more value.
-    if (
-      lastTruth &&
-      !line.code.startsWith('for (let') &&
-      !lastTruth.includes('#n: ') &&
-      !last.includes('#n: ')
-    )
+    if (lastTruth && !line.code.startsWith('for (let') && !showsPrivate(last, lastTruth))
       equal(number, `the summary for ${subject}`, last, [lastTruth]);
     for (const step of answer.steps)
       for (const note of step.notes) {
@@ -125,7 +144,7 @@ function compare(investigation, { seed, lines, name }, reports, found) {
         if (step.code.startsWith('function') && said.startsWith('undefined')) continue;
         const own = reports[step.line] ?? {};
         const truths = [...(own.before ?? []), ...(own.after ?? [])].map((report) => report[subject]?.short);
-        const known = truths.filter((truth) => truth !== undefined && !said.includes('#n: '));
+        const known = truths.filter((truth) => truth !== undefined && !showsPrivate(said, truth));
         // "x is undefined: the object has no x" says more than the value.
         if (known.length)
           equal(

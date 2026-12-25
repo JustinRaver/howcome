@@ -196,7 +196,9 @@ const reflectModels: Record<string, ObjectModel> = {
   deleteProperty(r, frame, run) {
     const { 0: object, 1: key } = frame.args;
     const name = r.key(key);
-    if (!canLookInto(r, object) || !hasOwn(object, name)) return run();
+    // Exports cannot be deleted, and asking for one that has no value yet is an error.
+    if (!canLookInto(r, object) || types.isModuleNamespaceObject(object) || !hasOwn(object, name))
+      return run();
     const result = run();
     if (result) {
       const shadow = r.heap.shadow(object);

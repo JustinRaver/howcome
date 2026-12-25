@@ -20,8 +20,18 @@ interface Reference {
   write(value: Code): Code;
 }
 
-export function reference(g: Generator, node: acorn.MemberExpression, writeNode: Node): Reference {
+export function reference(
+  g: Generator,
+  node: acorn.MemberExpression,
+  writeNode: acorn.AssignmentExpression | acorn.UpdateExpression | acorn.MemberExpression,
+): Reference {
   const { h, register: o } = g;
+  const isPrefix = writeNode.type === 'UpdateExpression' && writeNode.prefix;
+  const writePlace = isPrefix
+    ? g.mapTo(node.property.start)
+    : 'operator' in writeNode
+      ? g.mapToOperator(node, writeNode.operator)
+      : '';
   const value = g.fn.temporary();
   const writeSite = (extra?: string) =>
     g.site(SiteKind.MemberWrite, writeNode, extra === undefined ? undefined : { t: extra });
@@ -67,7 +77,7 @@ export function reference(g: Generator, node: acorn.MemberExpression, writeNode:
       setup,
       read: () => read(g, node, target, false, node.start),
       write: (code) => ({
-        c: `${h}.set${suffix}(${writeSite(name)},${g.decision},${value},${origin},${quote(name)},${g.operands(code)})`,
+        c: `${writePlace}${h}.set${suffix}(${writeSite(name)},${g.decision},${value},${origin},${quote(name)},${g.operands(code)})`,
         o,
       }),
     };
@@ -84,7 +94,7 @@ export function reference(g: Generator, node: acorn.MemberExpression, writeNode:
       o,
     }),
     write: (code) => ({
-      c: `${h}.put${suffix}(${writeSite()},${g.decision},${pair},${g.operands(code)})`,
+      c: `${writePlace}${h}.put${suffix}(${writeSite()},${g.decision},${pair},${g.operands(code)})`,
       o,
     }),
   };
