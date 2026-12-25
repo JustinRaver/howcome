@@ -222,6 +222,8 @@ export class Graph {
         add(a, 'decision', 'run');
         break;
       case EventKind.ForeignParam:
+        // An error that recorded code threw before.
+        add(b, 'move');
         add(a, 'operand');
         break;
       case EventKind.Item:

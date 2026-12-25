@@ -68,3 +68,29 @@ if (Number('1') > 1) all.push('a'); // cause
 const copy = [...all];
 if (copy.length !== 1) throw new Error('empty');`,
   ));
+
+test('a call that was skipped, by what the function would have changed', (t) =>
+  findsCause(
+    t,
+    `const state = { output: '' };
+const append = (text) => {
+  state.output += text;
+};
+for (const part of ['a', 'b']) {
+  if (part === String('A')) append(part); // cause
+}
+if (state.output !== 'a') throw new Error('empty');`,
+  ));
+
+test('an error that came back through code that is not recorded', (t) =>
+  findsCause(
+    t,
+    `const names = { first: 'a' };
+const read = (key) => names[key].length;
+const wrap = new Function('read', 'fail', 'try { return read("last"); } catch (error) { fail(error); }'); // cause
+wrap(read, (error) => {
+  throw new Error('wrapped: ' + error.message);
+});`
+      .replace(' // cause', '')
+      .replace('names[key].length;', 'names[key].length; // cause'),
+  ));

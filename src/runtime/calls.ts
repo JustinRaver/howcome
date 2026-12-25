@@ -339,8 +339,9 @@ export class Calls extends Properties {
       return this.log.write(EventKind.Param, s, entry, this.setterOrigin, entry, position, value);
     }
     // An error that reaches a handler is dealt with.
-    if (isObject(value) && shadowOf(value)?.thrown) this.settleError(value);
-    return this.log.write(EventKind.ForeignParam, s, entry, entry, 0, position, value);
+    const thrown = isObject(value) ? (shadowOf(value)?.thrown ?? 0) : 0;
+    if (thrown) this.settleError(value);
+    return this.log.write(EventKind.ForeignParam, s, entry, entry, thrown, position, value);
   }
 
   restParam(s: number, position: number, value: unknown[]): number {

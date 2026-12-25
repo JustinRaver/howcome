@@ -13,6 +13,8 @@ export interface Arms {
 /** Names that a piece of code may change. */
 export interface Changes {
   bindings: Set<Binding>;
+  /** Local functions that the code calls; what they change is included. */
+  followed: Set<Node>;
   properties: Set<string>;
   /** Variables and properties that hold an object whose contents the code changes, as in `list.push(x)`. */
   contents: Set<Binding | string>;
@@ -175,7 +177,13 @@ export class SourceFile {
   changes(node: Node): Changes {
     let changes = this.changesOf.get(node);
     if (!changes) {
-      changes = { bindings: new Set(), properties: new Set(), contents: new Set(), throws: false };
+      changes = {
+        bindings: new Set(),
+        properties: new Set(),
+        contents: new Set(),
+        throws: false,
+        followed: new Set(),
+      };
       this.changesOf.set(node, changes);
       this.collectChanges(node, changes);
     }
@@ -222,6 +230,12 @@ export class SourceFile {
       const { object, property } = node.callee;
       if (property.type === 'Identifier' && MUTATORS.has(property.name))
         into.contents.add(this.holder(object) ?? '');
+    } else if (node.type === 'CallExpression' && node.callee.type === 'Identifier') {
+      const called = this.bindings.get(node.callee)?.value;
+      if (called && isFunction(called) && !into.followed.has(called)) {
+        into.followed.add(called);
+        this.collectChanges(called.body, into);
+      }
     } else if (node.type === 'ThrowStatement') into.throws = true;
     for (const child of children(node)) this.collectChanges(child, into);
   }
