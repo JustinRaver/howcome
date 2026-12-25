@@ -4,7 +4,12 @@ import type { Row } from '../answer/rows.js';
 import { shorten } from '../answer/format.js';
 
 const WIDTH = 118;
+const PLACE_COLUMN = 40;
 const CODE_COLUMN = 48;
+
+const shortenStart = (text: string, most: number): string =>
+  text.length > most ? `…${text.slice(1 - most)}` : text;
+
 /** Steps after the most important ones get only one line of output. */
 const MOST_DETAILED = 8;
 const NOTE_LINES = 2;
@@ -31,7 +36,7 @@ export class Printer {
 
   answer(answer: Answer): void {
     const { steps } = answer;
-    const places = steps.map(({ file, line }) => `${file}:${line}`);
+    const places = steps.map(({ file, line }) => shortenStart(`${file}:${line}`, PLACE_COLUMN));
     const layout: Layout = {
       id: Math.max(0, ...steps.map((step) => String(step.event).length)) + 1,
       place: Math.max(0, ...places.map((place) => place.length)),
