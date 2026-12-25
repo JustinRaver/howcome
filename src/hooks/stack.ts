@@ -1,6 +1,13 @@
 import { fileURLToPath } from 'node:url';
 import { inspect } from 'node:util';
+import type { Builtins } from '../runtime/builtins.js';
 import { RECORDED_FRAMES, RECORDER_SCRIPT } from '../runtime/messages.js';
+import { define, isAtStart, List } from '../runtime/safe.js';
+
+// Taken before the program can replace them.
+const { getOwnPropertySymbols } = Object;
+const { apply } = Reflect;
+const { repeat } = String.prototype;
 
 type Prepare = (error: Error, trace: NodeJS.CallSite[]) => unknown;
 
@@ -20,25 +27,32 @@ export function hideRecorderFrames(
   onRead: (error: unknown, trace: NodeJS.CallSite[]) => void,
   /** Whether the program has hooks of its own, whose frames belong in its traces. */
   hasHooks: () => boolean,
+  builtins: Builtins,
 ): void {
   const holder = Error as unknown as { prepareStackTrace: Prepare };
   const standard = holder.prepareStackTrace;
   if (Error.stackTraceLimit === FRAMES) Error.stackTraceLimit = RECORDED_FRAMES;
   holder.prepareStackTrace = function ErrorPrepareStackTrace(error, trace) {
     onRead(error, trace);
-    const own = trace.filter((frame) => {
+    const limit = Error.stackTraceLimit === RECORDED_FRAMES ? FRAMES : Error.stackTraceLimit;
+    const shown: NodeJS.CallSite[] = [];
+    const names: string[] = new List();
+    // By index and without methods, because the program can have replaced them.
+    for (let i = 0; i < trace.length; i++) {
+      const frame = trace[i]!;
       const name = frame.getScriptNameOrSourceURL();
-      if (name === HOOKS_SCRIPT && !hasHooks()) return false;
-      return !name?.startsWith(recorderFolder) && name !== RECORDER_SCRIPT;
-    });
-    if (own.length === 0) return standard(error, trace);
-    const text = standard(
-      error,
-      Error.stackTraceLimit === RECORDED_FRAMES ? own.slice(0, FRAMES) : own.slice(0, Error.stackTraceLimit),
-    );
+      if (name === RECORDER_SCRIPT || (name === HOOKS_SCRIPT && !hasHooks())) continue;
+      if (name && isAtStart(name, recorderFolder)) continue;
+      if (shown.length < limit) define(shown, shown.length, frame, true);
+      names[names.length] = name ?? '';
+    }
+    if (names.length === 0) return standard(error, trace);
+    // Node asks the error for its name and message here, so this can run code of the program.
+    const text = standard(error, shown);
     if (typeof text !== 'string') return text;
-    const named = text.replace(UNNAMED_COMPILE, '$1Module._compile (');
-    return withoutMaps(named, own, isTranslated);
+    return builtins.during(() =>
+      withoutMaps(text.replace(UNNAMED_COMPILE, '$1Module._compile ('), names, isTranslated),
+    );
   };
 }
 
@@ -46,13 +60,9 @@ export function hideRecorderFrames(
  * With a source map Node writes paths for the URLs of modules, and `<anonymous>` for functions without a name. For
  * files that have a map only because howcome rewrote them, this restores what Node writes otherwise.
  */
-function withoutMaps(
-  text: string,
-  trace: NodeJS.CallSite[],
-  isTranslated: (name: string) => boolean,
-): string {
+function withoutMaps(text: string, names: string[], isTranslated: (name: string) => boolean): string {
   let result = text;
-  for (const name of new Set(trace.map((frame) => frame.getScriptNameOrSourceURL()))) {
+  for (const name of new Set(names)) {
     if (!name || !/^(file:|\/|[A-Za-z]:)/.test(name) || isTranslated(name)) continue;
     const path = name.startsWith('file:') ? fileURLToPath(name) : name;
     result = result
@@ -89,8 +99,11 @@ export interface Place {
 /** Node adds where an `error` event was emitted when nothing listened to it. */
 export function addEmitter(error: unknown): void {
   if (!(error instanceof Error)) return;
-  const symbol = Object.getOwnPropertySymbols(error).find((s) => s.description === ADDS_EMITTER);
-  const add = symbol && (error as unknown as Record<symbol, unknown>)[symbol];
+  const symbols = getOwnPropertySymbols(error);
+  let add: unknown;
+  for (let i = 0; i < symbols.length; i++)
+    if (symbols[i]!.description === ADDS_EMITTER)
+      add = (error as unknown as Record<symbol, unknown>)[symbols[i]!];
   if (typeof add !== 'function') return;
   try {
     error.stack = String(add());
@@ -112,7 +125,7 @@ export function firstPlace(error: unknown): Place | null {
  * which would be the recorder for errors like reading a property of undefined.
  */
 export function crashReport(error: unknown, { name, line, column }: Place, text: string): string {
-  const head = `${name}:${line}\n${text}\n${' '.repeat(column - 1)}^\n`;
+  const head = `${name}:${line}\n${text}\n${apply(repeat, ' ', [column - 1])}^\n`;
   const end = `\nNode.js ${process.version}\n`;
   if (error instanceof Error) return `${head}\n${inspect(error)}\n${end}`;
   if (Object(error) === error) return `\n${head}${inspect(error)}\n${end}`;

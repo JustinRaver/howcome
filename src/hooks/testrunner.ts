@@ -1,6 +1,10 @@
 import { types } from 'node:util';
+import { SafeMap, valueIn } from '../runtime/safe.js';
 
-const { getOwnPropertyDescriptors, getPrototypeOf } = Object;
+const { getPrototypeOf } = Object;
+const { apply } = Reflect;
+// Taken now, because a program can put a recorded function in its place, and each call of that asks here again.
+const { includes } = Array.prototype;
 
 type Functions = Record<string, unknown>;
 const KINDS = ['test', 'it', 'describe', 'suite'];
@@ -12,16 +16,20 @@ const HOOKS = ['before', 'after', 'beforeEach', 'afterEach'];
  * below, where the recorder must not be.
  */
 export function asksForCaller(): (fn: unknown, self: unknown) => boolean {
-  let known: Set<unknown> | null = null;
+  let known: Map<unknown, true> | null = null;
   return (fn, self) => {
     if (!known) {
       // Asking for the module would load it, and with it the test runner.
       const { moduleLoadList } = process as unknown as { moduleLoadList: string[] };
-      if (!moduleLoadList.includes('NativeModule test')) return false;
+      if (!apply(includes, moduleLoadList, ['NativeModule test'])) return false;
       const module = process.getBuiltinModule('node:test') as unknown as Functions;
-      const kinds = KINDS.map((name) => module[name] as Functions);
-      const variants = kinds.flatMap((kind) => VARIANTS.map((name) => kind[name]));
-      known = new Set([...kinds, ...variants, ...HOOKS.map((name) => module[name])]);
+      known = new SafeMap();
+      for (let i = 0; i < KINDS.length; i++) {
+        const kind = module[KINDS[i]!] as Functions;
+        known.set(kind, true);
+        for (let j = 0; j < VARIANTS.length; j++) known.set(kind[VARIANTS[j]!], true);
+      }
+      for (let i = 0; i < HOOKS.length; i++) known.set(module[HOOKS[i]!], true);
     }
     return known.has(fn) || isOfContext(fn, self);
   };
@@ -31,8 +39,9 @@ export function asksForCaller(): (fn: unknown, self: unknown) => boolean {
 function isOfContext(fn: unknown, self: unknown): boolean {
   if (typeof self !== 'object' || self === null || types.isProxy(self)) return false;
   const prototype = getPrototypeOf(self) as object | null;
-  const own = prototype && !types.isProxy(prototype) ? getOwnPropertyDescriptors(prototype) : {};
-  const value = (name: string): unknown => (own as PropertyDescriptorMap)[name]?.value;
-  const maker = value('constructor') as { name?: unknown } | undefined;
-  return maker?.name === 'TestContext' && ['test', ...HOOKS].some((name) => value(name) === fn);
+  if (!prototype || types.isProxy(prototype)) return false;
+  const maker = valueIn(prototype, 'constructor');
+  if (typeof maker !== 'function' || valueIn(maker, 'name') !== 'TestContext') return false;
+  for (let i = 0; i < HOOKS.length; i++) if (valueIn(prototype, HOOKS[i]!) === fn) return true;
+  return valueIn(prototype, 'test') === fn;
 }

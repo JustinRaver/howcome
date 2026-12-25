@@ -2,9 +2,11 @@ import { LineIndex, originalPosition } from '../instrument/layout.js';
 import { parse } from '../instrument/index.js';
 import { children, type FunctionNode, isFunction, type Node } from '../instrument/scope.js';
 import { SiteKind } from '../instrument/sites.js';
+import { isReference } from '../runtime/heap.js';
 import { CHUNK_SIZE } from '../runtime/log.js';
 import { OVERFLOW_MESSAGE } from '../runtime/messages.js';
 import type { Recorder } from '../runtime/recorder.js';
+import { SafeMap, valueIn } from '../runtime/safe.js';
 import type { TraceFile } from '../trace/format.js';
 import { EventKind, ThrowWay } from '../trace/kinds.js';
 import type { Added } from './add-file.js';
@@ -13,15 +15,22 @@ const { getPrototypeOf } = Object;
 const { abs, floor, max } = Math;
 
 /** The errors that the language itself throws. Those of a program that makes them itself are recorded anyway. */
-const OWN_ERRORS = new Set<unknown>([
-  ...[ReferenceError.prototype, TypeError.prototype, RangeError.prototype],
-  ...[SyntaxError.prototype, URIError.prototype, EvalError.prototype],
-]);
+const OWN_ERRORS = new SafeMap<unknown, true>(
+  [ReferenceError, TypeError, RangeError, SyntaxError, URIError, EvalError].map(
+    ({ prototype }) => [prototype, true] as const,
+  ),
+);
 /** V8 calls this function when a stack trace is read for the first time. */
 const holder = Error as { prepareStackTrace?: unknown };
 
 /** Events that are looked at to find the calls that errors came from. */
 const MOST_SEARCHED = 50_000_000;
+
+/**
+ * Thrown while a stack is prepared, so that the engine does not keep a text for it. The text has the message of the
+ * moment when it is made, and many programs add something to the message of an error that they have caught.
+ */
+const NO_TEXT = {};
 
 /** More than the size of any file. */
 const FAR = 2 ** 40;
@@ -96,8 +105,10 @@ interface Frame {
  * does not exist. The recorder sees such an error only later, and the top of its stack tells where it came from.
  */
 export class EngineErrors {
-  private readonly files = new Map<string, KnownFile>();
+  private readonly files = new SafeMap<string, KnownFile>();
   private isLooking = false;
+  /** Only the frames are wanted, not the text of the stack. */
+  private isAsking = false;
   private isFresh = false;
   /** Calls that an error of the engine has ended. */
   private readonly failed = new Set<number>();
@@ -108,6 +119,8 @@ export class EngineErrors {
     private readonly recorder: Recorder,
     /** For engines whose stack traces are only a text. */
     private readonly framesOf: (error: Error) => EnginePlace[] = () => [],
+    /** Runs work that uses methods which the program can have replaced. */
+    private readonly during: (work: () => void) => void = (work) => work(),
   ) {}
 
   /** Called when stack traces are prepared in the way of howcome. */
@@ -130,19 +143,31 @@ export class EngineErrors {
   private look(error: unknown, isFresh: boolean): void {
     if (this.isLooking || this.isBlind || !isOwn(error)) return;
     this.isFresh = isFresh;
-    // Reading the stack for the first time calls `onStack`.
-    void error.stack;
+    this.isAsking = true;
+    try {
+      // Reading the stack for the first time calls `onStack`.
+      void error.stack;
+    } catch (thrown) {
+      if (thrown !== NO_TEXT) throw thrown;
+    } finally {
+      this.isAsking = false;
+    }
     this.onStack(error, this.framesOf(error));
     this.isFresh = false;
   }
 
   /** `places`: all frames of the stack, the innermost one first, also those of the recorder and of the engine. */
   onStack(error: unknown, places: EnginePlace[]): void {
-    const [top] = places;
+    this.note(error, places);
+    if (this.isAsking) throw NO_TEXT;
+  }
+
+  private note(error: unknown, places: EnginePlace[]): void {
+    const top = places.length > 0 ? places[0]! : null;
     if (!top || !this.files.has(top.name) || this.isLooking || !isOwn(error)) return;
     this.isLooking = true;
     try {
-      if (this.recorder.thrownAt(error) === 0) this.record(error, places);
+      if (this.recorder.thrownAt(error) === 0) this.during(() => this.record(error, places));
     } finally {
       this.isLooking = false;
     }
@@ -310,7 +335,10 @@ const isIn = ({ siteBase, sites }: TraceFile, site: number): boolean =>
   site >= siteBase && site < siteBase + sites.length;
 
 const isOwn = (error: unknown): error is Error =>
-  error instanceof Error && OWN_ERRORS.has(getPrototypeOf(error)) && error.message !== OVERFLOW_MESSAGE;
+  isReference(error) &&
+  OWN_ERRORS.has(getPrototypeOf(error)) &&
+  // The program can have put a getter there, which must not run.
+  valueIn(error, 'message') !== OVERFLOW_MESSAGE;
 
 /** The nodes around an offset, from the program to the innermost one. */
 function pathTo(program: Node, offset: number): Node[] {

@@ -6,9 +6,11 @@ import { isMainThread, threadId } from 'node:worker_threads';
 import { RECORDER_NAME } from '../instrument/index.js';
 import { CHUNK_SIZE } from '../runtime/log.js';
 import { restoreFunctionText } from '../runtime/function-text.js';
+import { Builtins, USED_WHILE_RUNNING } from '../runtime/builtins.js';
 import { Recorder } from '../runtime/recorder.js';
+import { List } from '../runtime/safe.js';
 import type { ClockHeader } from '../answer/local-time.js';
-import type { TraceFile, TraceHeader } from '../trace/format.js';
+import type { Failure, TraceFile, TraceHeader } from '../trace/format.js';
 import { RUNNING, saveTrace, TRACE } from '../trace/folder.js';
 import { reportCrashes } from './crash.js';
 import { type EnginePlace, EngineErrors } from './engine-errors.js';
@@ -28,6 +30,8 @@ const { DateTimeFormat } = Intl;
 
 /** Records one process, or one worker thread, from its start to its end. */
 class Session {
+  /** Made before the program can change anything. */
+  private readonly builtins = new Builtins(USED_WHILE_RUNNING);
   private readonly recorder: Recorder;
   private readonly loader: Loader;
   private readonly failures: Failures;
@@ -39,13 +43,13 @@ class Session {
 
   constructor(private readonly settings: RecordSettings) {
     this.recorder = new Recorder(max(2, ceil(settings.events / CHUNK_SIZE)));
-    this.loader = new Loader(this.recorder, settings);
-    this.engineErrors = new EngineErrors(this.recorder);
+    this.loader = new Loader(this.recorder, settings, this.builtins);
+    this.engineErrors = new EngineErrors(this.recorder, undefined, (work) => this.builtins.during(work));
     this.failures = new Failures(this.recorder, () => this.engineErrors.isBlind);
   }
 
   start(): void {
-    const { recorder, loader, failures, engineErrors } = this;
+    const { recorder, loader, failures, engineErrors, builtins } = this;
     // A variable of the global scope is no property of `globalThis`, so the program cannot come across it.
     runInThisContext(`let ${RECORDER_NAME}`);
     (runInThisContext(`(value) => { ${RECORDER_NAME} = value; }`) as (value: Recorder) => void)(recorder);
@@ -53,7 +57,7 @@ class Session {
     loader.onAdded = (added, url) => engineErrors.add(added, url, added.file.path);
     loader.install();
     recorder.codeAt = (site) => loader.codeAt(site);
-    recorder.originalText = (message) => withOriginalCode(message, recorder.codeAt);
+    recorder.originalText = (message) => builtins.during(() => withOriginalCode(message, recorder.codeAt));
     recorder.asksForCaller = asksForCaller();
     restoreFunctionText(recorder);
     hideRecorderFrames(
@@ -61,15 +65,18 @@ class Session {
       (name) => loader.isTranslated(name),
       (error, trace) => {
         recorder.noteOverflow(error);
-        engineErrors.onStack(error, trace.map(placeOf));
+        const places: EnginePlace[] = new List();
+        for (let i = 0; i < trace.length; i++) places[i] = placeOf(trace[i]!);
+        engineErrors.onStack(error, places);
       },
       () => loader.hasOtherHooks,
+      builtins,
     );
     engineErrors.start();
     // Without that, stack traces are printed as if there were no maps; see `hideRecorderFrames`.
     const isWanted = this.settings.sourceMaps;
     setSourceMapsSupport(true, { nodeModules: isWanted, generatedCode: isWanted });
-    reportCrashes(failures, loader);
+    reportCrashes(failures, loader, this.builtins);
     this.saveAtExit();
     if (isMainThread)
       new Stop(this.settings.folder, recorder.log, (stopped) => {
@@ -121,9 +128,16 @@ class Session {
 
   private isSaved = false;
   private save(): void {
-    const { recorder, loader, stopped } = this;
+    const { loader } = this;
     if (this.isSaved || (loader.files.length === 0 && loader.notRecorded.length === 0)) return;
     this.isSaved = true;
+    // Reads properties of errors, so code of the program can run here.
+    const failures = this.failures.list();
+    this.builtins.during(() => this.write(failures));
+  }
+
+  private write(failures: Failure[]): void {
+    const { recorder, loader, stopped } = this;
     mkdirSync(this.settings.folder, { recursive: true });
     saveTrace(this.path(TRACE), recorder.log, recorder.heap, {
       argv: process.argv,
@@ -134,7 +148,7 @@ class Session {
       startedAt: this.startedAt,
       files: this.loadedFiles(),
       notRecorded: loader.notRecorded,
-      failures: this.failures.list(),
+      failures,
       ...clock(this.zone),
       ...(stopped ? { stopped } : {}),
     });

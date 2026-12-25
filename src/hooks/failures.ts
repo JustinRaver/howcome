@@ -1,6 +1,7 @@
 import { inspect } from 'node:util';
 import type { EscapedError } from '../runtime/core.js';
 import type { Recorder } from '../runtime/recorder.js';
+import { List } from '../runtime/safe.js';
 import type { Failure } from '../trace/format.js';
 
 const MOST_FAILURES = 200;
@@ -45,14 +46,20 @@ export class Failures {
     const { escaped, swallowed } = this.recorder;
     // A runner that calls test functions directly catches their errors inside a call that returns normally. Programs
     // also do that with errors that do not matter, so failed assertions come first, then the latest error.
-    const inRunner =
-      escaped.length === 0
-        ? [...swallowed.filter(isAssertion), ...swallowed.filter((e) => !isAssertion(e)).reverse()]
-        : [];
-    return [
-      ...escaped.map(({ id, error }) => this.describe(id, error, 'escaped')),
-      ...inRunner.map(({ id, error }) => this.describe(id, error, 'swallowed')),
-    ].slice(0, MOST_FAILURES);
+    const inOrder: EscapedError[] = new List();
+    const others: EscapedError[] = new List();
+    const isEscaped = escaped.length > 0;
+    const known = isEscaped ? escaped : swallowed;
+    for (let i = 0; i < known.length; i++) {
+      const list = isEscaped || isAssertion(known[i]!) ? inOrder : others;
+      list[list.length] = known[i]!;
+    }
+    for (let i = others.length - 1; i >= 0; i--) inOrder[inOrder.length] = others[i]!;
+    // Properties of an error can be getters of the program, so its own prototypes have to stay in place.
+    const failures: Failure[] = new List();
+    for (let i = 0; i < inOrder.length && i < MOST_FAILURES; i++)
+      failures[i] = this.describe(inOrder[i]!.id, inOrder[i]!.error, isEscaped ? 'escaped' : 'swallowed');
+    return failures;
   }
 
   private describe(event: number, error: unknown, kind: Failure['kind']): HiddenFailure {

@@ -1,9 +1,11 @@
 import { readFileSync } from 'node:fs';
-import NodeModule, { type RegisterHooksOptions, syncBuiltinESMExports } from 'node:module';
+import NodeModule, { type LoadFnOutput, type RegisterHooksOptions, syncBuiltinESMExports } from 'node:module';
 import { dirname, isAbsolute, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { NotRecordable, RECORDER_NAME } from '../instrument/index.js';
 import { LineIndex, type Mapping, originalPosition, sourceMap } from '../instrument/layout.js';
+import type { Builtins } from '../runtime/builtins.js';
+import { hasText, isAtStart, SafeMap } from '../runtime/safe.js';
 import type { Recorder } from '../runtime/recorder.js';
 import type { TraceFile } from '../trace/format.js';
 import { addFile, type Added, codeAt } from './add-file.js';
@@ -16,6 +18,8 @@ export interface LoaderOptions {
   include: string[];
 }
 
+const { apply } = Reflect;
+
 type Compile = (this: NodeModule, code: string, path: string, ...rest: unknown[]) => unknown;
 
 /** Rewrites the program's files while Node loads them. */
@@ -27,12 +31,13 @@ export class Loader {
   onFile: (path: string) => void = () => {};
   /** Called with every file that was rewritten, and the URL that it was loaded from. */
   onAdded: (added: Added, url: string) => void = () => {};
-  private readonly resolutions = new Map<string, string>();
+  private readonly resolutions = new SafeMap<string, string>();
   private readonly ownFolder = dirname(dirname(fileURLToPath(import.meta.url))) + sep;
 
   constructor(
     private readonly recorder: Recorder,
     private readonly options: LoaderOptions,
+    private readonly builtins: Builtins,
   ) {
     recorder.resolve = (source, parent) => this.resolutions.get(`${parent}\n${source}`);
   }
@@ -65,16 +70,21 @@ export class Loader {
     const compile = prototype._compile;
     const rewrite = (code: string, path: string, isMain: boolean): string => {
       const url = pathToFileURL(path).href;
-      if (code.includes(RECORDER_NAME) || !isAbsolute(path) || !this.isRecorded(url)) return code;
+      if (!isAbsolute(path) || !this.isRecorded(url)) return code;
       const isTried = this.notRecorded.some((f) => f.path === path);
       if (!isTried) return this.rewrite(url, path, code, 'commonjs') ?? code;
       // A file with the syntax of a module that is loaded with `require`. Node loads the main file once more itself.
       return isMain ? code : (this.rewrite(url, path, code, 'module') ?? code);
     };
     // The name appears in stack traces.
-    prototype._compile = function _compile(code, path, ...rest) {
-      const isCommonJs = typeof code === 'string' && rest[0] !== 'module';
-      return compile.call(this, isCommonJs ? rewrite(code, path, this.id === '.') : code, path, ...rest);
+    const { builtins } = this;
+    prototype._compile = function _compile(...args) {
+      const { 0: code, 1: path, 2: goal, length } = args;
+      if (length > 1 && typeof code === 'string' && goal !== 'module' && !hasText(code, RECORDER_NAME)) {
+        const isMain = this.id === '.';
+        args[0] = builtins.during(() => rewrite(code, path, isMain));
+      }
+      return apply(compile, this, args);
     };
   }
 
@@ -86,17 +96,22 @@ export class Loader {
     },
     load: (url, context, nextLoad) => {
       const result = nextLoad(url, context);
-      if (!url.startsWith('file:') || !this.isRecorded(url)) return result;
-      const { format } = result;
-      if (format === 'json' || format === 'wasm' || format === 'addon' || format === 'builtin') return result;
-      const path = fileURLToPath(url);
-      const text = result.source ? textOf(result.source) : readFileSync(path, 'utf8');
-      const isModule = format === 'module' || format === 'module-typescript';
-      const code = this.rewrite(url, path, text, isModule ? 'module' : 'commonjs');
-      if (code === null) return result;
-      return { ...result, format: isModule ? 'module' : 'commonjs', source: code, shortCircuit: true };
+      return isAtStart(url, 'file:') ? this.builtins.during(() => this.recorded(url, result)) : result;
     },
   };
+
+  /** What runs instead of a file that Node has loaded. */
+  private recorded(url: string, result: LoadFnOutput): LoadFnOutput {
+    if (!this.isRecorded(url)) return result;
+    const { format } = result;
+    if (format === 'json' || format === 'wasm' || format === 'addon' || format === 'builtin') return result;
+    const path = fileURLToPath(url);
+    const text = result.source ? textOf(result.source) : readFileSync(path, 'utf8');
+    const isModule = format === 'module' || format === 'module-typescript';
+    const code = this.rewrite(url, path, text, isModule ? 'module' : 'commonjs');
+    if (code === null) return result;
+    return { ...result, format: isModule ? 'module' : 'commonjs', source: code, shortCircuit: true };
+  }
 
   private isRecorded(url: string): boolean {
     const path = fileURLToPath(url);
