@@ -3,12 +3,13 @@ import type { Node } from '../instrument/scope.js';
 import type { Failure, TraceFile } from '../trace/format.js';
 import { SiteKind } from '../instrument/sites.js';
 import type { LeftAlone } from '../instrument/index.js';
-import { EventKind, Tag } from '../trace/kinds.js';
+import { CallFlag, EventKind, Tag } from '../trace/kinds.js';
 import type { Trace } from '../trace/read.js';
 import { Explainer } from './explain.js';
 import { nearest, oneLine, shorten } from './format.js';
 import { Graph } from './graph.js';
 import { Notes } from './notes.js';
+import { type Had, Places } from './places.js';
 import { OVERFLOW_MESSAGE } from '../runtime/messages.js';
 import { Reach } from './reach.js';
 import { type Row, RowBuilder } from './rows.js';
@@ -206,9 +207,7 @@ export class Investigation {
               [node.right, b],
             ];
       case 'AssignmentExpression':
-        return [
-          [node.right, trace.kind(id) === EventKind.Operation || trace.kind(id) === EventKind.Write ? b : a],
-        ];
+        return [[node.right, IN_A.has(trace.kind(id)) ? a : b]];
       case 'MemberExpression':
         return [[node.object, a]];
       case 'UnaryExpression':
@@ -238,7 +237,19 @@ export class Investigation {
         const kind = trace.kind(id);
         if (kind !== EventKind.Call && kind !== EventKind.NativeCall) return [];
         const pairs: [Node, number][] = [];
-        if (!node.arguments.some((x) => x.type === 'SpreadElement')) {
+        const { callee } = node;
+        const hasSpread = node.arguments.some((x) => x.type === 'SpreadElement');
+        if (trace.list(trace.c(id), 0) & CallFlag.Unwrapped && callee.type === 'MemberExpression') {
+          pairs.push([callee.object, a]);
+          const isCall = callee.property.type === 'Identifier' && callee.property.name === 'call';
+          const passed = isCall ? graph.arguments(id) : [];
+          if (!hasSpread)
+            [graph.receiver(id), ...passed].forEach(
+              (origin, i) => node.arguments[i] && pairs.push([node.arguments[i], origin]),
+            );
+          return pairs;
+        }
+        if (!hasSpread) {
           graph
             .arguments(id)
             .forEach((origin, i) => node.arguments[i] && pairs.push([node.arguments[i], origin]));
@@ -252,19 +263,28 @@ export class Investigation {
   }
 
   /** What a line stored, or else all that it computed, in the order of the run. */
-  private computed(file: TraceFile, location: Location): number[] {
+  private computed(file: TraceFile, location: Location): Had[] {
     const { trace } = this;
     const all = this.eventsOn(file, location);
     const stored = new Set(
       all.map(({ id, node }) => this.targetOf(id, node)).filter((name) => name !== null),
     );
     const ids = stored.size
-      ? [...stored].flatMap((name) => this.occurrences(file, location, name))
+      ? [...stored].flatMap((name) => this.occurrences(file, location, name)).map(({ origin }) => origin)
       : all
           .filter(({ id }) => VALUE_KINDS.has(trace.kind(id)) && !this.isCallbackOf(id))
+          .filter(({ id, node }) => !this.isSideEffect(id, node))
           .filter(({ id }) => trace.kind(id) !== EventKind.Branch && trace.value(id)?.tag !== Tag.Open)
           .map(({ id }) => id);
-    return [...new Set(ids)].sort((x, y) => x - y);
+    return [...new Set(ids)].sort((x, y) => x - y).map((id) => ({ id, origin: id }));
+  }
+
+  /** What had the value of an event; for a statement, that is its condition. */
+  private codeOf(id: number): string {
+    const node = id > 0 ? this.graph.node(id) : undefined;
+    const test = node?.type.endsWith('Statement') && 'test' in node ? node.test : null;
+    if (!test || this.trace.kind(id) !== EventKind.Branch) return this.notes.code(id);
+    return oneLine(this.graph.source(this.trace.fileOfSite(this.trace.siteId(id))!).text(test));
   }
 
   private labelOf(id: number): string {
@@ -289,51 +309,46 @@ export class Investigation {
     return `Nothing on line ${location.line} matches ${expression}.${hint}${has}`;
   }
 
-  /** Origins of the values that an expression had on a line, in the order of the run. */
-  private occurrences(file: TraceFile, location: Location, expression: string | null): number[] {
+  private readonly placesOf = new Map<TraceFile, Places>();
+  places(file: TraceFile): Places {
+    let places = this.placesOf.get(file);
+    if (!places) this.placesOf.set(file, (places = new Places(this, file)));
+    return places;
+  }
+
+  /** The values that an expression had on a line, in the order of the run. */
+  private occurrences(file: TraceFile, location: Location, expression: string | null): Had[] {
     const { trace } = this;
-    const source = this.graph.source(file);
-    const all = this.eventsOn(file, location).filter(({ id }) => trace.kind(id) !== EventKind.Entry);
-    if (expression === null) {
-      const ranked = all.filter(({ id }) => VALUE_KINDS.has(trace.kind(id)));
-      const best = ranked.reduce<(typeof ranked)[number] | null>(
-        (x, y) => (!x || y.size > x.size ? y : x),
-        null,
-      );
-      const main = all.filter(({ id }) => STORING_KINDS.has(trace.kind(id)));
-      const site = main[0] ? trace.siteId(main[0].id) : best && trace.siteId(best.id);
-      const target = main[0] && this.targetOf(main[0].id, main[0].node);
-      if (target) return this.occurrences(file, location, target);
-      return all.filter(({ id }) => trace.siteId(id) === site).map(({ id }) => id);
-    }
-    const wanted = oneLine(expression);
-    /** Events that gave a value to the variable or property of that name. */
-    const stored: number[] = [];
-    const found = new Map<number, number>();
-    for (const { id, node } of all) {
-      const kind = trace.kind(id);
-      if (this.isCallbackOf(id) || kind === EventKind.Print) continue;
-      const target = this.targetOf(id, node);
-      if (target !== null) {
-        if (target === wanted) stored.push(id);
-        else if (kind === EventKind.Assign) continue;
-      }
-      if (VALUE_KINDS.has(kind) && node && oneLine(source.text(node)) === wanted) found.set(id, id);
-      for (const [operand, origin] of this.operands(id))
-        if (origin !== 0 && oneLine(source.text(operand)) === wanted) found.set(id, origin);
-    }
-    // What a line stores says more than what it had before.
-    if (stored.length) return this.finalValues(stored.sort((x, y) => x - y));
-    const origins = [...found].sort(([x], [y]) => x - y).map(([, origin]) => origin);
-    // `a ? b : c` has one value, although the decision and the result are two events.
-    const moved = new Set(
-      origins.flatMap((id) => {
-        const from = this.graph.edges(id).filter((edge) => edge.kind === 'move');
-        const decision = id > 0 && trace.kind(id) === EventKind.Pick ? [trace.b(id)] : [];
-        return [...from.map(({ to }) => to), ...decision];
-      }),
+    if (expression !== null) return this.valuesOf(file, location, oneLine(expression));
+    const all = this.eventsOn(file, location).filter(
+      ({ id, node }) => trace.kind(id) !== EventKind.Entry && !this.isSideEffect(id, node),
     );
-    return origins.filter((origin, i) => origin !== origins[i - 1] && !moved.has(origin));
+    const ranked = all.filter(({ id }) => VALUE_KINDS.has(trace.kind(id)));
+    const best = ranked.reduce<(typeof ranked)[number] | null>(
+      (x, y) => (!x || y.size > x.size ? y : x),
+      null,
+    );
+    const main = all.filter(({ id }) => STORING_KINDS.has(trace.kind(id)));
+    const site = main[0] ? trace.siteId(main[0].id) : best && trace.siteId(best.id);
+    const target = main[0] && this.targetOf(main[0].id, main[0].node);
+    if (target) return this.occurrences(file, location, target);
+    return all.filter(({ id }) => trace.siteId(id) === site).map(({ id }) => ({ id, origin: id }));
+  }
+
+  private valuesOf(file: TraceFile, { line }: Location, text: string): Had[] {
+    const places = this.places(file);
+    const matching = places.matching(line, text);
+    // What a line stores says more than what it had before.
+    const targets = matching.filter(({ isTarget }) => isTarget);
+    return (targets.length ? targets : matching)
+      .flatMap((known) => places.valuesOf(known))
+      .sort((x, y) => x.id - y.id);
+  }
+
+  /** Whether an event tells what a call of a builtin changed, and not what it gave. */
+  isSideEffect(id: number, node: Node | undefined): boolean {
+    const isCall = node?.type === 'CallExpression' || node?.type === 'NewExpression';
+    return isCall && STORING_KINDS.has(this.trace.kind(id));
   }
 
   /** Leaves out what a parameter got when a default replaced it, and an operand that was converted first. */
@@ -403,47 +418,45 @@ export class Investigation {
       if (ran && expression) throw new NoAnswer(this.unmatched(file, location, expression));
       return this.whyNot(file, location, 'why');
     }
-    const last = origins[origins.length - 1]!;
-    if (last > 0 && this.trace.kind(last) === EventKind.Attempt)
-      return this.explained(question, this.notes.note(last), [last]);
-    const value = this.notes.format.origin(last, last);
+    const { id, origin: last, isAttempt } = origins[origins.length - 1]!;
+    if (isAttempt) return this.explained(question, this.notes.note(last), [last]);
+    const value = this.notes.format.origin(last, id);
     const times = origins.length > 1 ? ` (the last of ${origins.length} values${this.keptText()})` : '';
     const isReturn = !expression && last > 0 && this.trace.kind(last) === EventKind.Return;
     const summary = isReturn
       ? `the function returns ${value}${times}`
-      : `${expression ?? shorten(this.notes.code(last), 50)} is ${value}${times}`;
+      : `${expression ?? shorten(this.codeOf(last), 50)} is ${value}${times}`;
     return this.explained(question, summary, [last]);
   }
 
   values(file: TraceFile, location: Location, expression: string | null, most: number): ValueList {
     const found = expression === null ? this.computed(file, location) : [];
     const all = found.length ? found : this.occurrences(file, location, expression);
-    const isAttempt = (id: number): boolean => id > 0 && this.trace.kind(id) === EventKind.Attempt;
-    const origins = all.filter((id) => !isAttempt(id));
+    const had = all.filter(({ isAttempt }) => !isAttempt);
     const ran = this.hasEvents(file, location) || this.reach(file).at(location.line).kind === 'ran';
     const fixed = this.fixedNames(file, location.line).find(({ name }) => name === expression);
-    if (all.length === 0 && ran && fixed) origins.push(fixed.origin);
+    if (all.length === 0 && ran && fixed) had.push({ id: 0, origin: fixed.origin });
     const question = `values ${location.path}:${location.line}${expression ? ` ${expression}` : ''}`;
-    if (origins.length === 0) {
-      if (all.length > 0) throw new NoAnswer(`Nothing was stored: ${this.notes.note(all.at(-1)!)}.`);
+    if (had.length === 0) {
+      if (all.length > 0) throw new NoAnswer(`Nothing was stored: ${this.notes.note(all.at(-1)!.origin)}.`);
       throw new NoAnswer(
         ran && expression
           ? this.unmatched(file, location, expression)
           : `No value was recorded for ${expression ?? `line ${location.line}`}.`,
       );
     }
-    const values = origins.slice(0, most).map((id) => {
-      const place = this.explainer.place(id);
+    const values = had.slice(0, most).map(({ id, origin }) => {
+      const place = this.explainer.place(origin);
       return {
-        event: Math.max(id, 0),
+        event: Math.max(origin, 0),
         line: place?.line ?? 0,
         code: place ? oneLine(this.trace.lineText(place.file, place.line)) : '',
-        expression: expression ?? this.labelOf(id),
-        value: this.notes.format.origin(id, id, 100),
+        expression: expression ?? this.labelOf(origin),
+        value: this.notes.format.origin(origin, id, 100),
       };
     });
-    const summary = `${origins.length} value${origins.length === 1 ? '' : 's'}${this.keptText()}`;
-    return { question, summary, values, count: origins.length, remarks: this.remarks() };
+    const summary = `${had.length} value${had.length === 1 ? '' : 's'}${this.keptText()}`;
+    return { question, summary, values, count: had.length, remarks: this.remarks() };
   }
 
   private readonly reaches = new Map<TraceFile, Reach>();
@@ -547,6 +560,8 @@ const KEYWORDS = ['true', 'false', 'null', 'undefined', 'this'];
 const timesText = (times: number): string => (times > 1 ? ` (${times} times)` : '');
 
 const STORING_KINDS = new Set<EventKind>([EventKind.Assign, EventKind.Write, EventKind.Attempt]);
+/** Assignments of variables; the others have the target there. */
+const IN_A = new Set<EventKind>([EventKind.Assign, EventKind.Pick, EventKind.Branch]);
 const VALUE_KINDS = new Set<EventKind>([
   ...[EventKind.Assign, EventKind.Operation, EventKind.Read, EventKind.ReadComputed, EventKind.Write],
   ...[EventKind.Call, EventKind.NativeCall, EventKind.Return, EventKind.Param, EventKind.ForeignParam],

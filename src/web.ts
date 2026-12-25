@@ -6,7 +6,7 @@ import { Failures } from './hooks/failures.js';
 import { type Added, addFile, codeAt } from './hooks/add-file.js';
 import { withOriginalCode } from './hooks/original.js';
 import { type Answer, type Location, NoAnswer, type ValueList } from './answer/questions.js';
-import { type Place, Places } from './answer/places.js';
+import type { Place } from './answer/places.js';
 import { Run } from './answer/run.js';
 import { MOST_WIDTH, Printer } from './cli/print.js';
 import { NotRecordable, RECORDER_NAME } from './instrument/index.js';
@@ -329,7 +329,7 @@ class Program {
       whyNot: (line) => answers.whyNot(place(line)),
       values: (line, expression, most = 50) => answers.values(place(line), expression, most),
       step: (event) => investigation!.origin(event),
-      places: () => (file ? new Places(investigation!, file).list() : []),
+      places: () => (file ? investigation!.places(file).list() : []),
       skipped: () => (file ? investigation!.reach(file).skipped() : []),
     };
   }

@@ -1,7 +1,8 @@
 import type { Node } from '../instrument/scope.js';
 import { SiteKind } from '../instrument/sites.js';
 import type { TraceFile } from '../trace/format.js';
-import { EventKind, Tag } from '../trace/kinds.js';
+import { AssignmentEffect, EventKind, Tag } from '../trace/kinds.js';
+import { oneLine } from './format.js';
 import type { Investigation } from './questions.js';
 
 /** An expression or a variable in the source that had a value. */
@@ -15,24 +16,33 @@ export interface Place {
   event: number;
   /** The last value. */
   value: string;
-  /** How many values it had. */
+  /** How many values it had: one for each time that the place was reached. */
   count: number;
+  /** The last `MOST_VALUES` of them, in the order of the run. */
+  values: { event: number; value: string }[];
 }
 
-interface Had {
-  /** The event at which the place had the value. */
+/** A value that a place had. */
+export interface Had {
+  /** The event at which the place had it. */
   id: number;
+  /** Where it came from. */
   origin: number;
+  /** It was assigned there, but not stored. */
+  isAttempt?: boolean;
 }
-interface Known {
+export interface Known {
   start: number;
   end: number;
-  /** Values that the place itself got, or else those that the code around it took from there, by the site. */
+  /** Values that the place itself got (or was assigned without effect), or else those that the code around it took from there, by the site. */
   own: Had[];
   used: Map<number, Had[]>;
+  /** Whether `own` holds what was stored there. */
+  isTarget: boolean;
 }
 
 const LARGEST_VALUE = 100;
+const MOST_VALUES = 20;
 const NO_VALUE = /^(Literal|(Arrow)?FunctionExpression|ClassExpression|Super|Import|MetaProperty)$/;
 const RESULTS = new Set<EventKind>([
   ...[EventKind.Assign, EventKind.Operation, EventKind.Read, EventKind.ReadComputed, EventKind.Pick],
@@ -48,17 +58,15 @@ const RESULTS = new Set<EventKind>([
 /** Calls of builtins have such events too, for what they change. */
 const WRITES = new Set<EventKind>([EventKind.Write, EventKind.Attempt]);
 
-/** Everything in a file that had a value, in the order of the source; what is around another place comes first. */
+/** Everything in a file that had a value. */
 export class Places {
   private readonly known = new Map<string, Known>();
 
   constructor(
     private readonly investigation: Investigation,
     private readonly file: TraceFile,
-  ) {}
-
-  list(): Place[] {
-    const { graph } = this.investigation;
+  ) {
+    const { graph } = investigation;
     const source = graph.source(this.file);
     this.file.sites.forEach((_, i) => {
       const siteId = this.file.siteBase + i;
@@ -67,18 +75,44 @@ export class Places {
       if (node) this.addSite(siteId, node, events);
     });
     this.addFixed();
+  }
+
+  /** In the order of the source; what is around another place comes first. */
+  list(): Place[] {
     return [...this.known.values()]
       .sort((x, y) => x.start - y.start || y.end - x.end)
       .flatMap((known) => this.place(known) ?? []);
   }
 
-  private place({ start, end, own, used }: Known): Place | null {
-    const { trace, notes } = this.investigation;
+  /** The places on a line that have a certain text. */
+  matching(line: number, text: string): Known[] {
+    const { trace, graph } = this.investigation;
+    const source = graph.source(this.file);
+    return [...this.known.values()].filter(
+      (known) =>
+        trace.placeAt(this.file, known.start).line === line &&
+        this.valuesOf(known).length > 0 &&
+        oneLine(source.text(known)) === text,
+    );
+  }
+
+  /** In the order of the run. */
+  valuesOf({ own, used }: Known): Had[] {
     let had = own;
     // A receiver is used by the access of the method and by the call.
     if (had.length === 0) for (const list of used.values()) if (list.length > had.length) had = list;
-    const last = had.reduce<Had | null>((x, y) => (!x || y.id > x.id ? y : x), null);
-    if (!last) return null;
+    return had.toSorted((x, y) => x.id - y.id);
+  }
+
+  private place(known: Known): Place | null {
+    const { start, end } = known;
+    const { trace, notes } = this.investigation;
+    const had = this.valuesOf(known).filter(({ isAttempt }) => !isAttempt);
+    if (had.length === 0) return null;
+    const values = had.slice(-MOST_VALUES).map(({ id, origin }) => ({
+      event: origin,
+      value: notes.format.origin(origin, id, LARGEST_VALUE),
+    }));
     const from = trace.placeAt(this.file, start);
     const to = trace.placeAt(this.file, end);
     return {
@@ -86,23 +120,24 @@ export class Places {
       column: from.column,
       endLine: to.line,
       endColumn: to.column,
-      event: last.origin,
-      value: notes.format.origin(last.origin, last.id, LARGEST_VALUE),
+      ...values.at(-1)!,
       count: had.length,
+      values,
     };
   }
 
   private knownAt({ start, end }: Node): Known {
     const key = `${start}:${end}`;
     let known = this.known.get(key);
-    if (!known) this.known.set(key, (known = { start, end, own: [], used: new Map() }));
+    if (!known) this.known.set(key, (known = { start, end, own: [], used: new Map(), isTarget: false }));
     return known;
   }
 
   private addSite(siteId: number, node: Node, events: number[]): void {
     const { trace, graph } = this.investigation;
     const source = graph.source(this.file);
-    const isValue = isExpression(node) && !(node.type === 'UpdateExpression' && !node.prefix);
+    const isOldValue = node.type === 'UpdateExpression' && !node.prefix;
+    const isValue = isExpression(node) && !isOldValue;
     const decided = new Set(
       events.filter((id) => trace.kind(id) === EventKind.Pick).map((id) => trace.b(id)),
     );
@@ -111,23 +146,31 @@ export class Places {
     for (const id of events) {
       const kind = trace.kind(id);
       if (kind === EventKind.Print || this.investigation.isCallbackOf(id)) continue;
-      for (const [part, origin] of this.parts(id, node, siteId)) this.addUse(siteId, part, { id, origin });
+      // The event itself can change the value.
+      const before = this.startOf(id) - 1;
+      for (const [part, origin] of this.parts(id, node, siteId)) {
+        this.addUse(siteId, part, { id: before, origin });
+      }
       const value = trace.value(id);
       if (value?.tag === Tag.Open) continue;
-      if (kind !== EventKind.Attempt && this.investigation.targetOf(id, node) !== null) {
+      if (this.investigation.targetOf(id, node) !== null) {
         stored.push(id);
         target ??= source.boundName(siteId) ?? targetNode(node);
       }
-      const isResult =
-        RESULTS.has(kind) ||
-        (WRITES.has(kind) && node.type === 'AssignmentExpression') ||
-        (kind === EventKind.Branch && !decided.has(id) && this.isShortened(id, node));
-      if (isValue && isResult) this.knownAt(node).own.push({ id, origin: id });
+      if (!isValue || !this.isResult(id, node, decided.has(id))) continue;
+      const origin = kind === EventKind.Write || kind === EventKind.Attempt ? this.assigned(id) : id;
+      if (origin !== 0) this.knownAt(node).own.push({ id, origin });
     }
     if (!target) return;
-    const { own } = this.knownAt(target);
+    const final = this.investigation.finalValues(stored);
+    // `i++` gives what `i` was, after a conversion to a number.
+    if (isOldValue && target.type === 'Identifier')
+      this.knownAt(node).own.push(...final.map((id) => ({ id, origin: trace.a(id) })));
+    const known = this.knownAt(target);
+    const { own } = known;
     if (target === node) own.length = 0;
-    for (const id of this.investigation.finalValues(stored)) own.push({ id, origin: id });
+    known.isTarget = true;
+    for (const id of final) own.push({ id, origin: id, isAttempt: trace.kind(id) === EventKind.Attempt });
   }
 
   private addUse(siteId: number, node: Node, had: Had): void {
@@ -157,8 +200,24 @@ export class Places {
           return [[parent.init, a]];
         break;
       }
+      case EventKind.Write:
+      case EventKind.Attempt: {
+        const target = targetNode(node);
+        if (target?.type !== 'MemberExpression') break;
+        const parts: [Node, number][] = [...this.investigation.operands(id), [target.object, a]];
+        if (target.computed) parts.push([target.property, trace.list(trace.c(id), 2)]);
+        return parts;
+      }
+      case EventKind.Pick:
+        if (node.type !== 'ConditionalExpression') break;
+        return [[graph.isTrue(trace.b(id)) ? node.consequent : node.alternate, a]];
+      case EventKind.ItemsEnd:
+        if (trace.c(id) > 0 || isAsyncLoop(node)) return [];
+        break;
       case EventKind.Read:
       case EventKind.Item:
+        if (isAsyncLoop(node)) return [];
+        if (trace.kind(id) === EventKind.Item && !this.isFirstItem(siteId, id)) return [];
         if (node.type !== 'MemberExpression' && node.type !== 'ForOfStatement') {
           const taken = this.takenApart(node);
           return taken ? [[taken, a]] : [];
@@ -168,15 +227,18 @@ export class Places {
         // The body of an arrow function.
         if (isExpression(node)) return [[node, a]];
         break;
+      case EventKind.Part:
+        // It comes with the access itself.
+        return [];
       case EventKind.Yield:
-        return node.type === 'YieldExpression' && node.argument && !node.delegate ? [[node.argument, a]] : [];
+        // Without an origin, this can also be the value that the generator got back.
+        return node.type === 'YieldExpression' && node.argument ? [[node.argument, a]] : [];
       case EventKind.Create: {
         const at = trace.c(id);
-        const count = trace.list(at, 1);
-        const values = Array.from({ length: Math.max(count, 0) }, (_, i) => trace.list(at, 3 + 2 * i));
-        const parts = node.type === 'ArrayExpression' ? node.elements : propertiesOf(node);
-        if (parts.some((part) => part?.type === 'SpreadElement')) return [];
-        return parts.flatMap((part, i): [Node, number][] => (part ? [[part, values[i] ?? 0]] : []));
+        const origins = new Map<string, number>();
+        for (let i = 0; i < trace.list(at, 1); i++)
+          origins.set(graph.objects.keyText(trace.list(at, 2 + 2 * i)), trace.list(at, 3 + 2 * i));
+        return [...partsOf(node)].map(([key, part]) => [part, origins.get(key) ?? 0]);
       }
       case EventKind.ReadComputed:
         if (node.type === 'MemberExpression' && node.computed)
@@ -188,10 +250,66 @@ export class Places {
       : this.investigation.operands(id);
   }
 
+  /** The first event of an access: a setter or the trap of a proxy runs before the event of the assignment. */
+  private startOf(id: number): number {
+    const { trace } = this.investigation;
+    if (trace.kind(id) !== EventKind.Attempt) return id;
+    const effect = trace.list(trace.c(id), 3);
+    if (effect !== AssignmentEffect.Setter && effect !== AssignmentEffect.Proxy) return id;
+    for (let at = id - 1; at > 0 && trace.has(at); at--)
+      if (trace.decision(at) === trace.decision(id) && trace.kind(at) === EventKind.Entry) return at;
+      else if (trace.decision(at) === trace.decision(id)) break;
+    // Without a trap, the target gets the value, which the recorder notices afterwards.
+    let start = id;
+    while (trace.has(start - 1) && trace.kind(start - 1) === EventKind.Foreign) start--;
+    return start;
+  }
+
+  /** Whether an event gives the value of an expression, and not only that of a part or a side effect. */
+  private isResult(id: number, node: Node, isDecided: boolean): boolean {
+    const kind = this.investigation.trace.kind(id);
+    if (kind === EventKind.Yield) return this.isReceived(id, node);
+    if (kind === EventKind.Branch) return !isDecided && this.isShortened(id, node);
+    // `o.count += 1` first computes and then writes.
+    return targetNode(node)?.type === 'MemberExpression' ? WRITES.has(kind) : RESULTS.has(kind);
+  }
+
+  /** The value of an assignment to a property is what was assigned, although another value or none can be stored. */
+  private assigned(id: number): number {
+    const { trace } = this.investigation;
+    const given = trace.value(trace.b(id));
+    const stored = trace.value(id);
+    const isSame = given && stored && given.tag === stored.tag && Object.is(given.payload, stored.payload);
+    return isSame ? id : trace.b(id);
+  }
+
+  /** Whether a generator got a value back from `next`, instead of handing one out. */
+  private isReceived(id: number, node: Node): boolean {
+    const { trace } = this.investigation;
+    if (node.type === 'YieldExpression' && node.delegate) return false;
+    return trace.a(id) === 0 && (trace.b(id) !== 0 || trace.value(id)?.tag === Tag.Undefined);
+  }
+
   /** Whether the left side of `&&`, `||` or `??` already was the result. */
   private isShortened(id: number, node: Node): boolean {
     if (node.type !== 'LogicalExpression' && node.type !== 'AssignmentExpression') return false;
     return this.investigation.graph.isTrue(id) !== node.operator.startsWith('&&');
+  }
+
+  /**
+   * A loop takes many elements, but looks up the collection once. Each part of a pattern has a site of its own, which
+   * always takes the same position first.
+   */
+  private isFirstItem(siteId: number, id: number): boolean {
+    const { trace, graph } = this.investigation;
+    const first = graph.eventsAt(siteId).find((other) => trace.kind(other) === EventKind.Item)!;
+    if (trace.c(first) >= 0) return trace.c(id) === trace.c(first);
+    // `for await` and `for…in` do not count, but each round depends on the one before.
+    for (let at = trace.decision(id); at > 0 && trace.has(at); at = trace.decision(at)) {
+      if (trace.siteId(at) === siteId) return false;
+      if (trace.kind(at) === EventKind.Call || trace.kind(at) === EventKind.Entry) return true;
+    }
+    return true;
   }
 
   /** For a part of a pattern in a declaration: the expression that the declaration takes apart. */
@@ -222,14 +340,33 @@ export class Places {
 const isExpression = (node: Node): boolean =>
   /Expression$|^Identifier$|^TemplateLiteral$/.test(node.type) && !NO_VALUE.test(node.type);
 
+/** The collection of `for await` can change before the first element is there, and nothing tells how it was before. */
+const isAsyncLoop = (node: Node): boolean => node.type === 'ForOfStatement' && node.await;
+
 /** What an assignment to a property gives a value to. */
 function targetNode(node: Node): Node | null {
   if (node.type === 'AssignmentExpression') return node.left as Node;
   return node.type === 'UpdateExpression' ? (node.argument as Node) : null;
 }
 
-/** The values in an object literal; empty for one that is more than a list of names and values. */
-function propertiesOf(node: Node): (Node | null)[] {
-  if (node.type !== 'ObjectExpression') return [];
-  return node.properties.map((property) => (property.type === 'Property' ? property.value : property));
+/** The values in the literal of an object or an array that end up under a key that the source tells. */
+function partsOf(node: Node): Map<string, Node> {
+  const parts = new Map<string, Node>();
+  if (node.type === 'ArrayExpression') {
+    if (node.elements.some((element) => element?.type === 'SpreadElement')) return parts;
+    node.elements.forEach((element, i) => element && parts.set(String(i), element));
+  }
+  if (node.type !== 'ObjectExpression') return parts;
+  for (const property of node.properties) {
+    // It can replace anything in front of it.
+    if (property.type === 'SpreadElement' || property.computed) {
+      parts.clear();
+      continue;
+    }
+    const { key, value, kind } = property;
+    const name = key.type === 'Identifier' ? key.name : String((key as { value: unknown }).value);
+    if (kind === 'init') parts.set(name, value);
+    else parts.delete(name);
+  }
+  return parts;
 }

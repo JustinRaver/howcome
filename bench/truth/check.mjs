@@ -27,7 +27,7 @@ function assignedOn({ code }) {
  * A print from the outside cannot see the private field `#n` that some classes have. An answer lists it, or counts it
  * in the "… 2 more" at the end of an instance, which is then one more than the print has.
  */
-function showsPrivate(said, truth) {
+export function showsPrivate(said, truth) {
   if (said.includes('#n: ')) return true;
   return [...said.matchAll(/, … (\d+) more(?= \})/g)].some(({ 0: text, 1: count, index }) => {
     const start = openingBrace(said, index);

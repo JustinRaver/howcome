@@ -494,9 +494,9 @@ export class Calls extends Literals {
     if (frame?.construct) this.pending = frame;
     this.frame = null;
     this.receiver = 0;
-    const by = this.native;
-    // Getters and conversions are started by the language, not by unrecorded code.
-    const isTriggered = by === 0 && this.trigger !== NO_TRIGGER;
+    // Getters and conversions are started by the language, not by unrecorded code, even if such code loads this module.
+    const isTriggered = this.trigger !== NO_TRIGGER;
+    const by = isTriggered ? 0 : this.native;
     if (!isTriggered) {
       this.heap.epoch++;
       if (by === 0) this.isLoading = false;

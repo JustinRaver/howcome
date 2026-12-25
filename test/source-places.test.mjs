@@ -81,6 +81,7 @@ test('every expression and variable that had a value is a place, with its last v
       '16 i is 1 (1)',
       '17 prices.tea = i++ is 1 (1)',
       '17 prices.tea is 1 (1)',
+      '17 prices is { tea: 4, cake: 6 } (1)',
       '17 i++ is 1 (1)',
       '17 i is 2 (1)',
       '18 i is 2 (1)',

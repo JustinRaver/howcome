@@ -50,7 +50,10 @@ export class Formatter {
     if (id === 0) return '?';
     const { trace } = this.graph;
     const value = trace.value(id);
-    if (value || id > 0) return this.value(value, Math.max(trace.momentOf(id), moment), most);
+    // The value of a call is there when it ends; before that, only an object that is being made can be used.
+    const isUsed = moment > id && id > 0;
+    if (value || id > 0)
+      return this.value(value, isUsed ? moment : Math.max(trace.momentOf(id), moment), most);
     const file = trace.fileOfSite(-id);
     const site = trace.site(-id);
     if (!file || !site) return '?';

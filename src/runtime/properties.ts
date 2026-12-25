@@ -555,6 +555,7 @@ export class Properties extends Operations {
 
   /** The initial value of a class field. */
   field(s: number, d: number, self: object, key: string, value: unknown, vo: number): unknown {
+    this.heap.see(self);
     const shadow = this.heap.shadow(self);
     const list = this.list([shadow.id, this.log.key(key), 0]);
     const event = this.log.write(EventKind.Write, s, d, 0, vo, list, value);
