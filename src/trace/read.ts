@@ -1,5 +1,3 @@
-import { closeSync, fstatSync, openSync, readSync } from 'node:fs';
-import { basename } from 'node:path';
 import type { LiteralValue, Site, SiteExtra, SiteKind } from '../instrument/sites.js';
 import { LineIndex, originalPosition } from '../instrument/layout.js';
 import {
@@ -13,7 +11,6 @@ import {
 import { EventKind, Tag } from './kinds.js';
 
 const { parse } = JSON;
-const { min } = Math;
 const { isInteger } = Number;
 
 export interface EncodedValue {
@@ -28,7 +25,7 @@ export interface Place {
   column: number;
 }
 
-/** A recorded run, read from its file. Events are addressed by id, static origins by negative site ids. */
+/** A recorded run. Events are addressed by id, static origins by negative site ids. */
 export class Trace {
   readonly header: TraceHeader;
   readonly strings: string[];
@@ -56,10 +53,9 @@ export class Trace {
   private readonly endOf = new Map<number, number>();
   private readonly lineIndexes = new Map<TraceFile, LineIndex>();
 
-  constructor(readonly path: string) {
-    const data = readWhole(path);
-    const text = (start: number, end: number): string => Buffer.from(data, start, end - start).toString();
-    this.header = readHeader(path, data);
+  /** `name` appears in the message about damaged data. */
+  constructor(data: ArrayBuffer, name: string) {
+    this.header = readHeader(name, data);
     const section = (name: SectionName) => this.header.sections.find((s) => s.name === name)!;
     const int32 = (name: SectionName) => new Int32Array(data, section(name).offset, section(name).length / 4);
     const uint8 = (name: SectionName) => new Uint8Array(data, section(name).offset, section(name).length);
@@ -90,7 +86,7 @@ export class Trace {
     calls.forEach((call, i) => this.endOf.set(call, ends[i]!));
     const { offset, length } = section('strings');
     this.strings = ['… (not stored: too many texts)'];
-    for (const stored of parsed<StoredString[]>(path, text(offset, offset + length)).slice(1))
+    for (const stored of parsed<StoredString[]>(name, textAt(data, offset, length)).slice(1))
       this.strings.push(
         typeof stored === 'string' ? stored : `${this.strings[stored[0]]!}… (${stored[1]} characters)`,
       );
@@ -222,42 +218,29 @@ export class Trace {
 /** A trace that is damaged, or that another version of howcome has written. */
 export class UnreadableTrace extends Error {}
 
-const damaged = (path: string): UnreadableTrace =>
-  new UnreadableTrace(`${basename(path)} is damaged or was cut off`);
+const damaged = (name: string): UnreadableTrace => new UnreadableTrace(`${name} is damaged or was cut off`);
 
-function parsed<T>(path: string, text: string): T {
+const decoder = new TextDecoder();
+const textAt = (data: ArrayBuffer, start: number, length: number): string =>
+  decoder.decode(new Uint8Array(data, start, length));
+
+function parsed<T>(name: string, text: string): T {
   try {
     return parse(text) as T;
   } catch {
-    throw damaged(path);
+    throw damaged(name);
   }
 }
 
-function readHeader(path: string, data: ArrayBuffer): TraceHeader {
+function readHeader(name: string, data: ArrayBuffer): TraceHeader {
   const { byteLength } = data;
-  const isTrace = byteLength > 24 && Buffer.from(data, 0, 8).toString() === TRACE_MAGIC;
+  const isTrace = byteLength > 24 && textAt(data, 0, 8) === TRACE_MAGIC;
   const start = isTrace ? new DataView(data).getFloat64(byteLength - 8, true) : -1;
-  if (!isInteger(start) || start < 8 || start > byteLength - 8) throw damaged(path);
-  const header = parsed<TraceHeader>(path, Buffer.from(data, start, byteLength - 8 - start).toString());
+  if (!isInteger(start) || start < 8 || start > byteLength - 8) throw damaged(name);
+  const header = parsed<TraceHeader>(name, textAt(data, start, byteLength - 8 - start));
   if (header.version !== TRACE_VERSION)
-    throw new UnreadableTrace(`${basename(path)} was written by another version of howcome`);
+    throw new UnreadableTrace(`${name} was written by another version of howcome`);
   const isInside = header.sections?.every(({ offset, length }) => offset >= 8 && offset + length <= start);
-  if (!isInside) throw damaged(path);
+  if (!isInside) throw damaged(name);
   return header;
-}
-
-function readWhole(path: string): ArrayBuffer {
-  const file = openSync(path, 'r');
-  try {
-    const data = new ArrayBuffer(fstatSync(file).size);
-    const bytes = new Uint8Array(data);
-    for (let done = 0; done < bytes.length;) {
-      const count = readSync(file, bytes, done, min(bytes.length - done, 1 << 30), done);
-      if (count === 0) throw damaged(path);
-      done += count;
-    }
-    return data;
-  } finally {
-    closeSync(file);
-  }
 }

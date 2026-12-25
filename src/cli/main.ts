@@ -3,7 +3,7 @@ import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { nearest } from '../answer/format.js';
 import { type Answer, type Location, NoAnswer, type ValueList } from '../answer/questions.js';
 import { Run } from '../answer/run.js';
-import { lastRun, readSkipped } from '../trace/folder.js';
+import { lastRun, readRecording, readSkipped } from '../trace/folder.js';
 import { Printer } from './print.js';
 import { NotStarted, type Outcome, record } from './run.js';
 
@@ -112,7 +112,7 @@ function parseLocation(text: string | undefined): Location {
 
 function openRun(options: Options, isJustRecorded = false): Run {
   const root = process.cwd();
-  const run = new Run(lastRun(root), isJustRecorded ? null : readSkipped(root), SELF);
+  const run = new Run(readRecording(lastRun(root)), isJustRecorded ? null : readSkipped(root), SELF);
   run.process = options.process;
   if (options.lines) for (const investigation of run.all) investigation.lines = options.lines;
   return run;

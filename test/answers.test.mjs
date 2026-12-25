@@ -2,9 +2,7 @@
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { Run } from '../dist/answer/run.js';
-import { lastRun } from '../dist/trace/folder.js';
-import { howcome, investigate, temporaryFolder } from './helpers/record.mjs';
+import { howcome, investigate, openLastRun, temporaryFolder } from './helpers/record.mjs';
 
 /** Records a program and gives a function that asks about a line and joins all notes of the answer. */
 function ask(t, program) {
@@ -148,7 +146,7 @@ test('a tool that prepares a file twice', (t) => {
     ['3', '2', '1'],
   );
   assert.doesNotMatch(stderr, /called here/);
-  const files = new Run(lastRun(folder)).all[0].trace.header.files.map(({ path }) => path);
+  const files = openLastRun(folder).all[0].trace.header.files.map(({ path }) => path);
   assert.deepEqual(
     files,
     ['tool.cjs', 'main.cjs', 'program.euro'].map((name) => join(folder, name)),

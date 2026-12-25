@@ -2,10 +2,11 @@ import { readFileSync } from 'node:fs';
 import NodeModule, { type RegisterHooksOptions, syncBuiltinESMExports } from 'node:module';
 import { dirname, isAbsolute, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { instrument, NotRecordable, RECORDER_NAME } from '../instrument/index.js';
+import { NotRecordable, RECORDER_NAME } from '../instrument/index.js';
 import { LineIndex, type Mapping, originalPosition, sourceMap } from '../instrument/layout.js';
 import type { Recorder } from '../runtime/recorder.js';
 import type { TraceFile } from '../trace/format.js';
+import { addFile, codeAt } from './add-file.js';
 import { exportHints } from './exports.js';
 import { fromTool, isTypeScript, type JavaScript, toJavaScript } from './source.js';
 
@@ -112,45 +113,37 @@ export class Loader {
       let js: JavaScript = { code: text };
       if (text !== onDisk) js = fromTool(text);
       else if (isTypeScript(path)) js = toJavaScript(text, path, goal === 'module');
-      const siteBase = recorder.sites.length;
       const { code, lines } = js;
       const index = new LineIndex(code);
       const lineOf = (offset: number): number => {
         const position = index.position(offset);
         return (lines ? originalPosition(lines, position) : position).line;
       };
-      const result = instrument(code, { goal, moduleIndex: recorder.modules.length, siteBase, lineOf });
-      for (const site of result.sites) recorder.sites.push(site);
-      recorder.addModule(url, result.links);
       const original = js.lines ? { path, lines: js.lines, source: onDisk } : undefined;
-      this.files.push({
-        path,
-        source: js.code,
-        siteBase,
-        sites: result.sites,
-        marks: result.marks,
-        counts: [],
-        leftAlone: result.leftAlone,
+      const added = addFile(
+        recorder,
+        url,
+        { path, source: code, ...(original ? { original } : {}) },
         goal,
-        ...(original ? { original } : {}),
-      });
-      if (result.leftAlone.length) recorder.heap.isMistrusted = true;
+        lineOf,
+      );
+      this.files.push(added.file);
       // Node first tries files as CommonJS when nothing says that they are modules.
       const tried = this.notRecorded.findIndex((f) => f.path === path);
       if (tried >= 0) this.notRecorded.splice(tried, 1);
       this.onFile(path);
       // Stack traces lead to the file, also when a tool has translated it before.
       const mappings = lines
-        ? result.mappings.map(([line, column, ...from]): Mapping => {
+        ? added.mappings.map(([line, column, ...from]): Mapping => {
             const place = originalPosition(lines, { line: from[0], column: from[1] });
             return [line, column, place.line, place.column];
           })
-        : result.mappings;
+        : added.mappings;
       const map = Buffer.from(sourceMap(url, lines ? onDisk : js.code, mappings)).toString('base64');
       const hints = goal === 'commonjs' ? exportHints(js.code) : '';
       // Node names TypeScript files by their URL, in CommonJS as well.
       const named = text === onDisk && isTypeScript(path) ? `\n//# sourceURL=${url}` : '';
-      return `${result.code}${hints}${named}\n//# sourceMappingURL=data:application/json;base64,${map}`;
+      return `${added.code}${hints}${named}\n//# sourceMappingURL=data:application/json;base64,${map}`;
     } catch (error) {
       // A file with a syntax error is passed on unchanged: Node reports the error itself.
       const reason =
@@ -199,9 +192,7 @@ export class Loader {
 
   /** What the programmer wrote at a site. */
   codeAt(site: number): string {
-    const file = this.fileOf(site);
-    const [, start, end] = file.sites[site - file.siteBase]!;
-    return file.source.slice(start, end);
+    return codeAt(this.fileOf(site), site);
   }
 }
 

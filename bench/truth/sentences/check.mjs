@@ -5,7 +5,7 @@ import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Run } from '../../../dist/answer/run.js';
-import { lastRun } from '../../../dist/trace/folder.js';
+import { lastRun, readRecording } from '../../../dist/trace/folder.js';
 import { EventKind } from '../../../dist/trace/kinds.js';
 import { OTHER, sentences } from './generate.mjs';
 import { instrument } from './instrument.mjs';
@@ -409,7 +409,7 @@ export function checkSentences(folder, seeds, events = null) {
   const recorded = run('recorded', CLI, '--quiet', ...limit, 'node', 'main.js');
   if (plain !== recorded) throw new Error(`the programs behave differently:\n${plain}\n${recorded}`);
   const reports = JSON.parse(readFileSync(join(folder, 'plain', 'sentences.json'), 'utf8'));
-  const [investigation] = new Run(lastRun(join(folder, 'recorded'))).all;
+  const [investigation] = new Run(readRecording(lastRun(join(folder, 'recorded')))).all;
   const found = {
     sentences: {},
     unchecked: {},

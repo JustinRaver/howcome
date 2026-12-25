@@ -8,8 +8,7 @@ import { CHUNK_SIZE } from '../runtime/log.js';
 import { restoreFunctionText } from '../runtime/function-text.js';
 import { Recorder } from '../runtime/recorder.js';
 import type { TraceFile, TraceHeader } from '../trace/format.js';
-import { RUNNING, TRACE } from '../trace/folder.js';
-import { writeTrace } from '../trace/write.js';
+import { RUNNING, saveTrace, TRACE } from '../trace/folder.js';
 import { reportCrashes } from './crash.js';
 import { Loader } from './loader.js';
 import { Failures } from './failures.js';
@@ -115,7 +114,7 @@ class Session {
     if (this.isSaved || (loader.files.length === 0 && loader.notRecorded.length === 0)) return;
     this.isSaved = true;
     mkdirSync(this.settings.folder, { recursive: true });
-    writeTrace(this.path(TRACE), recorder.log, recorder.heap, {
+    saveTrace(this.path(TRACE), recorder.log, recorder.heap, {
       argv: process.argv,
       cwd: process.cwd(),
       pid: process.pid,

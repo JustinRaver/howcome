@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Run } from '../../dist/answer/run.js';
-import { lastRun } from '../../dist/trace/folder.js';
+import { lastRun, readRecording } from '../../dist/trace/folder.js';
 
 export const CLI = fileURLToPath(new URL('../../dist/cli/main.js', import.meta.url));
 
@@ -33,8 +33,10 @@ export function howcome(folder, ...args) {
   return { status, stdout, stderr };
 }
 
+export const openLastRun = (folder) => new Run(readRecording(lastRun(folder)));
+
 /** Runs a file under howcome and opens the trace. */
 export function investigate(folder, ...command) {
   const result = howcome(folder, '--quiet', ...command);
-  return { ...result, investigation: new Run(lastRun(folder)).all[0] };
+  return { ...result, investigation: openLastRun(folder).all[0] };
 }

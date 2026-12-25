@@ -1,8 +1,7 @@
-import { readdirSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import type { Failure, TraceFile } from '../trace/format.js';
-import { readResult, RUNNING, type RunResult, TRACE } from '../trace/folder.js';
-import { Trace, UnreadableTrace } from '../trace/read.js';
+import type { Recording, RunResult } from '../trace/folder.js';
+import type { Trace } from '../trace/read.js';
 import { type Answer, Investigation, type Location, NoAnswer, type ValueList } from './questions.js';
 
 /** One loading of a file in one process. */
@@ -15,34 +14,19 @@ interface Entry {
 export class Run {
   /** The processes, those that failed first. */
   readonly all: Investigation[];
-  /** Files of processes that were killed before they could save what they recorded. */
-  private readonly lost = new Set<string>();
+  private readonly lost: Set<string>;
   private readonly remarks: string[] = [];
   private readonly failed: boolean;
   /** Only this process answers questions about lines, counted from 1. */
   process: number | null = null;
 
   constructor(
-    folder: string,
+    { traces, broken, lost, result }: Recording,
     skipped: RunResult | null = null,
     /** The command that starts howcome, as the user has to write it. */
     private readonly self = 'howcome',
   ) {
-    const traces: Trace[] = [];
-    const broken: string[] = [];
-    for (const name of namesIn(folder)) {
-      const path = join(folder, name);
-      if (name.endsWith(RUNNING)) {
-        for (const file of readFileSync(path, 'utf8').split('\n')) if (file) this.lost.add(file);
-      } else if (name.endsWith(TRACE)) {
-        try {
-          traces.push(new Trace(path));
-        } catch (error) {
-          if (!(error instanceof UnreadableTrace)) throw error;
-          broken.push(error.message);
-        }
-      }
-    }
+    this.lost = lost;
     const [reason] = broken;
     if (reason && traces.length === 0) throw new NoAnswer(`The recording cannot be used: ${reason}.`);
     if (reason) this.remarks.push(`A part of the recording cannot be used: ${reason}.`);
@@ -53,14 +37,15 @@ export class Run {
     }
     if (traces.length === 0)
       throw new NoAnswer(`Nothing is recorded here yet. Run your program with: ${self} <command>`);
-    const result = readResult(folder);
     this.failed = result === null || result.exitCode !== 0;
     if (skipped) {
       const about = result ? ` This is about the run before: ${result.command.join(' ')}` : '';
       this.remarks.push(`The last command recorded nothing (${skipped.command.join(' ')}).${about}`);
     }
-    traces.sort((x, y) => x.header.startedAt - y.header.startedAt || x.header.pid - y.header.pid);
-    this.all = byFailure(traces).map((trace) => new Investigation(trace));
+    const inOrder = traces.toSorted(
+      (x, y) => x.header.startedAt - y.header.startedAt || x.header.pid - y.header.pid,
+    );
+    this.all = byFailure(inOrder).map((trace) => new Investigation(trace));
   }
 
   private finish<T extends Answer | ValueList>(answer: T, investigation: Investigation): T {
@@ -260,14 +245,6 @@ const pathOf = ({ investigation, file }: Entry): string => investigation.rows.pa
 
 const listed = (names: string[], separator = ', '): string =>
   names.length > 4 ? `${names.slice(0, 4).join(separator)}, …` : names.join(separator);
-
-function namesIn(folder: string): string[] {
-  try {
-    return readdirSync(folder);
-  } catch {
-    return [];
-  }
-}
 
 /**
  * Processes that failed come first. When a process and another one that it started both failed, the inner one

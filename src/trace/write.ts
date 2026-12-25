@@ -1,4 +1,3 @@
-import { closeSync, openSync, renameSync, writeSync } from 'node:fs';
 import { CHUNK_SIZE, type IntegerPool, type Log } from '../runtime/log.js';
 import type { Heap } from '../runtime/heap.js';
 import {
@@ -44,36 +43,35 @@ function* poolBlocks(pool: IntegerPool): Generator<Uint8Array> {
   }
 }
 
-/** Writes everything that was recorded to one file. The header is JSON; the columns follow as plain binary data. */
+/** Hands out everything that was recorded, part by part. The columns are plain binary data, the header is JSON. */
 export function writeTrace(
-  path: string,
+  write: (data: Uint8Array) => void,
   log: Log,
   heap: Heap,
   header: Omit<TraceHeader, 'version' | 'firstEvent' | 'nextEvent' | 'poolStart' | 'sections'>,
 ): void {
-  const partial = `${path}.partial`;
-  const file = openSync(partial, 'w');
+  const encoder = new TextEncoder();
   let offset = 0;
-  const write = (data: Uint8Array): void => {
-    for (let done = 0; done < data.length;) done += writeSync(file, data, done, data.length - done);
+  const add = (data: Uint8Array): void => {
+    write(data);
     offset += data.length;
   };
   const sections: TraceHeader['sections'] = [];
   const section = (name: SectionName, parts: Iterable<Uint8Array>): void => {
     // Typed arrays can only be read from positions that are a multiple of 8.
-    write(new Uint8Array((8 - (offset % 8)) % 8));
+    add(new Uint8Array((8 - (offset % 8)) % 8));
     const start = offset;
-    for (const part of parts) write(part);
+    for (const part of parts) add(part);
     sections.push({ name, offset: start, length: offset - start });
   };
-  write(Buffer.from(TRACE_MAGIC));
+  add(encoder.encode(TRACE_MAGIC));
   for (const name of EVENT_COLUMNS) section(name, eventColumn(log, name));
   for (const name of HEAP_COLUMNS) {
     const count = COUNTED_BY[name] ? heap[COUNTED_BY[name]] : heap.descriptions + 1;
     section(`heap.${name}`, [bytes(heap[name].data.subarray(0, count))]);
   }
   section('pool', poolBlocks(log.pool));
-  section('strings', [Buffer.from(stringify(log.strings))]);
+  section('strings', [encoder.encode(stringify(log.strings))]);
   const firstKept = log.pool.blocks.findIndex((block) => block !== null);
   const complete: TraceHeader = {
     version: TRACE_VERSION,
@@ -84,10 +82,8 @@ export function writeTrace(
     sections,
   };
   const start = offset;
-  write(Buffer.from(stringify(complete)));
-  const tail = Buffer.alloc(8);
-  tail.writeDoubleLE(start);
-  write(tail);
-  closeSync(file);
-  renameSync(partial, path);
+  add(encoder.encode(stringify(complete)));
+  const tail = new DataView(new ArrayBuffer(8));
+  tail.setFloat64(0, start, true);
+  add(new Uint8Array(tail.buffer));
 }

@@ -4,7 +4,7 @@ import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Run } from '../../dist/answer/run.js';
-import { lastRun } from '../../dist/trace/folder.js';
+import { lastRun, readRecording } from '../../dist/trace/folder.js';
 import { EventKind, ObjectKind, Tag } from '../../dist/trace/kinds.js';
 import { generate, programText } from './generate.mjs';
 
@@ -71,7 +71,7 @@ export function check(folder, seeds) {
   run('plain', '--import', REPORTER, 'main.js');
   run('recorded', CLI, '--quiet', 'node', 'main.js');
   const reports = JSON.parse(readFileSync(join(folder, 'plain', 'reports.json'), 'utf8'));
-  const [investigation] = new Run(lastRun(join(folder, 'recorded'))).all;
+  const [investigation] = new Run(readRecording(lastRun(join(folder, 'recorded')))).all;
   const found = { answers: 0, unanswered: 0, wrong: [] };
   for (const program of programs) compare(investigation, program, reports[program.name] ?? {}, found);
   return found;

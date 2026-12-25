@@ -4,7 +4,7 @@ import { mkdirSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { Run } from '../../dist/answer/run.js';
-import { lastRun } from '../../dist/trace/folder.js';
+import { lastRun, readRecording } from '../../dist/trace/folder.js';
 
 const CLI = fileURLToPath(new URL('../../dist/cli/main.js', import.meta.url));
 
@@ -54,7 +54,7 @@ export function compareCoverage(command, { cwd, scratch, isWanted = () => true, 
     );
 
   const countAt = v8Counts(scratch);
-  const run = new Run(lastRun(cwd));
+  const run = new Run(readRecording(lastRun(cwd)));
   const entries = run.all.flatMap((investigation) =>
     investigation.trace.header.files.map((file) => ({ investigation, file })),
   );

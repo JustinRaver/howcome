@@ -2,6 +2,7 @@
 // usage: node judge.mjs <folder of the traces> <file> <line,line…>   prints JSON
 import { realpathSync } from 'node:fs';
 import { Run } from '../../dist/answer/run.js';
+import { readRecording } from '../../dist/trace/folder.js';
 import { SiteKind } from '../../dist/instrument/sites.js';
 
 const [traces, faultyFile, faultyLines] = process.argv.slice(2);
@@ -10,7 +11,7 @@ const lines = new Set(faultyLines.split(',').map(Number));
 const isFaulty = (place) => !!place && place.file.path === file && lines.has(place.line);
 
 const result = { failure: false, known: false, full: false, short: false, rows: 0, executed: 0, slice: 0 };
-const [first] = new Run(traces).failures(true);
+const [first] = new Run(readRecording(traces)).failures(true);
 if (first) {
   const { investigation, failure } = first;
   const { trace } = investigation;

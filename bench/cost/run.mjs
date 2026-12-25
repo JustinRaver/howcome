@@ -4,7 +4,7 @@ import { spawnSync } from 'node:child_process';
 import { mkdirSync, readdirSync, statSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { Trace } from '../../dist/trace/read.js';
+import { openTrace } from '../../dist/trace/folder.js';
 import { cache, folder, howcome, prepare } from '../libraries.mjs';
 
 prepare();
@@ -39,7 +39,7 @@ for (const file of readdirSync(programs)) {
   if (recorded.stdout !== plain.stdout) throw new Error(`${file} prints something else under howcome`);
   const last = join(cwd, '.howcome', 'last');
   const trace = readdirSync(last).find((name) => name.endsWith('.trace'));
-  const { header, end } = new Trace(join(last, trace));
+  const { header, end } = openTrace(join(last, trace));
   const kept = header.firstEvent > 1 ? ' (oldest dropped)' : '';
   console.log(
     [

@@ -1,16 +1,24 @@
 import {
+  closeSync,
   existsSync,
+  fstatSync,
+  openSync,
   readdirSync,
   readFileSync,
+  readSync,
   renameSync,
   rmSync,
   symlinkSync,
   writeFileSync,
+  writeSync,
 } from 'node:fs';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
+import { Trace, UnreadableTrace } from './read.js';
+import { writeTrace } from './write.js';
 
 const { isArray } = Array;
 const { parse, stringify } = JSON;
+const { min } = Math;
 const { isInteger } = Number;
 
 const FOLDER = '.howcome';
@@ -53,6 +61,72 @@ function readJson<T>(path: string, isValid: (value: unknown) => value is T): T |
   } catch {
     return null;
   }
+}
+
+/** What all processes of a run have left. */
+export interface Recording {
+  traces: Trace[];
+  /** Why some traces cannot be read. */
+  broken: string[];
+  /** Files of processes that were killed before they could save what they recorded. */
+  lost: Set<string>;
+  /** Null when howcome was stopped before the command ended. */
+  result: RunResult | null;
+}
+
+export function readRecording(folder: string): Recording {
+  const recording: Recording = { traces: [], broken: [], lost: new Set(), result: readResult(folder) };
+  for (const name of namesIn(folder)) {
+    const path = join(folder, name);
+    if (name.endsWith(RUNNING)) {
+      for (const file of readFileSync(path, 'utf8').split('\n')) if (file) recording.lost.add(file);
+    } else if (name.endsWith(TRACE)) {
+      try {
+        recording.traces.push(openTrace(path));
+      } catch (error) {
+        if (!(error instanceof UnreadableTrace)) throw error;
+        recording.broken.push(error.message);
+      }
+    }
+  }
+  return recording;
+}
+
+function namesIn(folder: string): string[] {
+  try {
+    return readdirSync(folder);
+  } catch {
+    return [];
+  }
+}
+
+export function openTrace(path: string): Trace {
+  const file = openSync(path, 'r');
+  try {
+    const data = new ArrayBuffer(fstatSync(file).size);
+    const bytes = new Uint8Array(data);
+    // Shorter when the file is cut off meanwhile, and then the header is not where it has to be.
+    for (let done = 0, count = 1; done < bytes.length && count > 0; done += count)
+      count = readSync(file, bytes, done, min(bytes.length - done, 1 << 30), done);
+    return new Trace(data, basename(path));
+  } finally {
+    closeSync(file);
+  }
+}
+
+type TraceContents = Parameters<typeof writeTrace> extends [unknown, ...infer Rest] ? Rest : never;
+
+export function saveTrace(path: string, ...contents: TraceContents): void {
+  const partial = `${path}.partial`;
+  const file = openSync(partial, 'w');
+  writeTrace(
+    (data) => {
+      for (let done = 0; done < data.length;) done += writeSync(file, data, done, data.length - done);
+    },
+    ...contents,
+  );
+  closeSync(file);
+  renameSync(partial, path);
 }
 
 export function hasRecording(folder: string): boolean {
