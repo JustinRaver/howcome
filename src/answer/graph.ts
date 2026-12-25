@@ -472,8 +472,7 @@ export class Graph {
     for (const change of changes) add(change, 'content', 'run');
     for (const { to, skips } of this.omissions.ofContents(object, moment)) add(to, 'omission', 'run', skips);
     if (this.objects.kindOf(object) !== ObjectKind.Object) return;
-    const { named } = this.objects.stateAt(object, moment);
-    for (const slot of named.values()) if (slot.origin < 0) add(slot.origin, 'content');
+    for (const fixed of this.objects.fixedAt(object, moment)) add(fixed, 'content');
   }
 
   /** Everything inside an object that unrecorded code could see at that moment. */
