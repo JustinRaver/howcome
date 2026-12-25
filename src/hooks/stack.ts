@@ -8,13 +8,14 @@ const RECORDED_FRAMES = 60;
 
 /**
  * Leaves the frames of the recorder out of stack traces. Node itself restores the positions of the original files
- * with the source maps that the loader adds.
+ * with the source maps that the loader adds. `onRead` gets every error whose stack is read for the first time.
  */
-export function hideRecorderFrames(recorderFolder: string): void {
+export function hideRecorderFrames(recorderFolder: string, onRead: (error: unknown) => void): void {
   const holder = Error as unknown as { prepareStackTrace: Prepare };
   const standard = holder.prepareStackTrace;
   if (Error.stackTraceLimit === FRAMES) Error.stackTraceLimit = RECORDED_FRAMES;
   holder.prepareStackTrace = function ErrorPrepareStackTrace(error, trace) {
+    onRead(error);
     const own = trace.filter((frame) => !frame.getFileName()?.startsWith(recorderFolder));
     if (own.length === 0) return standard(error, trace);
     return standard(error, Error.stackTraceLimit === RECORDED_FRAMES ? own.slice(0, FRAMES) : own);

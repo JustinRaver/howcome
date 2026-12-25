@@ -29,6 +29,10 @@ export interface EscapedError {
   error: unknown;
 }
 
+const OVERFLOW_MESSAGE = 'Maximum call stack size exceeded';
+/** Nested calls that prove a recursion without end. */
+const FEWEST_CALLS = 200;
+
 const isObject = (value: unknown): value is object =>
   (typeof value === 'object' && value !== null) || typeof value === 'function';
 
@@ -107,6 +111,22 @@ export class Core {
     else this.thrownPrimitives.push({ id, error });
     this.escaped.push({ id, error });
     return id;
+  }
+
+  /**
+   * The language throws when the stack is full, at a place where nothing can be recorded. The function that was
+   * entered last is the one that filled it, unless only few calls were running: then other code did.
+   */
+  noteOverflow(error: unknown): void {
+    if (!(error instanceof RangeError) || error.message !== OVERFLOW_MESSAGE || this.thrownAt(error) !== 0)
+      return;
+    const { log, current } = this;
+    let calls = 0;
+    for (let id = current; id > 0 && calls < FEWEST_CALLS; id = log.decisionOf(id)) {
+      const kind = log.kindOf(id);
+      if (kind === EventKind.Call || kind === EventKind.Entry) calls++;
+    }
+    if (calls === FEWEST_CALLS) this.throws(log.siteOf(current), log.decisionOf(current), error, 0, current);
   }
 
   /** The throw event of an error; 0 when it was thrown by something that is not recorded. */

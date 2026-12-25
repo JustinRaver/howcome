@@ -6,12 +6,12 @@ const CHUNK_BITS = 16;
 export const CHUNK_SIZE = 1 << CHUNK_BITS;
 const CHUNK_MASK = CHUNK_SIZE - 1;
 
-/** Longer strings are stored with their beginning only. */
 const LARGE = 1n << 256n;
 /** Decimal digits of a huge number take long to compute, hexadecimal ones do not. */
 const bigIntText = (value: bigint): string =>
   value < LARGE && value > -LARGE ? String(value) : value.toString(16).replace(/^-?/, '$&0x');
 
+/** Longer strings are stored with their beginning only. */
 export const LONGEST_STRING = 4000;
 const MOST_STRING_CHARACTERS = 200_000_000;
 
@@ -143,6 +143,18 @@ export class Log {
   private chunkOf(id: number): Chunk | null {
     if (id >= this.base) return this.chunk;
     return id >= this.firstId ? this.chunks[(id >> CHUNK_BITS) % this.maxChunks]! : null;
+  }
+
+  siteOf(id: number): number {
+    return this.chunkOf(id)?.site[id & CHUNK_MASK] ?? 0;
+  }
+
+  decisionOf(id: number): number {
+    return this.chunkOf(id)?.decision[id & CHUNK_MASK] ?? 0;
+  }
+
+  kindOf(id: number): EventKind | undefined {
+    return this.chunkOf(id)?.kind[id & CHUNK_MASK] as EventKind | undefined;
   }
 
   /** Marks an event whose result is not known yet. */

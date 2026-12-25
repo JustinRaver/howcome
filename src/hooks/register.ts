@@ -21,7 +21,7 @@ function start(settings: RecordSettings): void {
   loader.install();
   recorder.codeAt = (site) => loader.codeAt(site);
   restoreFunctionText(recorder);
-  hideRecorderFrames(new URL('..', import.meta.url).href);
+  hideRecorderFrames(new URL('..', import.meta.url).href, (error) => recorder.noteOverflow(error));
   setSourceMapsSupport(true, { nodeModules: false, generatedCode: false });
   process.on('uncaughtExceptionMonitor', (error, origin) => {
     if (process.listenerCount('uncaughtException') > 0) return;

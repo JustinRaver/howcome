@@ -395,6 +395,7 @@ export class Calls extends Properties {
   }
 
   caught(s: number, d: number, error: unknown, native: number, entry: number): number {
+    this.noteOverflow(error);
     this.native = native;
     this.current = entry;
     this.pending = null;

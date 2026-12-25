@@ -73,6 +73,8 @@ export class Notes {
       case EventKind.Text:
         return `gives ${value}`;
       case EventKind.Throw:
+        if (this.graph.isOverflow(id))
+          return `the stack is full: ${this.graph.depth(trace.b(id))} calls are running inside each other`;
         return `throws ${value}`;
       case EventKind.Entry:
         if (trace.a(id)) return `called by ${this.code(trace.a(id), 50)}`;

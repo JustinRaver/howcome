@@ -200,7 +200,10 @@ export class Graph {
         break;
       case EventKind.Throw:
         add(a, b ? 'operand' : 'move');
-        add(b, 'operand');
+        if (this.isOverflow(id)) {
+          if (trace.kind(b) === EventKind.Call)
+            for (const argument of this.arguments(b)) add(argument, 'operand');
+        } else add(b, 'operand');
         // Code that caught the error before may have changed its message.
         for (const change of this.objects.changesOf(this.objectId(id)))
           if (change < id && this.objects.keyOfWrite(change) === 'message') add(change, 'content');
@@ -401,6 +404,23 @@ export class Graph {
       }
     }
     return this.handed.get(object) ?? [];
+  }
+
+  /** Whether an error came from a full stack; its event then names the last call. */
+  isOverflow(id: number): boolean {
+    const { trace } = this;
+    const call = trace.b(id);
+    if (trace.kind(id) !== EventKind.Throw || call <= 0 || !trace.has(call)) return false;
+    return trace.kind(call) === EventKind.Call || trace.kind(call) === EventKind.Entry;
+  }
+
+  /** How many recorded calls were running at an event. */
+  depth(id: number): number {
+    const { trace } = this;
+    let calls = 0;
+    for (let at = id; at > 0 && trace.has(at); at = trace.decision(at))
+      if (trace.kind(at) === EventKind.Call || trace.kind(at) === EventKind.Entry) calls++;
+    return calls;
   }
 
   /** Which way a decision went. */

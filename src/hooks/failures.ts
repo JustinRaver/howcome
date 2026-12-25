@@ -12,6 +12,7 @@ export class Failures {
 
   /** The program is about to die of this error. */
   crashed(error: unknown): void {
+    this.recorder.noteOverflow(error);
     this.crash = describe(this.recorder.thrownAt(error), error, 'crash');
   }
 

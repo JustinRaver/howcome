@@ -180,7 +180,7 @@ export class RowBuilder {
   private rootNote(cause: Cause): string | null {
     const { id, edge } = cause;
     const { trace } = this.graph;
-    if (id < 0 || trace.kind(id) !== EventKind.Throw) return null;
+    if (id < 0 || trace.kind(id) !== EventKind.Throw || this.graph.isOverflow(id)) return null;
     const call = trace.b(id);
     if (call) return trace.has(call) ? `${this.notes.callText(call, 80)} threw` : null;
     const operand = trace.a(id);
