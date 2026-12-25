@@ -147,10 +147,32 @@ const CONSTANT_ROLES: Record<BindingRole, string> = {
   class: 'the name of the class itself',
 };
 
-const shorten = (text: string, most: number): string =>
+export const shorten = (text: string, most: number): string =>
   text.length > most ? `${text.slice(0, Math.max(1, most - 1))}…` : text;
+/** Keys can be whole texts, such as the JSON that a cache uses. */
+export const MOST_OF_NAME = 60;
+/** So much of what two names have in common is shown in front of the place where they part. */
+const SHOWN_BEFORE = 20;
+const quote = (name: string): string => `"${shorten(name, MOST_OF_NAME)}"`;
+
+/** Two names that differ. When they are long, only the parts around the first difference. */
+function quotedApart(a: string, b: string): [string, string] {
+  if (Math.max(a.length, b.length) <= MOST_OF_NAME) return [quote(a), quote(b)];
+  let same = 0;
+  while (a[same] === b[same]) same++;
+  const start = same + 1 < MOST_OF_NAME ? 0 : same - SHOWN_BEFORE;
+  const part = (name: string): string =>
+    `"${start > 0 ? '…' : ''}${shorten(name.slice(start), MOST_OF_NAME - Number(start > 0))}"`;
+  return [part(a), part(b)];
+}
 const counted = (count: number, name: string): string => `${count} ${name}${count === 1 ? '' : 's'}`;
-const quoted = (names: string[]): string => shorten(names.map((n) => `"${n}"`).join(', '), 60);
+/** As many names as there is place for; an object can have very many. */
+function quoted(names: string[]): string {
+  let text = '';
+  for (let i = 0; i < names.length && text.length <= MOST_OF_NAME; i++)
+    text += `${i > 0 ? ', ' : ''}"${names[i]!}"`;
+  return shorten(text, MOST_OF_NAME);
+}
 const nullHint = (isNullKept: boolean): string => (isNullKept ? ', and null does not use the default' : '');
 
 /** The words for a fact; empty when the source line says it all. */
@@ -193,11 +215,11 @@ export function say(fact: Fact): string {
       return `${fact.text} is ${fact.value}${key}${nullHint(fact.isNullKept)}`;
     }
     case 'deleted':
-      return `${fact.text} is ${fact.value}: "${fact.key}" was deleted`;
+      return `${fact.text} is ${fact.value}: ${quote(fact.key)} was deleted`;
     case 'missing':
       return `${fact.text} is undefined${sayMissing(fact.key, fact.why)}`;
     case 'inherited':
-      return `${fact.text} is ${fact.value} from ${fact.from}: the ${fact.isArray ? 'array' : 'object'} has no "${fact.key}" of its own`;
+      return `${fact.text} is ${fact.value} from ${fact.from}: the ${fact.isArray ? 'array' : 'object'} has no ${quote(fact.key)} of its own`;
     case 'write': {
       if (fact.given === undefined) return `${fact.target} becomes ${fact.value}`;
       const reason = fact.isEnvironment ? 'process.env only holds texts' : `it cannot hold ${fact.given}`;
@@ -214,7 +236,7 @@ export function say(fact: Fact): string {
     case 'part':
       // From an unknown place inside of the object: the step before tells more.
       if (fact.key === '') return '';
-      return `${/^\d+$/.test(fact.key) ? `element ${fact.key}` : `"${fact.key}"`} is ${fact.value}`;
+      return `${/^\d+$/.test(fact.key) ? `element ${fact.key}` : quote(fact.key)} is ${fact.value}`;
     case 'called':
       if (fact.isNew) return `${/^super/.test(fact.text) ? '' : 'new '}${fact.text}`;
       return fact.outcome === 'returned' ? `${fact.text} returned ${fact.value}` : ended(fact);
@@ -277,7 +299,7 @@ export function say(fact: Fact): string {
     case 'sent':
       return `next() sent ${fact.value}`;
     case 'deletes':
-      return `deletes ${fact.isEntry ? fact.key : `"${fact.key}"`}`;
+      return `deletes ${fact.isEntry ? fact.key : quote(fact.key)}`;
     case 'stale':
       return `replaces ${fact.replaced} from ${fact.place}, but was calculated from the older value ${fact.older}`;
     case 'replaced':
@@ -330,21 +352,24 @@ function sayMissing(key: string, why: MissingReason): string {
     case 'hole':
       return `: the array has a hole at ${why.index}`;
     case 'environment':
-      return `: process.env has no "${key}"`;
+      return `: process.env has no ${quote(key)}`;
     case 'collection':
       if (/Set$/.test(why.className))
         return `: this is a ${why.className}, whose members are found with .has()`;
       return why.hasEntry
-        ? `: this is a ${why.className}, and the entry "${key}" is read with .get("${key}")`
+        ? `: this is a ${why.className}, and the entry ${quote(key)} is read with .get(${quote(key)})`
         : `: this is a ${why.className}, whose entries are read with .get()`;
     case 'key object':
       return `: the key is ${why.given}, not a text${why.names.length ? `; the object has ${quoted(why.names)}` : ''}`;
     case 'object': {
-      if (why.similar !== undefined) return `: the object has no "${key}", but it has "${why.similar}"`;
-      return `: the object has no "${key}"${why.names.length ? `, it has ${quoted(why.names)}` : ''}`;
+      if (why.similar !== undefined) {
+        const [wanted, similar] = quotedApart(key, why.similar);
+        return `: the object has no ${wanted}, but it has ${similar}`;
+      }
+      return `: the object has no ${quote(key)}${why.names.length ? `, it has ${quoted(why.names)}` : ''}`;
     }
     case 'unknown':
-      return `: the object has no "${key}"`;
+      return `: the object has no ${quote(key)}`;
   }
 }
 

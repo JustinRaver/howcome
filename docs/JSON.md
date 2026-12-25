@@ -41,6 +41,9 @@ step that led to it. To see the most important ones first, sort by `rank`.
 needs. A note that begins with `earlier: ` or `later: ` is about another run of the line, and so are the notes after it,
 unless they name an element such as `(element 2)`.
 
+Long texts, keys and names are cut in `notes`, `summary` and `value`, and end with `…` there, also in the JSON. When a note
+compares two long keys, it shows the part around the first difference.
+
 The answer is a tree, and `from` is its structure: `steps[step.from]` is the effect, `step` its cause, and `relation` says
 how they belong together. `from` is always smaller than the position of the step itself. When a step between the two is
 not listed, `from` names the next one that is. A line that has several effects is listed once, with the first of them.

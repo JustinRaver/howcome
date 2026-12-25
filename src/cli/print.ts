@@ -1,7 +1,7 @@
 import { styleText } from 'node:util';
 import type { Answer, ValueList } from '../answer/questions.js';
 import type { Row } from '../answer/rows.js';
-import { shorten } from '../answer/format.js';
+import { shorten } from '../answer/facts.js';
 
 /** Longer lines are hard to read, also in a wide terminal. */
 export const MOST_WIDTH = 118;

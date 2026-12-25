@@ -2,7 +2,7 @@ import type { Binding } from '../instrument/scope.js';
 import type { TraceFile } from '../trace/format.js';
 import { EventKind, ObjectKind, Tag } from '../trace/kinds.js';
 import type { Cause } from './explain.js';
-import type { Fact } from './facts.js';
+import { type Fact, MOST_OF_NAME, shorten } from './facts.js';
 import { type Graph, lastBefore } from './graph.js';
 import { addAll } from './lists.js';
 import type { Notes } from './notes.js';
@@ -138,7 +138,7 @@ export class Overlooked {
     if (node?.type !== 'MemberExpression' || !node.computed) return this.notes.code(read, 40);
     const { objects } = this.graph;
     const isArray = objects.kindOf(this.notes.objectOf(read)) === ObjectKind.Array;
-    return `${this.notes.partText(read, node.object)}[${isArray ? key : JSON.stringify(key)}]`;
+    return `${this.notes.partText(read, node.object)}[${isArray ? key : shorten(JSON.stringify(key), MOST_OF_NAME)}]`;
   }
 
   /** An array that got shorter or longer while a loop or a method went over it. */

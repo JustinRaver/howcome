@@ -2,11 +2,9 @@ import { isFunction } from '../instrument/scope.js';
 import { SiteKind } from '../instrument/sites.js';
 import { EventKind, ObjectKind, Tag } from '../trace/kinds.js';
 import type { EncodedValue } from '../trace/read.js';
+import { MOST_OF_NAME, shorten } from './facts.js';
 import type { Graph } from './graph.js';
 import type { ObjectState, Slot } from './objects.js';
-
-export const shorten = (text: string, most: number): string =>
-  text.length > most ? `${text.slice(0, Math.max(1, most - 1))}…` : text;
 
 export const oneLine = (text: string): string => text.replace(/\s+/g, ' ').trim();
 
@@ -34,9 +32,9 @@ export class Formatter {
       case Tag.String:
         return shorten(JSON.stringify(trace.strings[value.payload]!), most);
       case Tag.Symbol:
-        return `Symbol(${trace.strings[value.payload]!})`;
+        return `Symbol(${shorten(trace.strings[value.payload]!, most)})`;
       case Tag.BigInt:
-        return `${trace.strings[value.payload]!}n`;
+        return `${shorten(trace.strings[value.payload]!, most)}n`;
       case Tag.Open:
         return 'nothing, because it threw';
       case Tag.Getter:
@@ -157,7 +155,7 @@ export class Formatter {
     const entries = [...state.named];
     const entry = (i: number): string => {
       const [key, one] = entries[i]!;
-      return `${/^[\w$#]+$/.test(key) ? key : JSON.stringify(key)}: ${slot(one)}`;
+      return `${/^[\w$#]+$/.test(key) ? shorten(key, MOST_OF_NAME) : shorten(JSON.stringify(key), MOST_OF_NAME)}: ${slot(one)}`;
     };
     return prefix + this.list('{', '}', entries.length, entry, Math.max(state.size, entries.length), most);
   }
@@ -188,16 +186,18 @@ export class Formatter {
 }
 
 const plain = (name: string): string => name.toLowerCase().replace(/[^a-z0-9]/g, '');
+/** Longer names are made by programs, such as the keys of a cache, and nobody mistypes them. */
+const LONGEST_TYPED = 60;
 /** So many edits make a word another one. */
-const farFrom = (wanted: string): number => Math.max(1, Math.floor(wanted.length / 3)) + 1;
+const farFrom = (wanted: string): number =>
+  Math.max(1, Math.floor(Math.min(wanted.length, LONGEST_TYPED) / 3)) + 1;
 
 /** The most similar name, when one is close enough to be meant. */
 export function nearest(wanted: string, names: Iterable<string>): string | null {
-  const [word, plainWord] = [wanted.toLowerCase(), plain(wanted)];
   let best: string | null = null;
   let least = farFrom(wanted);
   for (const name of names) {
-    const distance = plain(name) === plainWord ? 0 : editDistance(word, name.toLowerCase(), least);
+    const distance = isPlainSame(wanted, name) ? 0 : editDistance(wanted, name, least, lowerAt);
     if (distance < least) {
       least = distance;
       best = name;
@@ -209,38 +209,71 @@ export function nearest(wanted: string, names: Iterable<string>): string | null 
 
 /** Whether `nearest` would find a name. */
 export function hasNear(wanted: string, names: Iterable<string>): boolean {
-  const [word, plainWord, far] = [wanted.toLowerCase(), plain(wanted), farFrom(wanted)];
+  const far = farFrom(wanted);
   for (const name of names)
-    if (editDistance(word, name.toLowerCase(), far) < far || plain(name) === plainWord) return true;
+    if (editDistance(wanted, name, far, lowerAt) < far || isPlainSame(wanted, name)) return true;
   return false;
 }
 
 /** Whether two names differ only in upper and lower case, or in one letter when they are not too short for that. */
 export const areNearlySame = (a: string, b: string): boolean =>
-  a.toLowerCase() === b.toLowerCase() || (Math.min(a.length, b.length) > 2 && editDistance(a, b, 2) < 2);
+  a.toLowerCase() === b.toLowerCase() ||
+  (Math.min(a.length, b.length) > 2 && editDistance(a, b, 2, codeAt) < 2);
 
-/** Edits between two words, where swapping two neighbours counts as one; `limit` when there are as many or more. */
-function editDistance(a: string, b: string, limit: number): number {
+/** The code of a character, or -1 for one that is neither a letter nor a digit of ASCII. */
+function plainAt(name: string, at: number): number {
+  const code = lowerAt(name, at);
+  return (code >= 97 && code <= 122) || (code >= 48 && code <= 57) ? code : -1;
+}
+
+/**
+ * Whether two names have the same letters and digits. Most names differ in one of the first, and then nothing else of
+ * them is looked at: a program can ask an object with very many long names very often.
+ */
+function isPlainSame(a: string, b: string): boolean {
+  for (let i = 0, j = 0; ; i++, j++) {
+    while (i < a.length && plainAt(a, i) < 0) if (a.charCodeAt(i++) > 127) return plain(a) === plain(b);
+    while (j < b.length && plainAt(b, j) < 0) if (b.charCodeAt(j++) > 127) return plain(a) === plain(b);
+    if (i >= a.length || j >= b.length) return i >= a.length && j >= b.length;
+    if (plainAt(a, i) !== plainAt(b, j)) return false;
+  }
+}
+
+type CodeAt = (name: string, at: number) => number;
+const codeAt: CodeAt = (name, at) => name.charCodeAt(at);
+/** Without a difference between upper and lower case. */
+const lowerAt: CodeAt = (name, at) => {
+  const code = name.charCodeAt(at);
+  if (code >= 65 && code <= 90) return code + 32;
+  return code > 127 ? name[at]!.toLowerCase().charCodeAt(0) : code;
+};
+
+/**
+ * Edits between two words, where swapping two neighbours counts as one; `limit` when there are as many or more. Of long
+ * names only a short piece may differ, because the work grows with the product of the lengths of what differs.
+ */
+function editDistance(a: string, b: string, limit: number, at: CodeAt): number {
   if (Math.abs(a.length - b.length) >= limit) return limit;
-  if (a === b) return 0;
-  if (limit <= 1) return limit;
   // What is the same at both ends needs no edits.
   let start = 0;
   let end = 0;
   const shorter = Math.min(a.length, b.length);
-  while (start < shorter && a[start] === b[start]) start++;
-  while (end < shorter - start && a.at(-1 - end) === b.at(-1 - end)) end++;
-  a = a.slice(start, a.length - end);
-  b = b.slice(start, b.length - end);
+  while (start < shorter && at(a, start) === at(b, start)) start++;
+  while (end < shorter - start && at(a, a.length - 1 - end) === at(b, b.length - 1 - end)) end++;
+  const [rows, columns] = [a.length - start - end, b.length - start - end];
+  if (rows === 0 || columns === 0) return Math.min(rows + columns, limit);
+  if (limit <= 1 || Math.max(rows, columns) > LONGEST_TYPED) return limit;
   let before: number[] = [];
-  let above = Array.from({ length: b.length + 1 }, (_, i) => i);
-  for (let i = 1; i <= a.length; i++) {
+  let above = Array.from({ length: columns + 1 }, (_, i) => i);
+  for (let i = 1; i <= rows; i++) {
     const row = [i];
     let least = i;
-    for (let j = 1; j <= b.length; j++) {
-      const change = above[j - 1]! + (a[i - 1] === b[j - 1] ? 0 : 1);
+    const [own, last] = [at(a, start + i - 1), at(a, start + i - 2)];
+    for (let j = 1; j <= columns; j++) {
+      const other = at(b, start + j - 1);
+      const change = above[j - 1]! + (own === other ? 0 : 1);
       let edits = Math.min(change, above[j]! + 1, row[j - 1]! + 1);
-      if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1])
+      if (i > 1 && j > 1 && own === at(b, start + j - 2) && last === other)
         edits = Math.min(edits, before[j - 2]! + 1);
       row.push(edits);
       least = Math.min(least, edits);
@@ -250,5 +283,5 @@ function editDistance(a: string, b: string, limit: number): number {
     before = above;
     above = row;
   }
-  return Math.min(above[b.length]!, limit);
+  return Math.min(above[columns]!, limit);
 }

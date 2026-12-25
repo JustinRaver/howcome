@@ -18,8 +18,10 @@ import {
   type MissingReason,
   MONTHS,
   say,
+  MOST_OF_NAME,
+  shorten,
 } from './facts.js';
-import { Formatter, nearest, oneLine, shorten } from './format.js';
+import { Formatter, nearest, oneLine } from './format.js';
 import { type Graph, lastBefore } from './graph.js';
 import { isLocalMethod, localTime, timeZoneOf } from './local-time.js';
 
@@ -376,7 +378,7 @@ export class Notes {
     const key = this.keyOf(id);
     const isComputed = target?.type === 'MemberExpression' && target.computed;
     const name = target ? this.textOf(id, target, 40) : key;
-    return `${name}${isComputed ? ` (key ${JSON.stringify(key)})` : ''}`;
+    return `${name}${isComputed ? ` (key ${shorten(JSON.stringify(key), MOST_OF_NAME)})` : ''}`;
   }
 
   private paramFact(id: number, value: string): Fact {
@@ -776,7 +778,7 @@ export class Notes {
     const call = trace.a(id);
     const what = this.isEntry(id)
       ? `the entry for ${this.format.origin(this.keyOrigin(id), id, 30)}`
-      : `"${this.keyOf(id)}"`;
+      : `"${shorten(this.keyOf(id), MOST_OF_NAME)}"`;
     const reason = trace.list(trace.c(id), 3);
     const hasCall = call > 0 && trace.has(call);
     const text = hasCall ? this.code(call, 40) : '';
