@@ -162,7 +162,8 @@ Where a program can notice the recorder:
 ## What changes in test262
 
 `node bench/test262/run.mjs --verbose` lists every run whose result is not the same with howcome. Some of them fail
-without howcome and pass with it. The others are:
+without howcome and pass with it. One (`Array/fromAsync/mapfn-throws-close-rejection-not-masked`)
+never ends in this version of Node, with or without howcome. The others are:
 
 | Group                                                                                                             | Reason                                                                       |
 | ----------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------- |

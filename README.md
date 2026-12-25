@@ -87,22 +87,26 @@ Measured on an Apple-silicon Mac with Node 26. The scripts in [bench](bench) dow
 **Is the true cause in the answer?** One small fault at a time is put into a library (280 faults in seven libraries, 40
 each), and its own tests fail. Is the line with the fault in the answer to `howcome why`?
 
-| Where                                            | All 280 faults | Without dropped statements (230) |
+| Where                                            | All 280 faults | Without dropped statements (229) |
 | ------------------------------------------------ | -------------: | -------------------------------: |
 | All causes that howcome knows (median 149 lines) |         88.6 % |                           95.2 % |
-| The printed answer (at most 16 lines)            |         53.2 % |                           59.1 % |
-| For comparison: the stack trace                  |         10.7 % |                           13.0 % |
+| The printed answer (at most 16 lines)            |         52.1 % |                           58.5 % |
+| For comparison: the stack trace                  |         10.7 % |                           13.1 % |
 
-A median of 329 lines had run. When the printed answer does not show the fault, `howcome why '#123'` goes on from any
-step. In 50 faults a whole statement was removed; such a line did not run, so it can only be found through a condition
+A median of 330 lines had run. When the printed answer does not show the fault, `howcome why '#123'` goes on from any
+step. In 51 faults a whole statement was removed; such a line did not run, so it can only be found through a condition
 in front of it. The search was tuned with other faults (`--seed 1` and `2`).
-Two more faults in js-yaml were left out, because their tests took longer than 30 seconds when recorded: they make the
-parser read the same place again until its list of documents is full. Without howcome that takes 15 seconds.
+Another 15 faults were left out because their tests ran for more than 30 seconds, 14 of them also without howcome. The
+other one, in braces, makes a loop add to a text until the text is too long: 2 seconds of CPU time, and 14 when recorded.
 `node bench/faults/run.mjs --count 40 --seed 3`
 
-**Is what it says true?** 2,500 generated programs report all their variables themselves. howcome gives 532,132 answers
-about them; none is wrong, and 428 questions get no answer. An earlier round with other programs found one wrong answer
-in 428,534, which is fixed. `node bench/truth/run.mjs 810001 500`
+**Is what it says true?** 1,000 generated programs report all their variables themselves. howcome gives 208,974 answers
+about them; none is wrong. `node bench/truth/run.mjs 910001 500`
+
+The sentences next to the steps are checked as well, such as "the promise was rejected" or "the object has no `port`".
+1,400 other programs run once under howcome and once with a separate, simple instrumentation that notes what
+happens. 297,080 sentences agree with it and none is wrong; for 21,438 there is nothing to compare with. Earlier rounds
+found four kinds of false sentences, which are fixed. `node bench/truth/sentences/run.mjs 410001 1000`
 
 In the test suites of nine libraries, howcome and the coverage of V8 agree for all but 6 of 39,047 lines whether the line
 ran. In those 6, V8 counts a line after a call that threw. `node bench/coverage/run.mjs`
@@ -116,19 +120,20 @@ fails when a connection closes too slowly: this also happens without howcome, bu
 quote the code in the message of a `TypeError` in other words, and 32 name another line, nearly always because the error
 comes from inside Node. `node bench/behaviour/run.mjs 950001 1000 300`
 
-Of 65,682 runs of test262, 346 change their result (47 of them pass only with howcome, and 251 put
+Of 65,682 runs of test262, 345 change their result (46 of them pass only with howcome, and 251 put
 getters or setters for numeric keys on built-in prototypes); [docs/DESIGN.md](docs/DESIGN.md) lists the reasons.
 `node bench/test262/run.mjs`
 
-**What does it cost?** CPU time including the start of Node, and the largest memory use. `node bench/cost/run.mjs`
+**What does it cost?** CPU time including the start of Node, and the largest memory use. The Mac was busy with other
+work, which makes the times longer. `node bench/cost/run.mjs`
 
 | Program                                | Without |   With | Slowdown |       Memory |        Trace |
 | -------------------------------------- | ------: | -----: | -------: | -----------: | -----------: |
-| Web server, 1,000 requests to express  |  0.45 s | 2.14 s |    4.8 × | 143 → 238 MB |        48 MB |
-| Interpreter for 4,000 expressions      |  0.08 s | 0.51 s |    6.4 × |  51 → 141 MB |        64 MB |
-| Grouping and sorting 20,000 orders     |  0.13 s | 1.03 s |    7.9 × |  80 → 313 MB |       101 MB |
-| Tight numeric loops (Game of Life)     |  0.08 s | 1.78 s |     22 × |  47 → 625 MB | 491 MB, full |
-| js-yaml writes and reads 3,000 entries |  0.16 s | 4.48 s |     28 × |  67 → 720 MB | 520 MB, full |
+| Web server, 1,000 requests to express  |  0.67 s | 2.68 s |    4.0 × | 127 → 235 MB |        48 MB |
+| Interpreter for 4,000 expressions      |  0.08 s | 0.61 s |    7.6 × |  51 → 137 MB |        64 MB |
+| Grouping and sorting 20,000 orders     |  0.12 s | 1.12 s |    9.3 × |  79 → 315 MB |       101 MB |
+| Tight numeric loops (Game of Life)     |  0.09 s | 2.37 s |     26 × |  47 → 613 MB | 491 MB, full |
+| js-yaml writes and reads 3,000 entries |  0.17 s | 6.02 s |     35 × |  66 → 719 MB | 521 MB, full |
 
 A full trace keeps the last 16 million events, and answers say what was dropped.
 
