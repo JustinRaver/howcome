@@ -96,6 +96,7 @@ The transitive closure of these edges is the _full slice_. It is large, so an an
 
    When one of these is certain, all other changes of the lists count as unlikely causes; otherwise all of them are
    followed. Differences of `Set`s and `Map`s are explained in the same way.
+
 4. After 80 source lines the search stops. Each of its events adds to the weight of a line, and
    more when it is close to the question. The 16 heaviest lines are the answer. Lines that only pass a value on
    are left out.
