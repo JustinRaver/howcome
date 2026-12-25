@@ -184,15 +184,20 @@ export class Core {
   /** Set by the hooks: gives a message that quotes generated code the code of the program instead. */
   originalText: (message: string) => string = (message) => message;
 
+  /** Set by the hooks while the engine makes the text of a stack. */
+  isMakingStack = false;
+
   /** The engine puts the text of functions into some messages, and that text is not what the program contains. */
   restoreMessage(error: unknown): void {
     if (!types.isNativeError(error) && !isDOMException(error)) return;
     const message = isDOMException(error) ? error.message : valueIn(error, 'message');
     if (typeof message !== 'string' || !hasText(message, FUNCTION_MARK)) return;
     const original = this.originalText(message);
-    const { stack } = error;
     const replace = (name: string, value: string): void => define(error, name, value, false);
     replace('message', original);
+    // The text gets the new message by itself, and the engine would keep an unfinished one that is read now.
+    if (this.isMakingStack) return;
+    const { stack } = error;
     if (typeof stack === 'string') replace('stack', withPart(stack, message, original));
   }
 
