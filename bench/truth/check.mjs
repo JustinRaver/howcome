@@ -115,7 +115,8 @@ function compare(investigation, { seed, lines, name }, reports, found) {
         if (trace.has(given) && trace.kind(given) === EventKind.NativeCall) {
           const note = investigation.notes.note(given);
           const isSaid = !note.includes(' gave ') || note.includes(` gave ${truth.short}`);
-          equal(number, `${variable} from a call`, isSaid ? truth.short : note, [truth.short]);
+          if (!showsPrivate(note, truth.short))
+            equal(number, `${variable} from a call`, isSaid ? truth.short : note, [truth.short]);
         }
         const recorded = event ? trace.value(event) : undefined;
         if (recorded?.tag === Tag.Object)

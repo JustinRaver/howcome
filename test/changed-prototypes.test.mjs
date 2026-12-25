@@ -25,7 +25,9 @@ function compared(t, source, other = OTHER) {
 
 const why = (folder, ...question) => howcome(folder, 'why', ...question).stdout.replace(/\s+/g, ' ');
 
-const ACCESSORS = `for (const prototype of [Object.prototype, Array.prototype]) {
+/** Node 24 itself fails with these accessors when it loads its streams after them. */
+const ACCESSORS = `void process.stdout;
+for (const prototype of [Object.prototype, Array.prototype]) {
   const names = [...Array.from({ length: 21 }, (_, i) => i), 'offset', 'length', 'value', 'kind'];
   for (const name of names) {
     if (Object.hasOwn(prototype, name)) continue;
