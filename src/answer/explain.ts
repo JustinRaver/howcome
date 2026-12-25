@@ -443,22 +443,33 @@ export class Explainer {
   slice(roots: number[], most = 2_000_000): { events: Set<number>; complete: boolean } {
     const events = new Set<number>(roots);
     const visited = [new Set<number>(), new Set<number>(), new Set<number>()];
-    let count = 0;
-    const queue: [number, Edge['mode']][] = roots.map((id) => [id, 'value']);
-    let complete = true;
-    while (queue.length) {
-      const [id, mode] = queue.pop()!;
+    // An event that was followed for more already includes everything that matters for less.
+    const isVisited = (id: number, depth: number): boolean =>
+      visited.some((set, i) => i >= depth && set.has(id));
+    // Two lists of numbers, because millions of pairs would keep the garbage collector busy.
+    const ids: number[] = [];
+    const depths: number[] = [];
+    const add = (id: number, mode: Edge['mode']): void => {
       const depth = DEPTHS.indexOf(mode);
-      // An event that was followed for more already includes everything that matters for less.
-      if (visited.some((set, i) => i >= depth && set.has(id))) continue;
+      if (isVisited(id, depth)) return;
+      ids.push(id);
+      depths.push(depth);
+    };
+    for (const id of roots) add(id, 'value');
+    let count = 0;
+    let complete = true;
+    while (ids.length) {
+      const id = ids.pop()!;
+      const depth = depths.pop()!;
+      if (isVisited(id, depth)) continue;
       visited[depth]!.add(id);
       events.add(id);
       if (++count > most) {
         complete = false;
         break;
       }
-      for (const edge of this.edges(id, mode)) queue.push([edge.to, edge.mode]);
-      if (roots.includes(id)) for (const edge of this.graph.changesFor(id)) queue.push([edge.to, edge.mode]);
+      for (const edge of this.edges(id, DEPTHS[depth]!)) add(edge.to, edge.mode);
+      if (roots.includes(id)) for (const edge of this.graph.changesFor(id)) add(edge.to, edge.mode);
     }
     return { events, complete };
   }
