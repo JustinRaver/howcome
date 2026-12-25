@@ -47,8 +47,8 @@ export function patternSteps(
       const [target, from] = arrayPattern(g, pattern, value, mode, source);
       const rest = pattern.elements[pattern.elements.length - 1];
       const steps: Step[] = [mode === 'declare' ? [target, from] : [null, `(${target}=${from})`]];
-      if (rest?.type === 'RestElement') {
-        const cells = g.restNames.get(rest)!;
+      const cells = rest?.type === 'RestElement' ? g.restNames.get(rest) : undefined;
+      if (rest?.type === 'RestElement' && cells) {
         steps.push(...patternSteps(g, rest.argument, { c: `${h}.restOf(${cells})`, o }, mode, null));
       }
       return steps;
@@ -135,6 +135,8 @@ function arrayPattern(
   const { h } = g;
   const s = g.site(SiteKind.Destructure, pattern, { t: source ? printLikeV8(source) : '' });
   const elements = pattern.elements.map((element) => {
+    const place = mode === 'assign' && element ? placeOf(g, element) : null;
+    if (place) return place;
     if (element?.type === 'RestElement') {
       const cells = mode === 'declare' ? g.unique() : g.fn.temporary();
       g.restNames.set(element, cells);
@@ -148,6 +150,28 @@ function arrayPattern(
   const holeAtEnd = pattern.elements.length > 0 && !pattern.elements[pattern.elements.length - 1];
   const from = `${h}.cells(${s},${g.decision},${g.operands(value)})`;
   return [`[${elements.join()}${holeAtEnd ? ',' : ''}]`, from];
+}
+
+/**
+ * A property as the target of an array pattern. The language evaluates `object[key]` before it asks the iterator
+ * for the value, so the target is an object that already knows them and stores what it gets.
+ */
+function placeOf(g: Generator, element: Node): string | null {
+  const isRest = element.type === 'RestElement';
+  const hasDefault = element.type === 'AssignmentPattern';
+  const member = isRest ? element.argument : hasDefault ? element.left : element;
+  if (member.type !== 'MemberExpression') return null;
+  // The default is evaluated inside an arrow function, where it cannot suspend this one.
+  if (hasDefault && (g.fn.isAsync || g.fn.isGenerator)) return null;
+  const { h, register: o } = g;
+  const target = reference(g, member, member);
+  const cell = g.unique();
+  let value: Code = isRest ? { c: `${h}.restOf(${cell})`, o } : { c: `${cell}.v`, o: `${cell}.o` };
+  if (hasDefault) value = withDefault(g, element, value);
+  const kept = g.fn.temporary();
+  const origin = g.fn.temporary();
+  const store = `${kept}=${value.c},${origin}=${value.o},${target.write({ c: kept, o: origin }).c}`;
+  return `${isRest ? '...' : ''}(${target.setup},${h}.place(${cell}=>(${store}))).${isRest ? 'rest' : 'item'}`;
 }
 
 /**

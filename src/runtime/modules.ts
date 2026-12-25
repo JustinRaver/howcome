@@ -1,3 +1,4 @@
+import { SafeMap } from './safe.js';
 import type { ImportRecord, ModuleLinks } from '../instrument/index.js';
 import type { Slots } from './heap.js';
 import { shadowOf } from './heap.js';
@@ -24,10 +25,10 @@ export interface RecordedModule {
 /** Origins that cross file borders through imports, exports, `require` and global variables. */
 export class Modules extends Iteration {
   readonly modules: RecordedModule[] = [];
-  readonly byUrl = new Map<string, RecordedModule>();
+  readonly byUrl = new SafeMap<string, RecordedModule>();
   /** Set by the loader hook: where an import of a file leads. */
   resolve: (source: string, parentUrl: string) => string | undefined = () => undefined;
-  readonly globals = new Map<string, number>();
+  readonly globals = new SafeMap<string, number>();
 
   addModule(url: string, links: ModuleLinks): number {
     const module: RecordedModule = {
@@ -36,7 +37,7 @@ export class Modules extends Iteration {
       exports: {},
       defaultOrigin: 0,
       commonjs: null,
-      resolved: new Map(),
+      resolved: new SafeMap(),
     };
     this.byUrl.set(url, module);
     return this.modules.push(module) - 1;

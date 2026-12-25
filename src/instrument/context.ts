@@ -91,6 +91,13 @@ export class Generator {
     return `${MARK}${node.start};`;
   }
 
+  /** Mark in front of a property name. A line break must not separate it from `async`. */
+  keyMark(property: { key: Node; value?: Node | null }): string {
+    const { key, value } = property;
+    const isAsync = value?.type === 'FunctionExpression' && value.async && !value.generator;
+    return isAsync ? this.mapTo(key.start) : this.at(key);
+  }
+
   /** Like `at`, but only for the source map: the output stays on its line. */
   mapTo(offset: number): string {
     return `${MARK}~${offset};`;
@@ -201,6 +208,7 @@ export class Generator {
 export function literalValue(node: acorn.Literal): LiteralValue {
   if (node.regex) return { re: node.raw ?? '' };
   if (node.bigint != null) return { big: node.bigint };
+  if (typeof node.value === 'bigint') return { big: String(node.value) };
   if (typeof node.value === 'number' && !Number.isFinite(node.value)) return { n: String(node.value) };
   return node.value as LiteralValue;
 }

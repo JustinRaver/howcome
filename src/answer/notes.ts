@@ -8,6 +8,18 @@ import type { Graph } from './graph.js';
 const SEARCHES = new Set(['find', 'findLast', 'findIndex', 'findLastIndex', 'filter', 'some', 'every']);
 const COMPARISONS = new Set(['===', '!==', '==', '!=', '<', '<=', '>', '>=', 'in', 'instanceof']);
 
+const MONTHS = [
+  ...['January', 'February', 'March', 'April', 'May', 'June', 'July'],
+  ...['August', 'September', 'October', 'November', 'December'],
+];
+
+/** Name of a variable or parameter without its default; a pattern has no name. */
+function targetName(text: string | undefined): string {
+  if (!text) return 'it';
+  if (/^[[{]/.test(text)) return 'the argument';
+  return oneLine(text.replace(/\s*=[^]*/, ''));
+}
+
 /** Says in words what happened at an event. Everything comes from the trace; nothing is guessed. */
 export class Notes {
   readonly format: Formatter;
@@ -32,10 +44,12 @@ export class Notes {
   note(id: number): string {
     const { trace } = this.graph;
     if (id < 0) return this.staticNote(id);
-    const value = this.format.value(trace.value(id), id);
+    const kindOfEvent = trace.kind(id);
+    const isCall = kindOfEvent === EventKind.Call || kindOfEvent === EventKind.NativeCall;
+    const value = this.format.value(trace.value(id), isCall ? this.graph.endOfCall(id) : id);
     switch (trace.kind(id)) {
       case EventKind.Assign:
-        return `${trace.extra(id).t ?? 'it'} is ${value}`;
+        return `${targetName(trace.extra(id).t)} is ${value}${this.defaultHint(id)}`;
       case EventKind.Param:
         return this.paramNote(id, value);
       case EventKind.Operation:
@@ -66,7 +80,7 @@ export class Notes {
           ? `called by ${this.code(trace.a(id), 50)}`
           : 'called by code that is not recorded';
       case EventKind.ForeignParam:
-        return `${trace.extra(id).t ?? 'it'} is ${value}, passed in by code that is not recorded`;
+        return `${targetName(trace.extra(id).t)} is ${value}, passed in by code that is not recorded`;
       case EventKind.Item:
         return this.itemNote(id, value);
       case EventKind.ItemsEnd: {
@@ -79,7 +93,7 @@ export class Notes {
       case EventKind.Yield:
         return trace.b(id) ? `next() sent ${value}` : `yields ${value}`;
       case EventKind.Delete:
-        return `${this.keyOf(id)} is deleted`;
+        return `deletes "${this.keyOf(id)}"`;
       case EventKind.Foreign:
         return this.foreignNote(id, value);
       case EventKind.Catch:
@@ -152,14 +166,19 @@ export class Notes {
 
   private readNote(id: number, value: string): string {
     const { trace, objects } = this.graph;
-    const text = this.code(id, 40);
     const key = this.keyOf(id);
+    const isPattern = this.graph.node(id)?.type === 'Property';
+    const text = isPattern ? key : this.code(id, 40);
     const shownKey =
       trace.kind(id) === EventKind.ReadComputed && this.graph.node(id)?.type === 'MemberExpression';
     const keyValue = shownKey
       ? ` (the key is ${this.format.origin(trace.list(trace.c(id), 2), id, 30)})`
       : '';
-    if (!this.isMissing(id)) return `${text} is ${value}${keyValue}`;
+    const stored = trace.b(id);
+    if (stored > 0 && trace.has(stored) && trace.kind(stored) === EventKind.Delete) {
+      return `${text} is ${value}: "${key}" was deleted`;
+    }
+    if (!this.isMissing(id)) return `${text} is ${value}${keyValue}${this.defaultHint(id)}`;
     const state = objects.stateAt(this.objectOf(id), id);
     if (state.kind === ObjectKind.Promise)
       return `${text} is undefined: this is a Promise, an await is missing`;
@@ -192,20 +211,38 @@ export class Notes {
 
   private paramNote(id: number, value: string): string {
     const { trace } = this.graph;
-    const name = oneLine(trace.extra(id).t ?? 'it');
+    const name = targetName(trace.extra(id).t);
     const call = trace.b(id);
     if (trace.a(id) === 0 && trace.has(call) && trace.kind(call) === EventKind.Call) {
       const passed = this.graph.arguments(call).length;
       if (trace.c(id) >= passed)
         return `${name} is undefined: the caller passed only ${passed} argument${passed === 1 ? '' : 's'}`;
     }
-    return `${name} is ${value}`;
+    return `${name} is ${value}${this.defaultHint(id)}`;
+  }
+
+  /** A default value is only used for undefined, which surprises when the value is null. */
+  private defaultHint(id: number): string {
+    const node = this.graph.node(id);
+    const source = this.graph.trace.fileOfSite(this.graph.trace.siteId(id));
+    const parent = node && source && this.graph.source(source).parent(node);
+    const hasDefault =
+      node?.type === 'AssignmentPattern' ||
+      (node?.type === 'Property' && node.value.type === 'AssignmentPattern') ||
+      (parent?.type === 'AssignmentPattern' && parent.left === node);
+    return hasDefault && this.graph.trace.value(id)?.tag === Tag.Null
+      ? ', and null does not use the default'
+      : '';
   }
 
   /** The call with the values of its arguments, like `shipping("eu", 1.3)`. */
   callText(id: number, most = 60): string {
     const callee = oneLine(this.graph.trace.extra(id).t ?? '');
-    const parts = this.graph.arguments(id).map((origin) => this.format.origin(origin, id - 1, 28));
+    const origins = this.graph.arguments(id);
+    // Builtins pass more to a callback than it usually takes.
+    if (this.graph.isCallback(id))
+      while (origins.length > 1 && origins[origins.length - 1] === 0) origins.pop();
+    const parts = origins.map((origin) => this.format.origin(origin, id - 1, 28));
     return `${shorten(callee, 36)}(${shorten(parts.join(', '), most)})`;
   }
 
@@ -213,8 +250,12 @@ export class Notes {
     const { trace } = this.graph;
     const text = this.callText(id);
     if (trace.list(trace.c(id), 0) & CallFlag.Construct) return `${/^super/.test(text) ? '' : 'new '}${text}`;
-    if (this.graph.isCallback(id))
-      return `the function gave ${value} for ${text.slice(text.indexOf('(') + 1, -1)}`;
+    if (this.graph.isCallback(id)) {
+      const isReduce = /reduce(Right)?$/.test(trace.extra(id).t ?? '');
+      const passed = this.graph.arguments(id).slice(0, isReduce ? 2 : 1);
+      const given = passed.map((origin) => this.format.origin(origin, id - 1, 28)).join(', ');
+      return `the function gave ${value}${given && ` for ${given}`}`;
+    }
     return trace.value(id)?.tag === Tag.Open ? `${text} did not return` : `${text} returned ${value}`;
   }
 
@@ -223,13 +264,33 @@ export class Notes {
     const callee = trace.extra(id).t ?? '';
     const method = /\.(\w+)$/.exec(callee)?.[1] ?? '';
     const callbacks = this.graph.callbacks(id);
+    if (callee === 'require') return `loads ${this.format.origin(this.graph.arguments(id)[0] ?? 0, id)}`;
     if (SEARCHES.has(method) && callbacks.length > 0) return this.searchNote(method, callbacks, value);
     if (/^(sort|toSorted)$/.test(method) && this.graph.arguments(id).length === 0) {
       return `gave ${value}; without a function, ${method}() compares elements as text`;
     }
     const isNew = (trace.list(trace.c(id), 0) & CallFlag.Construct) !== 0;
     const text = `${isNew ? 'new ' : ''}${this.receiverText(id, callee, method)}`;
-    return trace.value(id)?.tag === Tag.Open ? `${text} threw` : `${text} gave ${value}`;
+    if (trace.value(id)?.tag === Tag.Open) return `${text} threw`;
+    if (value.startsWith(`${callee}: `)) return `creates ${value}`;
+    return `${text} gave ${value}${this.monthHint(id, callee, isNew)}${this.lastIndexHint(id, method)}`;
+  }
+
+  private monthHint(id: number, callee: string, isNew: boolean): string {
+    const month = this.graph.arguments(id)[1];
+    if (!month || (callee !== 'Date.UTC' && !(isNew && callee === 'Date'))) return '';
+    const value = this.graph.trace.value(month);
+    if (value?.tag !== Tag.Number || !MONTHS[value.payload]) return '';
+    return ` (months count from 0: ${value.payload} is ${MONTHS[value.payload]})`;
+  }
+
+  /** A regular expression with the flag g or y starts where its last match ended. */
+  private lastIndexHint(id: number, method: string): string {
+    if (method !== 'test' && method !== 'exec') return '';
+    const object = this.graph.objectId(this.graph.receiver(id));
+    const start = object && this.graph.objects.stateAt(object, id - 1).named.get('lastIndex');
+    if (!start || start.value.tag !== Tag.Number || start.value.payload === 0) return '';
+    return ` (it started at lastIndex ${start.value.payload}, where the match before ended)`;
   }
 
   /** A builtin call with values: `"EU".toLowerCase()`, `Math.max(1, 2)`. */

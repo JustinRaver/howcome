@@ -1,3 +1,4 @@
+import { isArray, SafeWeakMap } from './safe.js';
 import { types } from 'node:util';
 import { ObjectKind, Tag } from '../trace/kinds.js';
 import { Log } from './log.js';
@@ -40,6 +41,8 @@ export class Shadow {
   base = 0;
   /** The last call of unrecorded code that got the object. */
   handedTo = 0;
+  /** For arrays: some element is a getter, so reading it would run code. */
+  hasAccessors = false;
   /** The throw event, for errors. */
   thrown = 0;
   cell: Cell | null = null;
@@ -114,7 +117,7 @@ export class Heap {
   count = 0;
   properties = 0;
   readonly log: Log;
-  private readonly classNameOf = new WeakMap<object, number>();
+  private readonly classNameOf = new SafeWeakMap<object, number>();
 
   constructor(maxChunks: number) {
     this.log = new Log(this, maxChunks);
@@ -256,7 +259,7 @@ export function entryName(key: unknown): PropertyKey {
 }
 
 function kindOf(object: object): ObjectKind {
-  if (Array.isArray(object)) return ObjectKind.Array;
+  if (isArray(object)) return ObjectKind.Array;
   if (types.isMap(object)) return ObjectKind.Map;
   if (types.isSet(object)) return ObjectKind.Set;
   if (types.isDate(object)) return ObjectKind.Date;

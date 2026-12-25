@@ -1,0 +1,56 @@
+// Runs the test suites of real packages with and without howcome and compares the result of every single test.
+// usage: node bench/packages/run.mjs [package]
+import { spawnSync } from 'node:child_process';
+import { join } from 'node:path';
+import { folder, howcome, libraries, prepare, testCommand } from '../libraries.mjs';
+
+prepare();
+const wanted = process.argv[2];
+
+/** Test title → whether it passed. */
+function results(library, output) {
+  const tests = new Map();
+  if (library.runner === 'node:test') {
+    for (const [, not, title] of output.matchAll(/^ *(not )?ok \d+ - (.*)$/gm)) tests.set(title, !not);
+    return tests;
+  }
+  const report = JSON.parse(output.slice(output.search(/^\{$/m)));
+  for (const test of report.tests) tests.set(test.fullTitle, Object.keys(test.err).length === 0);
+  return tests;
+}
+
+function run(library, recorded) {
+  const command = testCommand(library);
+  const start = performance.now();
+  const { stdout } = spawnSync(
+    process.execPath,
+    recorded ? [howcome, '--quiet', 'node', ...command] : command,
+    {
+      cwd: join(folder, library.name),
+      encoding: 'utf8',
+      maxBuffer: 1 << 30,
+      timeout: 180_000,
+    },
+  );
+  return { tests: results(library, stdout), seconds: (performance.now() - start) / 1000 };
+}
+
+let total = 0;
+let different = 0;
+for (const library of libraries.filter((l) => !wanted || l.name === wanted)) {
+  // koa: one test needs the ES module build, which is not part of the repository; one keeps a socket open.
+  const plain = run(library, false);
+  const recorded = run(library, true);
+  const changed = [...plain.tests].filter(([title, passed]) => recorded.tests.get(title) !== passed);
+  total += plain.tests.size;
+  different += changed.length;
+  const passed = [...plain.tests.values()].filter(Boolean).length;
+  const time = `${plain.seconds.toFixed(1)} s → ${recorded.seconds.toFixed(1)} s`;
+  console.log(
+    `${library.name.padEnd(10)} ${passed} of ${plain.tests.size} pass without howcome, ${changed.length} differ with it (${time})`,
+  );
+  for (const [title, passedBefore] of changed) {
+    console.log(`  ${passedBefore ? 'fails or is missing now' : 'passes now'}: ${title}`);
+  }
+}
+console.log(`${total} tests, ${different} with another result`);

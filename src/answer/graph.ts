@@ -35,6 +35,8 @@ interface BranchSite {
 }
 
 const MOST_CONTENTS = 400;
+/** Skipped changes that are listed per decision, latest first. */
+const MOST_OMISSIONS = 40;
 
 /** The recorded events as a graph from effects to causes. */
 export class Graph {
@@ -87,6 +89,19 @@ export class Graph {
       }
     }
     return this.children.get(id) ?? [];
+  }
+
+  private readonly ends = new Map<number, number>();
+  /** The last event inside a call. Everything that a call does runs under a decision as late as the call itself. */
+  endOfCall(id: number): number {
+    let end = this.ends.get(id);
+    if (end === undefined) {
+      const { trace } = this;
+      end = id;
+      while (end + 1 < trace.end && trace.decision(end + 1) >= id) end++;
+      this.ends.set(id, end);
+    }
+    return end;
   }
 
   private bySite: Map<number, number[]> | null = null;
@@ -387,12 +402,12 @@ export class Graph {
       const inYes = arms.yes.some((part) => changesIt(part, source));
       const inNo = arms.no.some((part) => changesIt(part, source));
       const events = this.eventsAt(siteId);
-      // Only the latest decision matters: an earlier one was followed by another chance to store the value.
+      let count = 0;
       for (let i = lastBefore(events, to); i >= 0 && events[i]! > from; i--) {
         const taken = this.isTrue(events[i]!);
         if ((taken && !inNo) || (!taken && !inYes)) continue;
         found.push(events[i]!);
-        break;
+        if (++count === MOST_OMISSIONS) break;
       }
     }
     return found;

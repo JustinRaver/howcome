@@ -56,7 +56,10 @@ export const isAnonymousFunction = (node: Node): boolean =>
 
 /** Gives an anonymous function the name that the original position would have given it. */
 export function withName(name: string, node: Node, code: string): string {
-  return isAnonymousFunction(node) ? `{${`[${quote(name)}]`}:${code}}[${quote(name)}]` : code;
+  if (!isAnonymousFunction(node)) return code;
+  // V8 overrides a static `name` of a class behind a computed key, but `"__proto__":` would set the prototype.
+  const key = name === '__proto__' ? `[${quote(name)}]` : quote(name);
+  return `{${key}:${code}}[${quote(name)}]`;
 }
 
 /** Code for an expression whose value is not used. */
@@ -507,7 +510,7 @@ function objectLiteral(g: Generator, node: acorn.ObjectExpression): Code {
       return `...(${value}=${c},${origin}=${from},${value})`;
     }
     const key = staticKey(property);
-    let keyText = key === null ? '' : property.shorthand ? key : g.at(property.key) + g.text(property.key);
+    let keyText = key === null ? '' : property.shorthand ? key : g.keyMark(property) + g.text(property.key);
     if (key === null) {
       const t = g.fn.temporary();
       keyText = `[${t}=${h}.key(${g.registered(expression(g, property.key))})]`;
@@ -516,7 +519,7 @@ function objectLiteral(g: Generator, node: acorn.ObjectExpression): Code {
     if (property.method || property.kind !== 'init') {
       const head = property.kind === 'init' ? '' : `${property.kind} `;
       const fn = property.value as acorn.FunctionExpression;
-      const method = functionExpression(g, fn, { head, key: keyText });
+      const method = functionExpression(g, fn, { head, key: keyText, span: property });
       if (property.kind === 'init') {
         layout.push(key === null ? [null] : [key, Number(method.o)]);
         if (key === null) dynamic.push(method.o);
@@ -525,8 +528,10 @@ function objectLiteral(g: Generator, node: acorn.ObjectExpression): Code {
     }
     if (key === '__proto__' && !property.shorthand) return `${keyText}:${expression(g, property.value).c}`;
     const value = expression(g, property.value);
-    if (key !== null && /^-\d+$/.test(value.o)) {
-      layout.push([key, Number(value.o)]);
+    if (/^-\d+$/.test(value.o)) {
+      // Stays directly behind the key: an anonymous function takes its name from there.
+      layout.push(key === null ? [null] : [key, Number(value.o)]);
+      if (key === null) dynamic.push(value.o);
       return `${keyText}:${value.c}`;
     }
     layout.push([key]);
@@ -679,7 +684,12 @@ function assignment(g: Generator, node: acorn.AssignmentExpression, used: boolea
   if (left.type === 'ObjectPattern' || left.type === 'ArrayPattern')
     return assignPattern(g, left, node.right, used);
   if (left.type === 'Identifier') {
-    if (node.operator === '=') return writeVariable(g, left, expression(g, node.right), node, used);
+    if (node.operator === '=') {
+      const value = expression(g, node.right);
+      // Without the parentheses, `(name) = function () {}` would give the function a name.
+      const hidden = node.start !== left.start && isAnonymousFunction(node.right);
+      return writeVariable(g, left, hidden ? { ...value, c: `(0,${value.c})` } : value, node, used);
+    }
     const current = identifier(g, left);
     if (node.operator === '&&=' || node.operator === '||=' || node.operator === '??=') {
       return logicalAssignment(g, node, current, (value) => writeVariable(g, left, value, node, true));

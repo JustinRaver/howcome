@@ -1,6 +1,12 @@
 {
   "extends": "../../tsconfig.json",
-  "compilerOptions": { "module": "CommonJS", "moduleResolution": "bundler", "rootDir": "../../src", "declaration": false, "typeRoots": ["../../node_modules/@types"] },
+  "compilerOptions": {
+    "module": "CommonJS",
+    "moduleResolution": "bundler",
+    "rootDir": "../../src",
+    "declaration": false,
+    "typeRoots": ["../../node_modules/@types"]
+  },
   "include": [],
   "files": ["../../src/runtime/recorder.ts", "../../src/runtime/function-text.ts"]
 }

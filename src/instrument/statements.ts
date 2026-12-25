@@ -1,6 +1,6 @@
 import type * as acorn from 'acorn';
 import type { Code, Generator } from './context.js';
-import { discard, expression, writeVariable } from './expressions.js';
+import { discard, expression, withName, writeVariable } from './expressions.js';
 import { classExpression, functionExpression, replacedFunction, returned } from './functions.js';
 import { asDeclarators, patternSteps } from './patterns.js';
 import { type Node, patternNames, type Scope } from './scope.js';
@@ -33,7 +33,7 @@ function translate(g: Generator, node: Node, labels: string): string {
       if (node.directive !== undefined) return `${node.directive === 'use strict' ? '"use strict"' : '""'};`;
       return `${guarded(discard(g, node.expression))};`;
     case 'VariableDeclaration':
-      return variables(g, node);
+      return usingShadows(g, node) + variables(g, node);
     case 'FunctionDeclaration':
       return functionExpression(g, node).c;
     case 'ClassDeclaration':
@@ -104,18 +104,27 @@ function classDeclaration(
   return `${code}let ${g.shadow(binding.name)}=${-s};`;
 }
 
+/** Declares the shadows of `using` variables, which cannot be part of the `using` declaration itself. */
+function usingShadows(g: Generator, node: Node | null | undefined): string {
+  if (node?.type !== 'VariableDeclaration' || !node.kind.endsWith('using')) return '';
+  const names = node.declarations.map(({ id }) => g.shadow((id as acorn.Identifier).name));
+  return `let ${names.join()};`;
+}
+
 function variables(g: Generator, node: acorn.VariableDeclaration, terminated = true): string {
   const end = terminated ? ';' : '';
   if (node.kind === 'using' || node.kind === 'await using') {
-    return node.declarations
+    const declarators = node.declarations
       .map(({ id, init }) => {
         const { name } = id as acorn.Identifier;
         const code = expression(g, init!);
         const s = g.site(SiteKind.Assign, id, { t: name });
-        const shadow = `${g.shadow(name)}=${g.h}.assign(${s},${g.decision},${name},${g.register})`;
-        return `${node.kind} ${name}=${g.registered(code)};const ${shadow};`;
+        const kept = g.fn.temporary();
+        const note = `${g.shadow(name)}=${g.h}.assign(${s},${g.decision},${kept}=${withName(name, init!, code.c)},${code.o})`;
+        return `${g.at(id)}${name}=(${note},${kept})`;
       })
-      .join('');
+      .join();
+    return `${node.kind} ${declarators}${end}`;
   }
   const parts: string[] = [];
   for (const { id, init } of node.declarations) {
@@ -149,6 +158,8 @@ function returnStatement(g: Generator, node: acorn.ReturnStatement): string {
   const s = g.site(SiteKind.Return, node);
   const value: Code = node.argument ? expression(g, node.argument) : { c: 'void 0', o: '0' };
   const result = returned(g, s, value);
+  // An async generator awaits the operand of `return x`, but not a plain `return`.
+  if (!node.argument && g.fn.isAsync && g.fn.isGenerator) return `{${result};return;}`;
   if (g.fn.finalizers === 0) return `return ${result};`;
   g.fn.usesReturnOrigin = true;
   const t = g.fn.temporary();
@@ -182,7 +193,7 @@ function loop(
     const update = node.update ? discard(g, node.update) : '';
     return `for(${init};${test};${update}){${statement(g, node.body)}}`;
   });
-  return `{${d}=${g.decision};${labels}${code}${rejoin(g, node, d)}}`;
+  return `{${usingShadows(g, node.type === 'ForStatement' ? node.init : null)}${d}=${g.decision};${labels}${code}${rejoin(g, node, d)}}`;
 }
 
 function iteration(g: Generator, node: acorn.ForInStatement | acorn.ForOfStatement, labels: string): string {

@@ -1,3 +1,4 @@
+import { SafeMap } from './safe.js';
 import { EventKind, Tag } from '../trace/kinds.js';
 import type { Heap } from './heap.js';
 
@@ -6,6 +7,11 @@ export const CHUNK_SIZE = 1 << CHUNK_BITS;
 const CHUNK_MASK = CHUNK_SIZE - 1;
 
 /** Longer strings are stored with their beginning only. */
+const LARGE = 1n << 256n;
+/** Decimal digits of a huge number take long to compute, hexadecimal ones do not. */
+const bigIntText = (value: bigint): string =>
+  value < LARGE && value > -LARGE ? String(value) : value.toString(16).replace(/^-?/, '$&0x');
+
 export const LONGEST_STRING = 4000;
 const MOST_STRING_CHARACTERS = 200_000_000;
 
@@ -64,7 +70,7 @@ export class Log {
   readonly pool = new IntegerPool();
   readonly strings: string[] = [];
   private readonly poolStarts: number[] = [];
-  private readonly stringIds = new Map<string, number>();
+  private readonly stringIds = new SafeMap<string, number>();
   private stringCharacters = 0;
   private chunk = new Chunk();
   private fill = 1;
@@ -221,7 +227,7 @@ export class Log {
         this.tag = Tag.Symbol;
         return;
       case 'bigint':
-        this.payload = this.string(String(value));
+        this.payload = this.string(bigIntText(value));
         this.tag = Tag.BigInt;
         return;
     }
@@ -233,7 +239,7 @@ export class Log {
     let id = this.stringIds.get(kept);
     if (id === undefined) {
       const fits = this.stringCharacters < MOST_STRING_CHARACTERS;
-      if (!fits && kept.length > 40) return this.string(`${kept.slice(0, 20)}… (not stored: too much text)`);
+      if (!fits && kept.length > 100) return this.string(`${kept.slice(0, 20)}… (not stored: too much text)`);
       id = this.strings.length;
       this.strings.push(kept);
       this.stringIds.set(kept, id);
@@ -249,6 +255,7 @@ export class Log {
       return this.string(String(key));
     }
     if (typeof key === 'symbol') return this.string(`[${String(key.description ?? '')}]`);
+    if (typeof key !== 'string') return this.string(String(key));
     if (key.length < 10 && /^(0|[1-9]\d*)$/.test(key)) return -(Number(key) + 1);
     return this.string(key);
   }

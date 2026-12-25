@@ -1,3 +1,4 @@
+import { SiteKind } from '../instrument/sites.js';
 import { ObjectKind, Tag } from '../trace/kinds.js';
 import type { EncodedValue } from '../trace/read.js';
 import type { Graph } from './graph.js';
@@ -29,8 +30,11 @@ export class Formatter {
         return Object.is(value.payload, -0) ? '-0' : String(value.payload);
       case Tag.String:
         return shorten(JSON.stringify(trace.strings[value.payload]!), most);
-      case Tag.Symbol:
-        return `Symbol(${trace.strings[value.payload]!})`;
+      case Tag.Symbol: {
+        // Regular expressions in the source are stored in the same way as symbols.
+        const text = trace.strings[value.payload]!;
+        return text.startsWith('/') ? text : `Symbol(${text})`;
+      }
       case Tag.BigInt:
         return `${trace.strings[value.payload]!}n`;
       case Tag.Open:
@@ -42,8 +46,16 @@ export class Formatter {
 
   /** The value of an origin. */
   origin(id: number, moment: number, most = 60): string {
-    if (id === 0) return 'a value from code that is not recorded';
-    return this.value(this.graph.trace.value(id), Math.max(id, moment), most);
+    if (id === 0) return '?';
+    const { trace } = this.graph;
+    const value = trace.value(id);
+    if (value || id > 0) return this.value(value, Math.max(id, moment), most);
+    const file = trace.fileOfSite(-id);
+    const site = trace.site(-id);
+    if (!file || !site) return '?';
+    return trace.extra(id).t && site[0] !== SiteKind.Global
+      ? `function ${trace.extra(id).t}`
+      : shorten(oneLine(file.source.slice(site[1], site[2])), Math.min(most, 24));
   }
 
   private object(id: number, moment: number, most: number, depth: number): string {

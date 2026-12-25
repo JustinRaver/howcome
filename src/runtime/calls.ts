@@ -1,7 +1,8 @@
 import { types } from 'node:util';
 import { CallFlag, EventKind, ObjectKind } from '../trace/kinds.js';
 import { type EscapedError, type Frame, isObject } from './core.js';
-import { type Cell, newCell, type Shadow, shadowOf } from './heap.js';
+import { type Cell, newCell, shadowOf } from './heap.js';
+import { SafeMap } from './safe.js';
 import { Properties, type SpreadValues } from './properties.js';
 
 const { apply, construct } = Reflect;
@@ -25,7 +26,9 @@ export class Calls extends Properties {
   moved = 0;
   readonly apply = apply;
   readonly construct = construct;
-  readonly models = new Map<unknown, Model>();
+  readonly models = new SafeMap<unknown, Model>();
+  /** Models for `new`. */
+  readonly constructors = new SafeMap<unknown, Model>();
 
   /** The call whose function starts now; its parameters are read from here. */
   private frame: Frame | null = null;
@@ -41,8 +44,11 @@ export class Calls extends Properties {
     for (let i = 0; i < flat.length; i += 2) {
       const value = flat[i];
       if (value instanceof Spread) {
-        for (const one of value.values) args.push(one);
-        for (const origin of value.origins) origins.push(origin ?? 0);
+        const { values } = value;
+        for (let j = 0; j < values.length; j++) {
+          args.push(values[j]);
+          origins.push(value.origins[j] ?? 0);
+        }
       } else {
         args.push(value);
         origins.push(flat[i + 1] as number);
@@ -221,25 +227,25 @@ export class Calls extends Properties {
     const { fn, self, args } = frame;
     const shadow = this.heap.shadow(fn as object);
     if (shadow.model === null) shadow.model = this.models.get(fn) ?? false;
-    return this.guard(frame, shadow, () =>
-      shadow.model ? (shadow.model as Model)(this, frame) : apply(fn as () => unknown, self, args),
+    const model = shadow.model as Model | false;
+    return this.guard(frame, model, () =>
+      model ? model(this, frame) : apply(fn as () => unknown, self, args),
     );
   };
 
   private readonly constructOutside = constructorThat((): object => {
     const frame = this.outside!;
     const { fn, args } = frame;
-    const shadow = this.heap.shadow(fn as object);
-    if (shadow.model === null) shadow.model = this.models.get(fn) ?? false;
-    return this.guard(frame, shadow, () =>
-      shadow.model ? (shadow.model as Model)(this, frame) : construct(fn as new () => object, args),
+    const model = this.constructors.get(fn) ?? null;
+    return this.guard(frame, model, () =>
+      model ? model(this, frame) : construct(fn as new () => object, args),
     ) as object;
   });
 
-  private guard(frame: Frame, shadow: Shadow, run: () => unknown): unknown {
+  private guard(frame: Frame, model: Model | false | null, run: () => unknown): unknown {
     const { native } = this;
     this.native = frame.id;
-    if (!shadow.model) this.handOver(frame);
+    if (!model) this.handOver(frame);
     this.moved = 0;
     try {
       return run();

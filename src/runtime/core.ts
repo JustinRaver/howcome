@@ -72,8 +72,9 @@ export class Core {
     const { pool } = this.log;
     const start = pool.reserve(head.length + (tail?.length ?? 0));
     let i = start;
-    for (const value of head) pool.set(i++, value);
-    if (tail) for (const value of tail) pool.set(i++, value ?? 0);
+    // Not `for…of`: a program can replace or delete the iterator of arrays.
+    for (let j = 0; j < head.length; j++) pool.set(i++, head[j]!);
+    if (tail) for (let j = 0; j < tail.length; j++) pool.set(i++, tail[j] ?? 0);
     return start;
   }
 

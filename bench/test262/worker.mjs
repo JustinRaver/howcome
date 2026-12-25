@@ -204,8 +204,8 @@ process.on('unhandledRejection', () => {});
 process.on('uncaughtException', () => {});
 process.on('disconnect', () => process.exit(0));
 process.on('message', async (batch) => {
-  const result = { runs: 0, passBefore: 0, notRecorded: 0, changed: [] };
   for (const test of batch) {
+    const result = { test, runs: 0, passBefore: 0, notRecorded: 0, changed: [] };
     const path = join(suite, test);
     const source = readFileSync(path, 'utf8');
     const meta = frontMatter(source);
@@ -227,6 +227,6 @@ process.on('message', async (batch) => {
         });
       }
     }
+    process.send(result);
   }
-  process.send(result);
 });

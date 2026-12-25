@@ -19,11 +19,13 @@ interface MethodHead {
   head: string;
   /** Code of the property name. */
   key: string;
+  /** The whole method in the source, without `static`. */
+  span: { start: number; end: number };
 }
 
 export function functionExpression(g: Generator, node: FunctionNode, method?: MethodHead): Code {
   const name = method ? '' : node.type !== 'ArrowFunctionExpression' ? (node.id?.name ?? '') : '';
-  const s = g.site(SiteKind.Function, node, {
+  const s = g.site(SiteKind.Function, method?.span ?? node, {
     t: name || (method?.key.replace(/^.*;/, '') ?? ''),
     f: {
       name: name || (method ? g.text({ start: node.start, end: node.start }) : ''),
@@ -34,7 +36,7 @@ export function functionExpression(g: Generator, node: FunctionNode, method?: Me
     },
   });
   const mark = `${FUNCTION_MARK}${s}*/`;
-  const { params, body } = functionParts(g, node, s);
+  const { params, body } = functionParts(g, node, s, !!method?.head.endsWith('set '));
   const async = node.async ? 'async ' : '';
   const star = node.generator ? '*' : '';
   let c: string;
@@ -75,7 +77,12 @@ function* identifiers(nodes: Iterable<Node>): Generator_<string> {
 }
 type Generator_<T> = globalThis.Generator<T, void, undefined>;
 
-function functionParts(g: Generator, node: FunctionNode, s: number): { params: string; body: string } {
+function functionParts(
+  g: Generator,
+  node: FunctionNode,
+  s: number,
+  isSetter: boolean,
+): { params: string; body: string } {
   const wasStrict = g.strict;
   const statementsOfBody = node.body.type === 'BlockStatement' ? node.body.body : null;
   const ownStrict = !!statementsOfBody && hasUseStrict(statementsOfBody);
@@ -115,21 +122,27 @@ function functionParts(g: Generator, node: FunctionNode, s: number): { params: s
         const steps = asPattern(g, setup, 'declare');
         const pattern = [...parameters.raw, ...names, steps, parameters.code].filter(Boolean).join();
         const locally = declareLocals([...fn.names, ...locals]);
-        return {
-          params: [...parameters.placeholders, `...{${pattern}}`].join(),
-          body: `${locally}${main}${end}`,
-        };
+        const params = [...parameters.placeholders, `...{${pattern}}`].join();
+        const body = `${locally}${main}${end}`;
+        return isSetter ? wrapSetter(g, params, body) : { params, body };
       }
       const names = fn.names.filter((n) => n !== first);
       const setup = [entry, ...thisSetup, ...cell, ...parameters.raw, ...names, ...locals];
-      return {
-        params: parameters.placeholders.join(),
-        body: `${own}${declareLocals(setup)}${parameters.code}${main}${end}`,
-      };
+      const params = parameters.placeholders.join();
+      const body = `${own}${declareLocals(setup)}${parameters.code}${main}${end}`;
+      return isSetter && params.includes('...') ? wrapSetter(g, params, body) : { params, body };
     });
   } finally {
     g.strict = wasStrict;
   }
+}
+
+/** A setter must not have a rest parameter. The arrow function inside shares `this` and `super` with it. */
+function wrapSetter(g: Generator, params: string, body: string): { params: string; body: string } {
+  const value = g.unique();
+  // The default keeps the `length` of a setter whose parameter has one.
+  const start = params.startsWith('...') ? `${value}=void 0` : value;
+  return { params: start, body: `return ((${params})=>{${body}})(${value})` };
 }
 
 const isDirective = (node: Node): boolean =>
@@ -287,10 +300,15 @@ function classMember(g: Generator, member: acorn.ClassBody['body'][number]): str
   const key =
     name === null
       ? `[${g.registered(expression(g, member.key as Node))}]`
-      : g.at(member.key) + g.text(member.key);
+      : g.keyMark(member) + g.text(member.key);
   if (member.type === 'MethodDefinition') {
     const kind = member.kind === 'get' || member.kind === 'set' ? `${member.kind} ` : '';
-    return functionExpression(g, member.value, { head: isStatic + kind, key }).c;
+    const start = member.static ? afterWord(g, member.start) : member.start;
+    return functionExpression(g, member.value, {
+      head: isStatic + kind,
+      key,
+      span: { start, end: member.end },
+    }).c;
   }
   const value = member.value;
   if (!value) return `${isStatic}${key};`;
@@ -304,6 +322,13 @@ function classMember(g: Generator, member: acorn.ClassBody['body'][number]): str
       );
   return `${isStatic}${key}=${initial};`;
 }
+
+/** Position of the first token behind the word at `start`. */
+const afterWord = (g: Generator, start: number): number => {
+  const pattern = /[\w\\{}]+(?:\s|\/\*[^]*?\*\/|\/\/.*)*/y;
+  pattern.lastIndex = start;
+  return start + (pattern.exec(g.source)?.[0].length ?? 0);
+};
 
 const callStateFor = (g: Generator, fn: FunctionContext): string =>
   fn.usesCallState ? `var ${g.prefix}native=${g.h}.native,${g.prefix}entry=${g.prefix}d0;` : '';

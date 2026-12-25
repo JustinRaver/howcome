@@ -5,6 +5,12 @@ import { installArrayModels } from './array.js';
 import { installCollectionModels } from './collections.js';
 import { installObjectModels } from './object.js';
 import { installPromiseModels } from './promise.js';
+import { installRegExpModels } from './regexp.js';
+
+/**
+ * Models avoid everything that a program could have replaced: they call the builtin they stand for through
+ * `frame.fn`, and take arguments with object patterns, because array patterns use the iterator of arrays.
+ */
 
 /** Builtins that move values around get a model; all others count as one opaque step from operands to result. */
 export function installModels(recorder: Modules): void {
@@ -12,6 +18,7 @@ export function installModels(recorder: Modules): void {
   installObjectModels(recorder);
   installCollectionModels(recorder);
   installPromiseModels(recorder);
+  installRegExpModels(recorder);
   installConsoleModels(recorder);
 }
 

@@ -1,7 +1,10 @@
 import { EventKind } from '../../trace/kinds.js';
 import { type Frame, isObject } from '../core.js';
 import { StepCell } from '../iteration.js';
+import type { Model } from '../calls.js';
+import { shadowOf } from '../heap.js';
 import type { Modules } from '../modules.js';
+import { isArray, SafeMap } from '../safe.js';
 
 type Method = (...args: unknown[]) => unknown;
 type ArrayModel = (r: Modules, frame: Frame, self: unknown[], run: (args?: unknown[]) => unknown) => unknown;
@@ -38,7 +41,7 @@ const refilled = (r: Modules, frame: Frame, list: unknown[], origins: number[]):
 
 /** Finds the origins of reordered values. Equal values keep their order, because sorting is stable. */
 class Reordering {
-  private readonly byValue = new Map<unknown, number[]>();
+  private readonly byValue = new SafeMap<unknown, number[]>();
   constructor(values: unknown[], origins: number[]) {
     values.forEach((value, i) => {
       const known = this.byValue.get(value);
@@ -64,7 +67,7 @@ function eachElement(
   run: (args?: unknown[]) => unknown,
   visit?: Visit,
 ): unknown {
-  const [callback, thisArg] = frame.args;
+  const { 0: callback, 1: thisArg } = frame.args;
   if (typeof callback !== 'function') return run();
   const shadow = r.heap.shadow(self);
   const wrapped = (value: unknown, index: number, list: unknown): unknown => {
@@ -80,13 +83,13 @@ function eachElement(
     visit?.(origin, result, index, value);
     return result;
   };
-  return run([wrapped, ...frame.args.slice(1)]);
+  return run([wrapped as unknown].concat(frame.args.slice(1)));
 }
 
 const reduce =
   (fromRight: boolean): ArrayModel =>
   (r, frame, self, run) => {
-    const [callback] = frame.args;
+    const { 0: callback } = frame.args;
     if (typeof callback !== 'function') return run();
     const shadow = r.heap.shadow(self);
     const at = (i: number, value: unknown) => r.elementOrigin(shadow, i, value, frame.site, frame.decision);
@@ -109,7 +112,7 @@ const reduce =
       origin = r.o;
       return result;
     };
-    const result = run([wrapped, ...frame.args.slice(1)]);
+    const result = run([wrapped as unknown].concat(frame.args.slice(1)));
     if (origin === -1 && self.length === 1) origin = at(0, result);
     r.moved = origin === -1 ? 0 : origin;
     return result;
@@ -138,7 +141,7 @@ const parallel: ArrayModel = (r, frame, self, run) => {
 const sort =
   (inPlace: boolean): ArrayModel =>
   (r, frame, self, run) => {
-    const [compare] = frame.args;
+    const { 0: compare } = frame.args;
     const order = new Reordering(self, elementOrigins(r, frame, self));
     const wrapped = (a: unknown, b: unknown): unknown =>
       r.invoke(frame, compare, frame.origins![0]!, undefined, [a, b], [order.first(a), order.first(b)]);
@@ -168,7 +171,7 @@ const iterator =
       kind === 'values'
         ? new StepCell(origins)
         : new StepCell([], (pair) => {
-            if (kind === 'entries') r.heap.shadow(pair as object).elements = [0, origins[step++]!];
+            if (kind === 'entries' && isObject(pair)) r.heap.shadow(pair).elements = [0, origins[step++]!];
           });
     return result;
   };
@@ -348,28 +351,30 @@ export function installArrayModels(recorder: Modules): void {
       const { self } = frame;
       const run = (args = frame.args): unknown => Reflect.apply(builtin, self, args);
       // Array-likes, proxies and calls from unrecorded code keep the plain builtin.
-      if (!Array.isArray(self) || recorder.isProxy(self)) return run();
+      if (!isArray(self) || recorder.isProxy(self) || shadowOf(self)?.hasAccessors) return run();
       return model(recorder, frame, self, run);
     });
   }
   recorder.models.set(Array.from, (_r, frame) => arrayFrom(recorder, frame));
   recorder.models.set(Array.of, (_r, frame) => {
-    const result = Reflect.apply(Array.of, frame.self, frame.args) as unknown[];
+    const result = Reflect.apply(frame.fn as Method, frame.self, frame.args) as unknown[];
     setElements(recorder, result, frame.origins!.slice());
     return result;
   });
-  recorder.models.set(Array, (_r, frame) => {
-    const result = Reflect.construct(Array, frame.args) as unknown[];
+  const construction: Model = (_r, frame) => {
+    const result = Reflect.construct(frame.fn as ArrayConstructor, frame.args) as unknown[];
     if (frame.args.length !== 1 || typeof frame.args[0] !== 'number')
       setElements(recorder, result, frame.origins!.slice());
     else recorder.heap.shadow(result).elements = [];
     return result;
-  });
+  };
+  recorder.models.set(Array, construction);
+  recorder.constructors.set(Array, construction);
 }
 
 function arrayFrom(r: Modules, frame: Frame): unknown {
-  const [source, callback, thisArg] = frame.args;
-  const run = (args: unknown[]): unknown => Reflect.apply(Array.from, frame.self, args);
+  const { 0: source, 1: callback, 2: thisArg } = frame.args;
+  const run = (args: unknown[]): unknown => Reflect.apply(frame.fn as Method, frame.self, args);
   if (callback !== undefined && typeof callback !== 'function') return run(frame.args);
   const origins: number[] = [];
   const convert = (value: unknown, origin: number, index: number): unknown => {

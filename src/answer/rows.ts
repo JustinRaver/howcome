@@ -73,21 +73,43 @@ export class RowBuilder {
     };
   }
 
+  /** The text of the error is already in the headline, so its making is not told again. */
+  private tellsMessage(id: number, causes: Cause[]): boolean {
+    const { trace } = this.graph;
+    if (id < 0 || !causes.some((c) => !c.edge && c.id > 0 && trace.siteKind(c.id) === SiteKind.Throw))
+      return false;
+    const kind = trace.kind(id);
+    if (kind === EventKind.Text) return true;
+    return kind === EventKind.NativeCall && trace.siteKind(id) === SiteKind.New;
+  }
+
   private notesFor(row: Row, causes: Cause[]): string[] {
     const { trace } = this.graph;
     const here = new Set(causes.map((c) => c.id));
     const notes: string[] = [];
     for (const cause of causes) {
       const { id } = cause;
-      if (this.isRedundant(id, here)) continue;
+      if (this.isRedundant(id, here) || this.tellsMessage(id, causes)) continue;
+      // A call that is on the line for its value and as the caller of another line is told once.
+      if (
+        cause.edge?.mode === 'run' &&
+        causes.some((c) => c !== cause && c.id === id && c.edge?.mode !== 'run')
+      )
+        continue;
       let note = this.rootNote(cause) ?? this.notes.note(id);
       if (cause.edge?.mode === 'run' && id > 0) note = this.runNote(cause, note);
       if (!note || notes.includes(note)) continue;
       if (id < 0 && (row.code.includes(note) || isQuotedIn(note, row.code))) continue;
+      // "x is undefined" says less than "x is undefined: the object has no x".
+      const same = notes.findIndex((other) => other.startsWith(note) || note.startsWith(other));
+      if (same >= 0) {
+        if (note.length > notes[same]!.length) notes[same] = note;
+        continue;
+      }
       notes.push(note);
       if (notes.length === MOST_NOTES) break;
     }
-    if (notes.length === 0 && causes.length > 0) {
+    if (notes.length === 0 && causes.length > 0 && causes[0]!.edge) {
       const { id } = causes[0]!;
       if (id > 0 && trace.kind(id) !== EventKind.Create) notes.push(this.notes.note(id));
     }
@@ -137,12 +159,15 @@ export class RowBuilder {
   }
 
   /** For an exception, the first row names the value that broke the operation. */
-  private rootNote({ id, edge }: Cause): string | null {
+  private rootNote(cause: Cause): string | null {
+    const { id, edge } = cause;
     const { trace } = this.graph;
     if (id < 0 || trace.kind(id) !== EventKind.Throw) return null;
     const call = trace.b(id);
     if (call) return trace.has(call) ? `${this.notes.callText(call, 80)} threw` : null;
     const operand = trace.a(id);
+    // On the same line, the note of the operand itself tells more.
+    if (cause.children.some((c) => c.id === operand && c.line === cause.line) && operand > 0) return '';
     const siteKind = trace.siteKind(id);
     if (siteKind === SiteKind.Throw) return edge ? this.notes.note(id) : '';
     if (operand === 0) return null;

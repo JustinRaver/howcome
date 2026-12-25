@@ -68,46 +68,46 @@ const selected = tests.filter((t) => t.includes(filter)).sort();
 const started = Date.now();
 const totals = { files: selected.length, runs: 0, passBefore: 0, notRecorded: 0, changed: [] };
 let next = 0;
-const BATCH = 100;
-await Promise.all(
-  Array.from(
-    { length: jobs },
-    () =>
-      new Promise((resolve, reject) => {
-        const worker = spawn(
-          process.execPath,
-          [
-            '--no-warnings',
-            '--expose-gc',
-            '--experimental-vm-modules',
-            join(here, 'worker.mjs'),
-            suite,
-            realm,
-          ],
-          {
-            stdio: ['ignore', 'inherit', 'inherit', 'ipc'],
-          },
-        );
-        let current;
-        const feed = () => {
-          if (next >= selected.length) worker.disconnect();
-          else worker.send(selected.slice(next, (next += BATCH)));
-          current = selected[next - BATCH];
-        };
-        worker.on('message', (result) => {
-          totals.runs += result.runs;
-          totals.passBefore += result.passBefore;
-          totals.notRecorded += result.notRecorded;
-          totals.changed.push(...result.changed);
-          feed();
-        });
-        worker.on('exit', (code) =>
-          code === 0 ? resolve() : reject(new Error(`a worker ended with ${code}; it was at ${current}`)),
-        );
-        feed();
-      }),
-  ),
-);
+const BATCH = 50;
+const HANG = 30_000;
+
+/** Runs tests in one process after the other until none are left. A test that hangs or crashes ends its process. */
+function work(done) {
+  let batch = [];
+  const flags = ['--no-warnings', '--expose-gc', '--experimental-vm-modules'];
+  const worker = spawn(process.execPath, [...flags, join(here, 'worker.mjs'), suite, realm], {
+    stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
+  });
+  let timer;
+  const feed = () => {
+    batch = selected.slice(next, (next += BATCH));
+    if (batch.length) worker.send(batch);
+    else worker.disconnect();
+  };
+  const watch = () => {
+    clearTimeout(timer);
+    timer = setTimeout(() => worker.kill('SIGKILL'), HANG);
+  };
+  worker.on('message', (result) => {
+    watch();
+    batch.shift();
+    totals.runs += result.runs;
+    totals.passBefore += result.passBefore;
+    totals.notRecorded += result.notRecorded;
+    totals.changed.push(...result.changed);
+    if (batch.length === 0) feed();
+  });
+  worker.on('exit', () => {
+    clearTimeout(timer);
+    if (batch.length === 0) return done();
+    totals.changed.push({ test: batch[0], mode: '', before: '', after: 'the process hung or crashed' });
+    selected.push(...batch.slice(1));
+    work(done);
+  });
+  watch();
+  feed();
+}
+await Promise.all(Array.from({ length: jobs }, () => new Promise(work)));
 totals.changed.sort((a, b) => a.test.localeCompare(b.test));
 writeFileSync(join(cache, 'test262-result.json'), JSON.stringify(totals, null, 1));
 if (verbose)

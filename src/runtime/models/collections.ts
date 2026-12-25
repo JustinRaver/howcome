@@ -1,5 +1,7 @@
+import { types } from 'node:util';
 import { EventKind } from '../../trace/kinds.js';
-import type { Frame } from '../core.js';
+import { type Frame, isObject } from '../core.js';
+import { SafeMap, SafeWeakMap } from '../safe.js';
 import { type EntryOrigins, entryName, type Shadow, shadowOf } from '../heap.js';
 import { StepCell } from '../iteration.js';
 import type { Modules } from '../modules.js';
@@ -14,7 +16,7 @@ type CollectionModel = (
 ) => unknown;
 
 const entriesOf = (shadow: Shadow, weak = false): EntryOrigins =>
-  (shadow.entries ??= weak ? (new WeakMap() as unknown as EntryOrigins) : new Map());
+  (shadow.entries ??= weak ? (new SafeWeakMap() as unknown as EntryOrigins) : new SafeMap());
 
 function wroteEntry(
   r: Modules,
@@ -32,8 +34,8 @@ const setModel =
   (weak: boolean): CollectionModel =>
   (r, frame, shadow, run) => {
     const result = run();
-    const [key, value] = frame.args;
-    const [keyOrigin = 0, valueOrigin = 0] = frame.origins!;
+    const { 0: key, 1: value } = frame.args;
+    const { 0: keyOrigin = 0, 1: valueOrigin = 0 } = frame.origins!;
     const event = wroteEntry(r, frame, key, keyOrigin, value, valueOrigin);
     entriesOf(shadow, weak).set(key, { key: keyOrigin, value: event });
     r.moved = frame.selfOrigin;
@@ -51,7 +53,7 @@ const addModel =
   (weak: boolean): CollectionModel =>
   (r, frame, shadow, run) => {
     const result = run();
-    const [value] = frame.args;
+    const { 0: value } = frame.args;
     const entries = entriesOf(shadow, weak);
     if (!entries.get(value)) {
       const event = wroteEntry(r, frame, value, 0, value, frame.origins![0] ?? 0);
@@ -76,7 +78,7 @@ const clearModel: CollectionModel = (r, frame, shadow, run) => {
 };
 
 const forEachModel: CollectionModel = (r, frame, shadow, run) => {
-  const [callback, thisArg] = frame.args;
+  const { 0: callback, 1: thisArg } = frame.args;
   if (typeof callback !== 'function') return run();
   return run([
     (value: unknown, key: unknown, collection: unknown) => {
@@ -108,6 +110,7 @@ function pairCell(
 ): StepCell {
   let step = 0;
   return new StepCell([], (pair) => {
+    if (!isObject(pair)) return;
     const one = known[step++];
     if (one) r.heap.shadow(pair as object).elements = [one.key, isMap ? one.value : one.key];
   });
@@ -137,7 +140,7 @@ const weakSetModels = { add: addModel(true), delete: deleteModel };
 /** `new Map(pairs)` and `new Set(values)`. */
 function construction(r: Modules, frame: Frame, isMap: boolean): unknown {
   const made = Reflect.construct(frame.fn as new () => object, frame.args) as Map<unknown, unknown>;
-  const [source] = frame.args;
+  const { 0: source } = frame.args;
   const shadow = r.heap.shadow(made);
   shadow.base = frame.id;
   const entries = entriesOf(shadow);
@@ -177,7 +180,7 @@ function next(r: Modules, frame: Frame): unknown {
     shadow.base = frame.id;
   };
   const result = Reflect.apply(frame.fn as Method, frame.self, frame.args) as object;
-  if (result instanceof Promise) {
+  if (types.isPromise(result)) {
     const settle = (value: unknown): void => announce(value as object);
     r.heap.shadow(result).cell = { origin: 0, link: null, sent: 0, settle };
   } else announce(result);
@@ -201,8 +204,8 @@ export function installCollectionModels(recorder: Modules): void {
   install(Set.prototype, setModels);
   install(WeakMap.prototype, weakMapModels);
   install(WeakSet.prototype, weakSetModels);
-  recorder.models.set(Map, (_r, frame) => construction(recorder, frame, true));
-  recorder.models.set(Set, (_r, frame) => construction(recorder, frame, false));
+  recorder.constructors.set(Map, (_r, frame) => construction(recorder, frame, true));
+  recorder.constructors.set(Set, (_r, frame) => construction(recorder, frame, false));
   const generator = Object.getPrototypeOf(function* () {}) as { prototype: Record<string, Method> };
   const asyncGenerator = Object.getPrototypeOf(async function* () {}) as {
     prototype: Record<string, Method>;

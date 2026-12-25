@@ -2,6 +2,8 @@ import { EventKind, ObjectKind } from '../trace/kinds.js';
 import { Calls, Spread } from './calls.js';
 import { isObject } from './core.js';
 import { type Cell, type Shadow, shadowOf } from './heap.js';
+import { types } from 'node:util';
+import { isArray, SafeMap } from './safe.js';
 
 /** One element on its way from an iterator to a variable. `c` is the item itself, for patterns that need it. */
 export interface Item {
@@ -45,9 +47,10 @@ export class Iteration extends Calls {
   /** An ordinary array whose iteration nobody changed, so that reading it by index cannot be noticed. */
   isPlainArray(value: unknown): value is unknown[] {
     return (
-      Array.isArray(value) &&
+      isArray(value) &&
       value[Symbol.iterator] === arrayIterator &&
       ArrayIteratorPrototype.next === arrayIteratorNext &&
+      !shadowOf(value)?.hasAccessors &&
       !this.isProxy(value)
     );
   }
@@ -155,7 +158,7 @@ export class Iteration extends Calls {
   /** Origin of a member of a Set, or of the pair that a Map hands out. */
   private entryOrigin(shadow: Shadow, source: object, value: unknown, _count: number): number {
     if (this.heap.kinds.data[shadow.id] === ObjectKind.Set) return shadow.entries!.get(value)?.key ?? 0;
-    if (!this.isPlainArray(value) || !(source instanceof Map)) return 0;
+    if (!this.isPlainArray(value) || !types.isMap(source)) return 0;
     const known = shadow.entries!.get(value[0]);
     if (known) this.heap.shadow(value).elements = [known.key, known.value];
     return 0;
@@ -194,6 +197,19 @@ export class Iteration extends Calls {
   }
 
   // Array patterns
+
+  /** Target of an array pattern that hands what it gets to `store`. */
+  place(store: (cell: unknown) => void): object {
+    const recorder = this;
+    return {
+      set item(cell: Item | undefined) {
+        store(cell ?? recorder.absent());
+      },
+      set rest(cells: Item[]) {
+        store(cells);
+      },
+    };
+  }
 
   private lastEnd = 0;
 
@@ -303,13 +319,13 @@ export class Iteration extends Calls {
     return value;
   }
 
-  private readonly awaits = new Map<number, unknown>();
+  private readonly awaits = new SafeMap<number, unknown>();
 
   awaiting(s: number, d: number, value: unknown, origin: number): number {
     const id = this.log.write(EventKind.Await, s, d, origin, 0, 0, undefined);
     this.log.open(id);
     this.awaits.set(id, value);
-    if (value instanceof Promise && value.constructor === Promise && !shadowOf(value)?.cell) {
+    if (types.isPromise(value) && value.constructor === Promise && !shadowOf(value)?.cell) {
       // Runs before the await itself sees the rejection, so that the error is known when it is caught.
       promiseThen.call(value, undefined, (error: unknown) => {
         if (this.thrownAt(error) === 0) this.throws(s, d, error, origin, id);

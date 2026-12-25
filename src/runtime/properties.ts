@@ -1,3 +1,4 @@
+import { SafeMap } from './safe.js';
 import { EventKind } from '../trace/kinds.js';
 import { isObject } from './core.js';
 import { newSlots, type Shadow, shadowOf, type Slots } from './heap.js';
@@ -354,7 +355,7 @@ export class Properties extends Operations {
 
   // Literals
 
-  private readonly layouts = new Map<number, Slots>();
+  private readonly layouts = new SafeMap<number, Slots>();
 
   object(s: number, d: number, object: object, dynamic: unknown[]): object {
     const layout = this.sites[s]![3]!.p!;
