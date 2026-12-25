@@ -58,6 +58,8 @@ const objectModels: Record<string, ObjectModel> = {
       sources.forEach((source, i) => {
         if (canLookInto(r, source)) for (const key of keysOf(source)) last.set(key, i);
       });
+      // A source can contain the target, which must not be compared before its changes are noted below.
+      r.heap.shadow(target).epoch = r.heap.epoch;
       last.forEach((i, key) => {
         const descriptor = reflectGetOwnPropertyDescriptor(target, key);
         if (!descriptor || !('value' in descriptor)) return;

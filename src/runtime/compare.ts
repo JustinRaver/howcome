@@ -79,10 +79,17 @@ export class Comparison {
     const names = ownKeys(object);
     // The message of an error is described although it usually is hidden.
     const isHidden = kind === ObjectKind.Error && start < end && !names.includes('message');
-    const rows = new SafeMap<number, number>();
-    for (let row = start + Number(isHidden); row < end; row++) rows.set(keys.data[row]!, row);
     const shown = min(names.length, DESCRIBED_PROPERTIES);
-    for (let i = 0; i < shown; i++) {
+    let row = start + Number(isHidden);
+    let i = 0;
+    // Nearly always the names are the same as before, and then nothing has to be looked up.
+    for (; i < shown && row < end && log.strings[keys.data[row]!] === names[i]; i++, row++) {
+      const name = names[i]!;
+      if (!this.isKnown(shadow, name, getOwnPropertyDescriptor(object, name)!, row)) changed.push(name);
+    }
+    const rows = new SafeMap<number, number>();
+    for (; row < end; row++) rows.set(keys.data[row]!, row);
+    for (; i < shown; i++) {
       const name = names[i]!;
       const key = log.key(name);
       if (!this.isKnown(shadow, name, getOwnPropertyDescriptor(object, name)!, rows.get(key) ?? -1))
@@ -149,6 +156,12 @@ export class Comparison {
 
   private isRow(row: number, value: unknown): boolean {
     const { log, tags, values } = this.heap;
+    if (
+      typeof value === 'string' &&
+      tags.data[row] === Tag.String &&
+      log.strings[values.data[row]!] === value
+    )
+      return true;
     this.heap.encodeInside(value);
     return tags.data[row] === log.tag && is(values.data[row], log.payload);
   }

@@ -64,8 +64,10 @@ export class Literals extends Properties {
       spread.delete(typeof name === 'number' ? String(name) : name);
     }
     spread.forEach((source, key) => {
-      const value = getOwnPropertyDescriptor(object, key)?.value as unknown;
-      named[key] = this.copied(source.from as object, key, value, source.origin, s, d);
+      const descriptor = getOwnPropertyDescriptor(object, key);
+      // An accessor that is written after the spread has replaced the copy.
+      if (descriptor && 'value' in descriptor)
+        named[key] = this.copied(source.from as object, key, descriptor.value, source.origin, s, d);
     });
     return this.madeObject(s, d, object, named, 0);
   }

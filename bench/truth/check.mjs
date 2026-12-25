@@ -82,6 +82,8 @@ function compare(investigation, { seed, lines, name }, reports, found) {
   const wrong = (line, what, said, truth) =>
     found.wrong.push({ seed, line, code: lines[line - 1]?.code, what, said, truth });
   const equal = (line, what, said, truths) => {
+    // The text of a function shows the reports that only the plain program has.
+    if (truths.some((truth) => truth.includes('__truth'))) return;
     found.answers++;
     if (!truths.includes(said)) wrong(line, what, said, truths[0]);
   };
