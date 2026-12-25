@@ -2,9 +2,6 @@ import { types } from 'node:util';
 import { SafeMap, valueIn } from '../runtime/safe.js';
 
 const { getPrototypeOf } = Object;
-const { apply } = Reflect;
-// Taken now, because a program can put a recorded function in its place, and each call of that asks here again.
-const { includes } = Array.prototype;
 
 type Functions = Record<string, unknown>;
 const KINDS = ['test', 'it', 'describe', 'suite'];
@@ -17,11 +14,15 @@ const HOOKS = ['before', 'after', 'beforeEach', 'afterEach'];
  */
 export function asksForCaller(): (fn: unknown, self: unknown) => boolean {
   let known: Map<unknown, true> | null = null;
+  let looked = 0;
   return (fn, self) => {
     if (!known) {
       // Asking for the module would load it, and with it the test runner.
       const { moduleLoadList } = process as unknown as { moduleLoadList: string[] };
-      if (!apply(includes, moduleLoadList, ['NativeModule test'])) return false;
+      // This runs for every call, so only what Node has loaded since the last one is looked at. No method is used,
+      // because the program can have put a recorded function in its place, whose call would ask here again.
+      while (looked < moduleLoadList.length && moduleLoadList[looked] !== 'NativeModule test') looked++;
+      if (looked === moduleLoadList.length) return false;
       const module = process.getBuiltinModule('node:test') as unknown as Functions;
       known = new SafeMap();
       for (let i = 0; i < KINDS.length; i++) {
