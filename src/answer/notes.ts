@@ -410,6 +410,8 @@ export class Notes {
       case 'later':
       case 'other elements':
       case 'other order':
+      case 'filtered':
+      case 'boolean order':
         return true;
       case 'value':
       case 'read':

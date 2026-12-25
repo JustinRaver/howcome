@@ -127,7 +127,7 @@ sizes.sort();
 assert.deepEqual(sizes, [1, 9, 10]);`,
     'sizes.sort();',
     /text/,
-    /both lists have the same elements in another order: element 1 is 10 in the first and 9 in the second/,
+    /the same elements in another order: element 1 is 10 in the first list and 9 in the second/,
   ],
   [
     'sorted by a boolean',
@@ -136,7 +136,7 @@ const sorted = sizes
   .toSorted((a, b) => a > b);
 assert.deepEqual(sorted, [1, 2, 3]);`,
     '.toSorted(',
-    /the function gave (true|false) for .*false counts as 0/,
+    /the function gave (true|false) for .*it counts as [01], and only a number below 0/,
     /same elements in another order/,
   ],
 ];

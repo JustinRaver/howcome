@@ -174,6 +174,7 @@ export class RowBuilder {
       if (stale) tell(cause, stale);
       const difference = this.explainer.differences.fact(id);
       if (difference) tell(cause, difference);
+      if (this.isFailedComparison(id)) continue;
       if (i < MOST_COMPARED) for (const fact of this.overlooked.facts(cause, moment)) tell(cause, fact);
       // `reject(error)` is told as the end of the promise; what the call itself returned does not matter.
       if (rejecting.has(id)) continue;
@@ -248,6 +249,13 @@ export class RowBuilder {
   /** Whether an event belongs to another run of the line. */
   private isApart(main: number, id: number): boolean {
     return id !== main && id > 0 && main > 0 && this.strands.areApart(main, id);
+  }
+
+  /** The difference between two lists is told, and the headline has said that the comparison failed. */
+  private isFailedComparison(id: number): boolean {
+    const { trace } = this.graph;
+    const call = id > 0 && trace.kind(id) === EventKind.Throw ? trace.b(id) : id;
+    return trace.value(call)?.tag === Tag.Open && this.explainer.differences.fact(call) !== null;
   }
 
   /** What an assignment lost when it was calculated from a value that is not the latest one. */

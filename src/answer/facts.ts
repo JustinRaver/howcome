@@ -359,11 +359,11 @@ export function say(fact: Fact): string {
       return sayPath(fact.path) + parts.filter(Boolean).join('; ');
     }
     case 'other order':
-      return `${sayPath(fact.path)}both lists have the same elements in another order: element ${fact.position} is ${fact.first} in the first and ${fact.second} in the second`;
+      return `${sayPath(fact.path)}the same elements in another order: element ${fact.position} is ${fact.first} in the first list and ${fact.second} in the second`;
     case 'filtered':
       return `filter() ${fact.isKept ? 'kept' : 'left out'} ${fact.element} (element ${fact.position})`;
     case 'boolean order':
-      return `the function gave ${fact.value} for ${fact.a}, ${fact.b}; a sort needs a negative number to put the first one first, but false counts as 0 and true as 1`;
+      return `the function gave ${fact.value} for ${fact.a}, ${fact.b}; it counts as ${Number(fact.value)}, and only a number below 0 means that the first one comes first`;
     case 'skipped': {
       const text = say(fact.decision);
       if (fact.what === null) return text;
