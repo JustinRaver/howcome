@@ -53,9 +53,12 @@ export class Trace {
   private readonly endOf = new Map<number, number>();
   private readonly lineIndexes = new Map<TraceFile, LineIndex>();
 
-  /** `name` appears in the message about damaged data. */
-  constructor(data: ArrayBuffer, name: string) {
-    this.header = readHeader(name, data);
+  /**
+   * `name` appears in the message about damaged data. Its columns lead from one to the other, so nothing of it can be
+   * used when it is not intact.
+   */
+  constructor(data: ArrayBuffer, name: string, isIntact = true) {
+    this.header = readHeader(name, data, isIntact);
     const section = (name: SectionName) => this.header.sections.find((s) => s.name === name)!;
     const int32 = (name: SectionName) => new Int32Array(data, section(name).offset, section(name).length / 4);
     const uint32 = (name: SectionName) =>
@@ -199,8 +202,7 @@ export class Trace {
     return index;
   }
 
-  /** Position of an offset in the file as the programmer wrote it. */
-  /** Line 0 is code that a tool has put in front of the code of the file. */
+  /** Position of an offset in the file as the programmer wrote it. Line 0 is code that a tool has put in front of the code of the file. */
   placeAt(file: TraceFile, offset: number): Place {
     let position = this.lineIndex(file).position(offset);
     const [first] = file.original?.lines ?? [];
@@ -234,15 +236,18 @@ function parsed<T>(name: string, text: string): T {
   }
 }
 
-function readHeader(name: string, data: ArrayBuffer): TraceHeader {
+const otherVersion = (name: string): UnreadableTrace =>
+  new UnreadableTrace(`${name} was written by another version of howcome`);
+
+function readHeader(name: string, data: ArrayBuffer, isIntact: boolean): TraceHeader {
   const { byteLength } = data;
-  const isTrace = byteLength > 24 && textAt(data, 0, 8) === TRACE_MAGIC;
+  const magic = byteLength > 24 ? textAt(data, 0, 8) : '';
+  const isTrace = magic === TRACE_MAGIC;
+  if (!isTrace && /^HOWCOME\d$/.test(magic)) throw otherVersion(name);
   const start = isTrace ? new DataView(data).getFloat64(byteLength - 8, true) : -1;
   if (!isInteger(start) || start < 8 || start > byteLength - 8) throw damaged(name);
-  const header = parsed<TraceHeader>(name, textAt(data, start, byteLength - 8 - start));
-  if (header.version !== TRACE_VERSION)
-    throw new UnreadableTrace(`${name} was written by another version of howcome`);
-  const isInside = header.sections?.every(({ offset, length }) => offset >= 8 && offset + length <= start);
-  if (!isInside) throw damaged(name);
+  const header = parsed<TraceHeader | null>(name, textAt(data, start, byteLength - 8 - start));
+  if (header?.version !== TRACE_VERSION) throw otherVersion(name);
+  if (!isIntact) throw damaged(name);
   return header;
 }

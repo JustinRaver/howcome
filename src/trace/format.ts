@@ -2,9 +2,9 @@ import type { LeftAlone } from '../instrument/index.js';
 import type { Mark, Site } from '../instrument/sites.js';
 import type { Mapping } from '../instrument/layout.js';
 
-export const TRACE_MAGIC = 'HOWCOME1';
+export const TRACE_MAGIC = 'HOWCOME2';
 /** Goes up with every change of the format. */
-export const TRACE_VERSION = 4;
+export const TRACE_VERSION = 5;
 
 /** A text, or for a long one the number of the text that it starts with and its length. */
 export type StoredString = string | [start: number, length: number];

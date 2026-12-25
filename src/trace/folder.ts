@@ -13,13 +13,17 @@ import {
   writeSync,
 } from 'node:fs';
 import { basename, join } from 'node:path';
+import { crc32 } from 'node:zlib';
 import { Trace, UnreadableTrace } from './read.js';
 import { writeTrace } from './write.js';
 
 const { isArray } = Array;
 const { parse, stringify } = JSON;
-const { min } = Math;
+const { max, min } = Math;
 const { isInteger } = Number;
+
+/** Behind the trace, as a number of 8 bytes, stands the checksum of everything in front of it. */
+const CHECKSUM_LENGTH = 8;
 
 const FOLDER = '.howcome';
 const RESULT = 'result.json';
@@ -103,12 +107,14 @@ function namesIn(folder: string): string[] {
 export function openTrace(path: string): Trace {
   const file = openSync(path, 'r');
   try {
-    const data = new ArrayBuffer(fstatSync(file).size);
+    const data = new ArrayBuffer(max(fstatSync(file).size - CHECKSUM_LENGTH, 0));
     const bytes = new Uint8Array(data);
     // Shorter when the file is cut off meanwhile, and then the header is not where it has to be.
     for (let done = 0, count = 1; done < bytes.length && count > 0; done += count)
       count = readSync(file, bytes, done, min(bytes.length - done, 1 << 30), done);
-    return new Trace(data, basename(path));
+    const checksum = new Float64Array(1);
+    readSync(file, checksum, 0, CHECKSUM_LENGTH, data.byteLength);
+    return new Trace(data, basename(path), checksum[0] === crc32(bytes));
   } finally {
     closeSync(file);
   }
@@ -119,12 +125,18 @@ type TraceContents = Parameters<typeof writeTrace> extends [unknown, ...infer Re
 export function saveTrace(path: string, ...contents: TraceContents): void {
   const partial = `${path}.partial`;
   const file = openSync(partial, 'w');
+  const write = (data: Uint8Array): void => {
+    for (let done = 0; done < data.length;) done += writeSync(file, data, done, data.length - done);
+  };
+  let checksum = 0;
   writeTrace(
     (data) => {
-      for (let done = 0; done < data.length;) done += writeSync(file, data, done, data.length - done);
+      write(data);
+      checksum = crc32(data, checksum);
     },
     ...contents,
   );
+  write(new Uint8Array(Float64Array.of(checksum).buffer));
   closeSync(file);
   renameSync(partial, path);
 }
