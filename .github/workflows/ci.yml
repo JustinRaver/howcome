@@ -64,5 +64,6 @@ jobs:
         with:
           node-version: 26
       - run: npm ci
+      - run: npm run build
       - run: node bench/truth/run.mjs 1 60
       - run: node bench/truth/sentences/run.mjs 1 60
