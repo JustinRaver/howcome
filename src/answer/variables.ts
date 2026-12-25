@@ -6,8 +6,8 @@ import { type Graph, lastBefore } from './graph.js';
 import type { SourceFile } from './source.js';
 import { Ways } from './ways.js';
 
-const ENTERS = new Set<EventKind>([EventKind.Call, EventKind.Entry]);
-const LOOPS = /^(While|DoWhile|For|ForOf|ForIn)Statement$/;
+export const ENTERS = new Set<EventKind>([EventKind.Call, EventKind.Entry]);
+export const LOOPS = /^(While|DoWhile|For|ForOf|ForIn)Statement$/;
 /** These make their variables anew for each round. */
 const ITERATIONS = /^For(Of|In)Statement$/;
 /** `count++` and `total += price` have no other event when the target is a variable. */

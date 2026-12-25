@@ -57,7 +57,7 @@ Each process numbers its events on its own. When an answer has a `process`, name
 | `move`     | gave the value unchanged (assignment, argument, return value)                    |
 | `operand`  | is an input of the calculation, or the declaration that an error is about        |
 | `access`   | gave the object or the key that was used to find the value                       |
-| `content`  | changed something inside an object that was used as a whole                      |
+| `content`  | changed something inside an object that was used as a whole, or decided about it |
 | `decision` | is the condition, loop or call because of which the code ran                     |
 | `omission` | is a condition that kept a value from being changed: its other branch would have |
 

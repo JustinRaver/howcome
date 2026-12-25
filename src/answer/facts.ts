@@ -85,11 +85,35 @@ export type Fact =
   | { kind: 'prints'; value: string }
   | { kind: 'started here'; text: string }
   | { kind: 'started by'; name: string; args: string[] }
+  /** What two lists or Sets differ in that a test has compared. `path`: where they are inside of the compared values. */
+  | {
+      kind: 'other elements';
+      type: 'list' | 'Set';
+      path: string;
+      first: OnlyIn | null;
+      second: OnlyIn | null;
+    }
+  /** Two lists have the same elements, and the first difference is at `position`. */
+  | { kind: 'other order'; path: string; position: number; first: string; second: string }
+  /** The condition of `filter` for one element. */
+  | { kind: 'filtered'; isKept: boolean; element: string; position: number }
+  /** The function that compares two elements for `sort` gave a boolean instead of a number. */
+  | { kind: 'boolean order'; value: boolean; a: string; b: string }
   /**
    * A decision that kept some code from running, with what that code would have changed when that is certain. `isAgain`:
    * the rounds of the loop before did change it.
    */
   | { kind: 'skipped'; decision: Fact; what: string | null; isAgain: boolean };
+
+/** The elements that only one of two lists has. */
+export interface OnlyIn {
+  /** The position is null in a Set. */
+  elements: { value: string; position: number | null }[];
+  /** Number of further ones that are not listed. */
+  others: number;
+  /** The other list has them as well, but less often. */
+  isRepeated: boolean;
+}
 
 /** What makes it impossible to give a name another value. */
 export type BindingRole = 'const' | 'using' | 'import' | 'function' | 'class';
@@ -338,6 +362,16 @@ export function say(fact: Fact): string {
       return fact.text === '' ? 'called here' : `called here: ${fact.text}`;
     case 'started by':
       return `called by ${fact.name}${fact.args.length ? ` for ${fact.args.join(', ')}` : ''}`;
+    case 'other elements': {
+      const parts = [sayOnly('first', fact.type, fact.first), sayOnly('second', fact.type, fact.second)];
+      return sayPath(fact.path) + parts.filter(Boolean).join('; ');
+    }
+    case 'other order':
+      return `${sayPath(fact.path)}the same elements in another order: element ${fact.position} is ${fact.first} in the first list and ${fact.second} in the second`;
+    case 'filtered':
+      return `filter() ${fact.isKept ? 'kept' : 'left out'} ${fact.element} (element ${fact.position})`;
+    case 'boolean order':
+      return `the function gave ${fact.value} for ${fact.a}, ${fact.b}; it counts as ${Number(fact.value)}, and only a number below 0 means that the first one comes first`;
     case 'skipped': {
       const text = say(fact.decision);
       if (fact.what === null) return text;
@@ -346,6 +380,18 @@ export function say(fact: Fact): string {
         : `${text}, so ${fact.what ? named(fact.what) : 'the value'} was not changed ${fact.isAgain ? 'again' : 'here'}`;
     }
   }
+}
+
+const sayPath = (path: string): string => (path ? `in ${shorten(path, MOST_OF_NAME)}, ` : '');
+
+function sayOnly(which: 'first' | 'second', type: string, only: OnlyIn | null): string {
+  if (!only) return '';
+  const elements = only.elements.map(({ value, position }) =>
+    position === null ? value : `${value} (element ${position})`,
+  );
+  const more = only.others > 0 ? ` and ${only.others} more` : '';
+  const text = `the ${which} ${type} has ${elements.join(', ')}${more}`;
+  return only.isRepeated ? `${text} more often than the other one` : `only ${text}`;
 }
 
 const ended = ({ text, outcome }: { text: string; outcome: Outcome }): string =>

@@ -2,13 +2,13 @@ import { SiteKind } from '../instrument/sites.js';
 import type { TraceFile } from '../trace/format.js';
 import { EventKind, ObjectKind, Tag } from '../trace/kinds.js';
 import type { EncodedValue } from '../trace/read.js';
+import { Differences } from './differences.js';
 import { engineOffset, type EngineReasons } from './engine.js';
-import { difference, type Focus, partsOf } from './focus.js';
+import { type Focus, partsOf } from './focus.js';
 import { hasNear } from './format.js';
 import type { Edge, Graph } from './graph.js';
 import { addAll } from './lists.js';
 import type { Notes } from './notes.js';
-import type { Slot } from './objects.js';
 import { Queue } from './queue.js';
 
 /** One event in the answer, with the events that explain it. */
@@ -31,7 +31,6 @@ export interface Cause {
 }
 
 /** What two objects have in the same place, and the name when it is a property. */
-type Pair = [one: Slot | undefined, other: Slot | undefined, key?: string];
 
 const DEPTHS: Edge['mode'][] = ['run', 'object', 'value'];
 const FIXED_VALUES = new Set<SiteKind>([SiteKind.Literal, SiteKind.Constant, SiteKind.Declaration]);
@@ -95,12 +94,15 @@ export function* inOrder(causes: Cause[]): Generator<Cause> {
 export class Explainer {
   /** Whether there is more to say about an event than the value that it hands on. */
   isRemarkable: (id: number, file: TraceFile) => boolean = () => false;
+  readonly differences: Differences;
 
   constructor(
     private readonly graph: Graph,
     private readonly notes: Notes,
     private readonly engineReasons: EngineReasons,
-  ) {}
+  ) {
+    this.differences = new Differences(graph, notes);
+  }
 
   /** The place of an event in the source, as the programmer wrote it; null for code that is not in the source. */
   place(id: number): { file: TraceFile; line: number; column: number } | null {
@@ -253,7 +255,8 @@ export class Explainer {
     return edges.map((edge) => {
       const { to, kind, focus } = edge;
       let price = PRICE[kind];
-      if (edge.isElsewhere) price += PRICE.elsewhere;
+      if (edge.isDecisive) price = PRICE.carrier;
+      else if (edge.isElsewhere) price += PRICE.elsewhere;
       else if (focus && kind !== 'move') price = PRICE.carrier;
       if (to === carrier) price = PRICE.carrier;
       else if (carrier && kind !== 'decision') price += PRICE.notCarrier;
@@ -261,7 +264,9 @@ export class Explainer {
       if (to < 0) return [edge, kind === 'content' ? PRICE.otherKey : price * PRICE.fixed];
       const reason = graph.trace.kind(to);
       if (kind === 'decision') {
-        if (isFixed || this.isOwnThrow(id) || this.isCallForEffect(cause)) price = PRICE.onlyReason;
+        const isAsked = cause.edge?.isDecisive && cause.edge.mode === 'run';
+        if (isFixed || isAsked || this.isOwnThrow(id) || this.isCallForEffect(cause))
+          price = PRICE.onlyReason;
         if (cause.edge?.kind === 'decision') price += PRICE.indirect;
         if (reason === EventKind.Item) price += PRICE.indirect;
         if (reason === EventKind.Entry) price = PRICE.entry;
@@ -275,7 +280,7 @@ export class Explainer {
   edges(id: number, mode: Edge['mode'], focus?: Focus): Edge[] {
     const { graph } = this;
     const { trace } = graph;
-    const edges = this.differences(id) ?? graph.edges(id, mode);
+    const edges = this.differences.edges(id) ?? graph.edges(id, mode);
     if (id <= 0) return edges;
     if (focus) this.narrow(id, edges, focus);
     const { declaration } = this.engineReasons.of(id);
@@ -332,14 +337,6 @@ export class Explainer {
     return 0;
   }
 
-  /** Decisions that kept a property from getting another value after its last change. */
-  private omittedSince(object: number, key: string, moment: number): Edge[] {
-    const { objects, omissions } = this.graph;
-    const changes = objects.changesOf(object);
-    const last = changes.findLast((id) => id <= moment && objects.keyOfWrite(id) === key);
-    return omissions.ofProperty(key, object, last ?? changes[0] ?? 0, moment);
-  }
-
   /** For a missing property: the key when it is the odd one, otherwise the object. */
   private missingCarrier(id: number): number {
     const { trace, objects } = this.graph;
@@ -365,101 +362,6 @@ export class Explainer {
     const text = this.graph.trace.stringOf(value);
     if (text !== null) return Number.isNaN(Number(text));
     return value.tag === Tag.Object;
-  }
-
-  /**
-   * For a comparison of two objects by a test library: only the parts that differ matter. Null when the event is
-   * something else, or when no difference can be found.
-   */
-  private differences(id: number): Edge[] | null {
-    const { graph } = this;
-    const { trace } = graph;
-    if (id < 0 || trace.kind(id) !== EventKind.NativeCall) return null;
-    if (!/deep|equal|same|like|eql|\.is$/i.test(trace.extra(id).t ?? '')) return null;
-    const [first = 0, second = 0] = graph.arguments(id);
-    const texts = [first, second].map((origin) => trace.stringOf(trace.value(origin)));
-    if (texts[0] && texts[1]) {
-      const focuses = difference(texts[0], texts[1]);
-      return focuses && graph.edges(id).map((edge) => withFocus(edge, [first, second], focuses));
-    }
-    const a = graph.objectId(first);
-    const b = graph.objectId(second);
-    if (!a || !b) return null;
-    const found: Edge[] = [];
-    this.compare(a, b, id, found, 0, new Set());
-    if (found.length === 0) return null;
-    const access = [first, second].map((to): Edge => ({ to, kind: 'access', mode: 'value' }));
-    const decision = graph.edges(id).filter((edge) => edge.kind === 'decision');
-    return [...found, ...access.filter(({ to }) => to !== 0), ...decision];
-  }
-
-  private compare(
-    a: number,
-    b: number,
-    moment: number,
-    found: Edge[],
-    depth: number,
-    seen: Set<number>,
-  ): void {
-    if (a === b || depth > 8 || seen.has(a) || found.length > 20) return;
-    seen.add(a);
-    const { objects, trace } = this.graph;
-    const left = objects.stateAt(a, moment);
-    const right = objects.stateAt(b, moment);
-    const keys = new Set([...left.named.keys(), ...right.named.keys()]);
-    const length = Math.max(left.elements.length, right.elements.length);
-    const pairs: Pair[] = [...keys].map((key) => [left.named.get(key), right.named.get(key), key]);
-    for (let i = 0; i < length; i++) {
-      // Where both have nothing, or nothing that is known, there is no difference to tell.
-      const end = Math.min(left.elements.endOfGap(i), right.elements.endOfGap(i), length);
-      if (end > i) i = end - 1;
-      else pairs.push([left.elements.at(i) ?? undefined, right.elements.at(i) ?? undefined]);
-    }
-    for (const entry of left.entries)
-      pairs.push([entry, right.entries.find(({ key }) => objects.isSame(key, entry.key))]);
-    for (const entry of right.entries)
-      if (!left.entries.some(({ key }) => objects.isSame(key, entry.key))) pairs.push([undefined, entry]);
-    if (left.elements.length !== right.elements.length) {
-      for (const change of [...objects.changesOf(a), ...objects.changesOf(b)]) {
-        if (change <= moment) found.push({ to: change, kind: 'content', mode: 'run' });
-      }
-    }
-    const missing = [...keys].filter((key) => !left.named.has(key) || !right.named.has(key));
-    for (const [object, state] of [
-      [a, left],
-      [b, right],
-    ] as const) {
-      const [creation = 0] = objects.changesOf(object);
-      for (const key of missing) {
-        if (state.named.has(key)) continue;
-        addAll(found, this.graph.omissions.ofProperty(key, object, creation, moment));
-      }
-      if (missing.length || left.elements.length !== right.elements.length)
-        addAll(found, this.graph.omissions.ofContents(object, moment));
-    }
-    for (const [one, other, key] of pairs) {
-      if (one && other) {
-        if (one.value?.tag === Tag.Object && other.value?.tag === Tag.Object) {
-          this.compare(one.value.payload, other.value.payload, moment, found, depth + 1, seen);
-          continue;
-        }
-        if (objects.isSame(one.value, other.value)) continue;
-      }
-      if (one && other && key !== undefined)
-        for (const object of [a, b]) addAll(found, this.omittedSince(object, key, moment));
-      const texts = [one, other].map((slot) => trace.stringOf(slot?.value));
-      const focuses = texts[0] && texts[1] ? difference(texts[0], texts[1]) : null;
-      [one, other].forEach((slot, i) => {
-        if (!slot || slot.origin === 0 || (slot.origin > 0 && !trace.has(slot.origin))) return;
-        const edge: Edge = { to: slot.origin, kind: 'operand', mode: 'value' };
-        if (focuses) edge.focus = focuses[i]!;
-        found.push(edge);
-      });
-    }
-    if (found.length === 0 && depth > 0) {
-      for (const change of objects.changesOf(a))
-        if (change <= moment) found.push({ to: change, kind: 'content', mode: 'run' });
-    }
   }
 
   /** Every event that the given ones depend on, directly or not. */
@@ -525,9 +427,4 @@ export class Explainer {
   private isOwnThrow(id: number): boolean {
     return id > 0 && this.graph.trace.siteKind(id) === SiteKind.Throw;
   }
-}
-
-function withFocus(edge: Edge, operands: number[], focuses: Focus[]): Edge {
-  const at = operands.indexOf(edge.to);
-  return at < 0 || edge.kind === 'decision' ? edge : { ...edge, focus: focuses[at]! };
 }

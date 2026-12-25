@@ -5,6 +5,7 @@ import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as acorn from 'acorn';
+import { say } from '../../../dist/answer/facts.js';
 import { Run } from '../../../dist/answer/run.js';
 import { lastRun, readRecording } from '../../../dist/trace/folder.js';
 import { EventKind, ThrowWay } from '../../../dist/trace/kinds.js';
@@ -386,6 +387,25 @@ function claims(fact, id, matcher, stated) {
         [fact.last.isTrue, last.truth],
       ];
     }
+    case 'filtered':
+      if (!isThere || !isCallback) return null;
+      return [
+        [record.method, 'filter'],
+        [fact.isKept, record.truth],
+        [fact.element, record.given],
+        [fact.position, record.element],
+      ];
+    case 'boolean order':
+      if (!isThere || !isCallback) return null;
+      return [
+        [/^(sort|toSorted)$/.test(record.method), true],
+        [String(fact.value), record.value],
+        [fact.a, record.args[0]],
+        [fact.b, record.args[1]],
+      ];
+    case 'other elements':
+    case 'other order':
+      return isThere ? listClaims(fact, record.compared?.[fact.path]) : null;
     case 'creates':
     case 'prints':
       return isThere ? [[fact.value, record.value ?? fact.value]] : null;
@@ -414,29 +434,52 @@ function claims(fact, id, matcher, stated) {
       const isOwn = kind === EventKind.Branch || kind === EventKind.ItemsEnd;
       const branch = isOwn ? record : matcher.recordOf(trace.b(id));
       const parent = matcher.trace.has(stated.parent) ? matcher.recordOf(stated.parent) : undefined;
+      // A comparison of lists also depends on those that they were made of.
+      const isAbout = (object) =>
+        !!parent.compared || [parent.id, parent.object, ...(parent.objects ?? [])].includes(object);
       if (branch?.made && parent) {
         const isChanged = branch.made.some(({ name, object, contents }) =>
-          contents
-            ? contents === parent.id || contents === parent.object || parent.objects?.includes(contents)
-            : name === fact.what && (!object || object === parent.object),
+          contents ? isAbout(contents) : name === fact.what && (!object || object === parent.object),
         );
         return [...own, [fact.isAgain ? 'again' : 'here', isChanged ? 'again' : 'here']];
       }
       if (!branch?.missed || !parent) return own.length ? own : null;
       const isTrue = branch.missed.some(
         ({ name, object, contents }) =>
-          name === fact.what &&
-          (object
-            ? object === parent.object
-            : contents
-              ? contents === parent.id || contents === parent.object || parent.objects?.includes(contents)
-              : true),
+          name === fact.what && (object ? object === parent.object : !contents || isAbout(contents)),
       );
       return [...own, [isTrue ? 'skipped' : `${fact.what} was not changed`, 'skipped']];
     }
     default:
       return null;
   }
+}
+
+/** `compared`: how often the elements of both lists are in them. */
+function listClaims(fact, compared) {
+  if (!compared) return [['lists', 'no lists at this place']];
+  const { lists, isPermutation, moved, type } = compared;
+  if (fact.kind === 'other order')
+    return [
+      [isPermutation, true],
+      [fact.position, moved],
+      [fact.first, lists[0][moved]?.shown],
+      [fact.second, lists[1][moved]?.shown],
+    ];
+  return [
+    [fact.type, type],
+    [Boolean(fact.first ?? fact.second), true],
+    ...[fact.first, fact.second].flatMap((only, i) => {
+      if (!only) return [];
+      const isOnly = ({ own, other }) => own > other && other > 0 === only.isRepeated;
+      const told = only.elements.map(({ value, position }) => [
+        lists[i].some((one, at) => one.shown === value && isOnly(one) && (position ?? at) === at),
+        true,
+      ]);
+      const count = lists[i].filter(isOnly).length;
+      return [...told, [only.elements.length + only.others <= count, true]];
+    }),
+  ];
 }
 
 /** Whether an error that the language threw at the place of a call is not known to belong to a function. */
@@ -720,6 +763,10 @@ function checkProgram(investigation, { seed, name, source }, records, found) {
     if (!isNoise(trace.placeAt(file, start).line)) ids.push(...graph.eventsAt(file.siteBase + i));
   });
   for (const id of ids) check({ event: id, parent: 0, fact: notes.fact(id), note: notes.note(id) });
+  for (const id of ids) {
+    const fact = notes.decisionFact(id);
+    if (fact) check({ event: id, parent: 0, fact, note: say(fact) });
+  }
   checkEngineErrors(matcher, ids, seed, lines, found);
   checkRaces(matcher, seed, source, found);
   notes.onFact = check;

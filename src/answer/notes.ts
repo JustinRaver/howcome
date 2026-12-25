@@ -408,6 +408,10 @@ export class Notes {
       case 'used up':
       case 'shadowed':
       case 'later':
+      case 'other elements':
+      case 'other order':
+      case 'filtered':
+      case 'boolean order':
         return true;
       case 'value':
       case 'read':
@@ -489,10 +493,31 @@ export class Notes {
     return { kind: 'started here', text: isInPlace ? '' : this.callText(id) };
   }
 
+  /** What the call of a function by `filter` or `sort` has decided; null for other calls. */
+  decisionFact(id: number): Fact | null {
+    const { trace } = this.graph;
+    const value = trace.value(id);
+    if (!this.graph.isCallback(id) || !value || value.tag === Tag.Open) return null;
+    const method = this.graph.builtin(trace.decision(id));
+    const [first = 0, second = 0] = this.graph.arguments(id);
+    const position = this.graph.element(id);
+    if (method === 'filter' && position !== null)
+      return {
+        kind: 'filtered',
+        isKept: this.graph.isTrue(id),
+        element: this.format.origin(first, id, 40),
+        position,
+      };
+    const isBoolean = value.tag === Tag.True || value.tag === Tag.False;
+    if ((method !== 'sort' && method !== 'toSorted') || !isBoolean) return null;
+    const [a, b] = [first, second].map((origin) => this.format.origin(origin, id, 28));
+    return { kind: 'boolean order', value: value.tag === Tag.True, a: a!, b: b! };
+  }
+
   /** What a builtin passed to a callback; it usually passes more than the function takes. */
   private givenTo(id: number): string[] {
-    const isReduce = /reduce(Right)?$/.test(this.calleeOf(id));
-    const given = this.graph.arguments(id).slice(0, isReduce ? 2 : 1);
+    const takesTwo = /(reduce(Right)?|sort|toSorted)$/.test(this.calleeOf(id));
+    const given = this.graph.arguments(id).slice(0, takesTwo ? 2 : 1);
     if (given.every((origin) => origin === 0)) return [];
     return given.map((origin) => this.format.origin(origin, id - 1, 28));
   }
