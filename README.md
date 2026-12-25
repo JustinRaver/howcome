@@ -87,27 +87,34 @@ Measured on an Apple-silicon Mac with Node 26. The scripts in [bench](bench) dow
 **Is the true cause in the answer?** One small fault at a time is put into a library (280 faults in seven libraries, 40
 each), and its own tests fail. Is the line with the fault in the answer to `howcome why`?
 
-| Where                                            | All 280 faults | Without dropped statements (229) |
+| Where                                            | All 280 faults | Without dropped statements (230) |
 | ------------------------------------------------ | -------------: | -------------------------------: |
-| All causes that howcome knows (median 152 lines) |         88.6 % |                           95.2 % |
-| The printed answer (at most 16 lines)            |         52.9 % |                           59.0 % |
-| For comparison: the stack trace                  |         10.7 % |                           13.1 % |
+| All causes that howcome knows (median 149 lines) |         88.6 % |                           95.2 % |
+| The printed answer (at most 16 lines)            |         53.2 % |                           59.1 % |
+| For comparison: the stack trace                  |         10.7 % |                           13.0 % |
 
-A median of 326 lines had run. When the printed answer does not show the fault, `howcome why '#123'` goes on from any
-step. In 51 faults a whole statement was removed; such a line did not run, so it can only be found through a condition
+A median of 329 lines had run. When the printed answer does not show the fault, `howcome why '#123'` goes on from any
+step. In 50 faults a whole statement was removed; such a line did not run, so it can only be found through a condition
 in front of it. The search was tuned with other faults (`--seed 1` and `2`).
 `node bench/faults/run.mjs --count 40 --seed 3`
 
-**Is what it says true?** 500 generated programs report all their variables themselves. howcome gives 107,409 answers about
-them; none is wrong, and 94 questions get no answer. `node bench/truth/run.mjs 300001 500`
+**Is what it says true?** 2,500 generated programs report all their variables themselves. howcome gives 532,132 answers
+about them; none is wrong, and 428 questions get no answer. An earlier round with other programs found one wrong answer
+in 428,534, which is fixed. `node bench/truth/run.mjs 810001 500`
 
 In the test suites of nine libraries, howcome and the coverage of V8 agree for all but 6 of 39,047 lines whether the line
 ran. In those 6, V8 counts a line after a call that threw. `node bench/coverage/run.mjs`
 
 **Does a program still do the same?** The test suites of braces, cookie, ejs, express, fraction.js, js-yaml, koa,
-picomatch and punycode have 5257 tests; none has another result with howcome. `node bench/packages/run.mjs`
+picomatch and punycode have 5257 tests, and they have the same results with howcome. The exception is one test of koa that
+fails when a connection closes too slowly: this also happens without howcome, but less often.
+`node bench/packages/run.mjs`
 
-Of 65,682 runs of test262, 343 change their result (48 of them pass only with howcome, and 247 put
+1,300 random programs, with asynchronous code and many mistakes, print the same values in the same order. 22 of them
+quote the code in the message of a `TypeError` in other words, and 32 name another line, nearly always because the error
+comes from inside Node. `node bench/behaviour/run.mjs 950001 1000 300`
+
+Of 65,682 runs of test262, 346 change their result (47 of them pass only with howcome, and 251 put
 getters or setters for numeric keys on built-in prototypes); [docs/DESIGN.md](docs/DESIGN.md) lists the reasons.
 `node bench/test262/run.mjs`
 
@@ -115,11 +122,11 @@ getters or setters for numeric keys on built-in prototypes); [docs/DESIGN.md](do
 
 | Program                                | Without |   With | Slowdown |       Memory |        Trace |
 | -------------------------------------- | ------: | -----: | -------: | -----------: | -----------: |
-| Web server, 1,000 requests to express  |  0.66 s | 1.33 s |    2.0 × | 140 → 229 MB |        46 MB |
-| Interpreter for 4,000 expressions      |  0.08 s | 0.49 s |    6.1 × |  51 → 133 MB |        61 MB |
-| Grouping and sorting 20,000 orders     |  0.12 s | 0.79 s |    6.6 × |  79 → 282 MB |        95 MB |
-| Tight numeric loops (Game of Life)     |  0.09 s | 1.89 s |     21 × |  47 → 605 MB | 491 MB, full |
-| js-yaml writes and reads 3,000 entries |  0.17 s | 4.63 s |     27 × |  66 → 719 MB | 517 MB, full |
+| Web server, 1,000 requests to express  |  0.45 s | 2.14 s |    4.8 × | 143 → 238 MB |        48 MB |
+| Interpreter for 4,000 expressions      |  0.08 s | 0.51 s |    6.4 × |  51 → 141 MB |        64 MB |
+| Grouping and sorting 20,000 orders     |  0.13 s | 1.03 s |    7.9 × |  80 → 313 MB |       101 MB |
+| Tight numeric loops (Game of Life)     |  0.08 s | 1.78 s |     22 × |  47 → 625 MB | 491 MB, full |
+| js-yaml writes and reads 3,000 entries |  0.16 s | 4.48 s |     28 × |  67 → 720 MB | 520 MB, full |
 
 A full trace keeps the last 16 million events, and answers say what was dropped.
 
