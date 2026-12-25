@@ -64,6 +64,8 @@ export class Heap {
   readonly starts = new Column(new Int32Array(1024));
   /** Number of described properties; -1 when the contents were left out. */
   readonly counts = new Column(new Int32Array(1024));
+  /** The first event that changed the object after the description; 0 when there is none. */
+  readonly changes = new Column(new Int32Array(1024));
   /** Number of elements or properties, which may be larger than the number of described ones. */
   readonly sizes = new Column(new Int32Array(1024));
   readonly keys = new Column(new Int32Array(4096));
@@ -75,13 +77,6 @@ export class Heap {
   results = 0;
   /** Set while the result of a call is looked at: what is seen then belongs to the events before. */
   isAfterCall = false;
-  /** Per object id: the last change of the object whose event was dropped. */
-  readonly lost = new Column(new Int32Array(1024));
-  private hasLost = false;
-  /** Number of rows in `lost`; object ids count from 1. */
-  get ids(): number {
-    return this.count + 1;
-  }
   count = 0;
   descriptions = 0;
   properties = 0;
@@ -129,7 +124,7 @@ export class Heap {
   /** The id of an object that is the value of an event. Its present state is known from now on. */
   see(object: object): number {
     const shadow = this.shadow(object);
-    if (shadow.description === 0 || shadow.isBrief || (this.hasLost && this.isOutdated(shadow))) {
+    if (shadow.description === 0 || shadow.isBrief || this.isOutdated(shadow)) {
       // Nobody noticed how it was made, so unrecorded code may have it as well.
       if (shadow.description === 0 && !shadow.isReleased && !isMadeByProgram(shadow))
         this.release(object, 0, true);
@@ -139,14 +134,17 @@ export class Heap {
     return shadow.id;
   }
 
-  losesChange(objectId: number, event: number): void {
-    this.hasLost = true;
-    this.lost.put(objectId, event);
+  /** Notes that an event has changed the object. Every event that `Objects` applies to a description is noted. */
+  changed(shadow: Shadow, event: number): number {
+    const { data } = this.changes;
+    if (data[shadow.description] === 0) data[shadow.description] = event;
+    return event;
   }
 
-  /** Whether the description is older than a change whose event was dropped, so that it has to be made again. */
+  /** Whether the event of a change after the description was dropped, so that it has to be made again. */
   private isOutdated(shadow: Shadow): boolean {
-    return (this.lost.data[shadow.id] ?? 0) * 2 >= this.moments.data[shadow.description]!;
+    const event = this.changes.data[shadow.description]!;
+    return event !== 0 && event < this.log.firstId;
   }
 
   /** Whether something else than recorded assignments and builtins could have changed the object. */
@@ -167,7 +165,7 @@ export class Heap {
 
   /** Looks for changes by unrecorded code, also in the objects inside that an answer shows. */
   private refresh(object: object, shadow: Shadow, level: number): void {
-    if (this.hasLost && this.isOutdated(shadow)) {
+    if (this.isOutdated(shadow)) {
       this.describe(object, shadow, level);
       return;
     }
@@ -253,6 +251,7 @@ export class Heap {
     const isSmall = kind === ObjectKind.Date || kind === ObjectKind.RegExp;
     const isBrief = (level >= DESCRIBED_LEVELS && !isSmall) || this.properties >= MOST_DESCRIBED_VALUES;
     this.objects.put(index, shadow.id);
+    this.changes.put(index, 0);
     this.moments.put(index, this.now());
     this.kinds.put(index, kind);
     this.classNames.put(index, this.classNameFor(object, kind));
@@ -272,7 +271,7 @@ export class Heap {
     for (let i = 0; i < inside.length; i++) {
       const part = inside[i]!;
       const known = this.shadow(part);
-      const isUsable = known.description !== 0 && !(this.hasLost && this.isOutdated(known));
+      const isUsable = known.description !== 0 && !this.isOutdated(known);
       if (isUsable && !(known.isBrief && level + 1 < DESCRIBED_LEVELS)) {
         if (known.epoch !== this.epoch) this.refresh(part, known, level + 1);
         continue;

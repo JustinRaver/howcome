@@ -626,6 +626,19 @@ export class Calls extends Literals {
     return this.log.write(kind, frame.site, frame.id, from, b, position, value);
   }
 
+  /** The same for an event that changes an object; its id comes first in the list. */
+  noteChange(
+    shadow: Shadow,
+    kind: EventKind,
+    frame: Frame,
+    list: number[],
+    more: number[] = [],
+    value?: unknown,
+    b = 0,
+  ): number {
+    return this.heap.changed(shadow, this.note(kind, frame, [shadow.id, ...list], more, value, b));
+  }
+
   /** A promise was rejected without a `throw` in recorded code. */
   noteRejection(frame: Frame, error: unknown, cause: number, way: ThrowWay): void {
     this.throws(frame.site, frame.decision, error, cause, frame.id, way);

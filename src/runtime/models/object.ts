@@ -32,7 +32,7 @@ export function wrote(
   value: unknown,
 ): void {
   const shadow = r.heap.shadow(object);
-  const event = r.note(EventKind.Write, frame, [shadow.id, r.log.key(key), 0], [], value, origin);
+  const event = r.noteChange(shadow, EventKind.Write, frame, [r.log.key(key), 0], [], value, origin);
   r.setSlot(object, shadow, key, event);
   r.shares(shadow, value);
 }
@@ -204,8 +204,8 @@ const reflectModels: Record<string, ObjectModel> = {
     const result = run();
     if (result) {
       const shadow = r.heap.shadow(object);
-      const list = [shadow.id, r.log.key(name), frame.origins![1] ?? 0];
-      r.setSlot(object, shadow, name, r.note(EventKind.Delete, frame, list, []));
+      const list = [r.log.key(name), frame.origins![1] ?? 0];
+      r.setSlot(object, shadow, name, r.noteChange(shadow, EventKind.Delete, frame, list));
     }
     return result;
   },

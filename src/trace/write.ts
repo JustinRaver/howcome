@@ -15,13 +15,12 @@ const { floor } = Math;
 
 type Column = Uint8Array | Int32Array | Float64Array;
 /** What the columns have one value for, when it is not the descriptions. */
-const COUNTED_BY: Partial<Record<(typeof HEAP_COLUMNS)[number], 'properties' | 'results' | 'ids'>> = {
+const COUNTED_BY: Partial<Record<(typeof HEAP_COLUMNS)[number], 'properties' | 'results'>> = {
   keys: 'properties',
   tags: 'properties',
   values: 'properties',
   calls: 'results',
   ends: 'results',
-  lost: 'ids',
 };
 const bytes = (column: Column): Uint8Array =>
   new Uint8Array(column.buffer, column.byteOffset, column.byteLength);

@@ -132,7 +132,10 @@ export class Properties extends Operations {
       const list = this.list([shadow.id, 0, keyOrigin, reason]);
       entries.set(key, {
         key: keyOrigin,
-        value: this.log.write(EventKind.Foreign, site, by, by, before, list, value),
+        value: this.heap.changed(
+          shadow,
+          this.log.write(EventKind.Foreign, site, by, by, before, list, value),
+        ),
       });
       shadow.size = object.size;
       return;
@@ -147,7 +150,7 @@ export class Properties extends Operations {
     const value = descriptor.value as unknown;
     const list = this.list([shadow.id, this.log.key(name), 0, reason]);
     const event = this.log.write(EventKind.Foreign, site, by, by, this.slot(shadow, name), list, value);
-    this.setSlot(object, shadow, name, event);
+    this.setSlot(object, shadow, name, this.heap.changed(shadow, event));
   }
 
   /** Origin of a property value that was just read from `object`, also when a prototype provides it. */
@@ -212,7 +215,10 @@ export class Properties extends Operations {
     const list = this.list([shadow.id, this.log.key(key), 0, 0]);
     const isChanged = own !== 0 && shadow.isReleased && !this.fits(own, value);
     const part = isChanged
-      ? this.log.write(EventKind.Foreign, s, d, this.heap.giverOf(object, shadow), own, list, value)
+      ? this.heap.changed(
+          shadow,
+          this.log.write(EventKind.Foreign, s, d, this.heap.giverOf(object, shadow), own, list, value),
+        )
       : this.log.write(EventKind.Part, s, d, from, 0, list, value);
     if (!isArray(object) || shadow.elements !== null || !isIndex(position)) {
       this.replaceSlot(shadow, position, part);
@@ -332,7 +338,7 @@ export class Properties extends Operations {
         this.list([id, this.log.key(key), ko]),
         held,
       );
-      this.setSlot(object as object, shadow!, key, event);
+      this.setSlot(object as object, shadow!, key, this.heap.changed(shadow!, event));
       if (shadow!.memory?.isShared) this.heap.epoch++;
       this.shares(shadow!, value);
       this.o = effect === AssignmentEffect.Stored ? event : vo;
@@ -456,11 +462,13 @@ export class Properties extends Operations {
       const shadow = this.heap.shadow(object);
       const list = this.list([shadow.id, this.log.key(name), ko]);
       // The value of the event is what a later read of the property finds.
-      this.setSlot(object, shadow, name, this.log.write(EventKind.Delete, s, d, oo, 0, list, undefined));
+      const event = this.log.write(EventKind.Delete, s, d, oo, 0, list, undefined);
+      this.setSlot(object, shadow, name, this.heap.changed(shadow, event));
     } else if (isObject(object) && this.isProxy(object)) {
       this.heap.epoch++;
-      const list = this.list([this.heap.idOf(object), this.log.key(name), ko]);
-      this.log.write(EventKind.Delete, s, d, oo, 0, list, undefined);
+      const shadow = this.heap.shadow(object);
+      const list = this.list([shadow.id, this.log.key(name), ko]);
+      this.heap.changed(shadow, this.log.write(EventKind.Delete, s, d, oo, 0, list, undefined));
     }
     this.o = -s;
     return done;
@@ -496,7 +504,7 @@ export class Properties extends Operations {
     this.look(object, oo);
     const shadow = this.heap.shadow(object);
     const list = this.list([shadow.id, this.log.key(key), 0]);
-    this.o = this.log.write(EventKind.Write, s, d, oo, vo, list, value);
+    this.o = this.heap.changed(shadow, this.log.write(EventKind.Write, s, d, oo, vo, list, value));
     (shadow.named ??= newSlots())[key] = this.o;
     return value;
   }
@@ -549,7 +557,7 @@ export class Properties extends Operations {
     const shadow = this.heap.shadow(self);
     const list = this.list([shadow.id, this.log.key(key), 0]);
     const event = this.log.write(EventKind.Write, s, d, 0, vo, list, value);
-    this.setSlot(self, shadow, key, event);
+    this.setSlot(self, shadow, key, this.heap.changed(shadow, event));
     this.shares(shadow, value);
     return value;
   }

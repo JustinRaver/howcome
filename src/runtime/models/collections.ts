@@ -44,7 +44,7 @@ function noteEntry(
   const { 0: given } = frame.args;
   // Collections store -0 as 0.
   const key = r.carried(frame.origins![0] ?? 0, given === 0 ? 0 : given, frame.site, frame.id);
-  const event = r.note(kind, frame, [shadow.id, 0, key], [], value, origin);
+  const event = r.noteChange(shadow, kind, frame, [0, key], [], value, origin);
   return { key, event };
 }
 
@@ -105,7 +105,7 @@ const clearModel: CollectionModel = (r, frame, shadow, run) => {
   const result = run();
   shadow.entries = new SafeMap();
   resized(shadow, frame.self);
-  r.note(EventKind.Refill, frame, [shadow.id, 0], []);
+  r.noteChange(shadow, EventKind.Refill, frame, [0]);
   return result;
 };
 

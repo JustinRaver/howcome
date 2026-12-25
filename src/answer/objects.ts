@@ -120,7 +120,7 @@ export class Objects {
       used = index;
     }
     if (!state) return this.unknown(descriptions[0]);
-    if (this.misses(objectId, moments[used]!)) return { ...this.unknown(used), size: NaN };
+    if (this.missesChange(used)) return { ...this.unknown(used), size: NaN };
     for (; next < changes.length && changes[next]! <= moment; next++) this.apply(state, changes[next]!);
     if (state.kind === ObjectKind.Array) state.size = state.elements.length;
     else inOrder(state.named);
@@ -128,8 +128,9 @@ export class Objects {
   }
 
   /** Whether a change that came after a description was dropped with the oldest events. */
-  private misses(objectId: number, time: number): boolean {
-    return (this.trace.heap.lost[objectId] ?? 0) * 2 >= Math.max(time, 1);
+  private missesChange(description: number): boolean {
+    const first = this.trace.heap.changes[description]!;
+    return first !== 0 && first < this.trace.first;
   }
 
   private header(index: number | undefined): ObjectState {

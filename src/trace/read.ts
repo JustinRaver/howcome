@@ -51,7 +51,7 @@ export class Trace {
     keys: Int32Array;
     tags: Uint8Array;
     values: Float64Array;
-    lost: Int32Array;
+    changes: Int32Array;
   };
   private readonly endOf = new Map<number, number>();
   private readonly lineIndexes = new Map<TraceFile, LineIndex>();
@@ -83,7 +83,7 @@ export class Trace {
       keys: int32('heap.keys'),
       tags: uint8('heap.tags'),
       values: float64('heap.values'),
-      lost: int32('heap.lost'),
+      changes: int32('heap.changes'),
     };
     const calls = int32('heap.calls');
     const ends = int32('heap.ends');

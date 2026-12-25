@@ -74,13 +74,13 @@ function inserted(
   const shadow = r.heap.shadow(list);
   r.resized(list, shadow);
   shadow.isMoved = true;
-  r.note(EventKind.Splice, frame, [shadow.id, start, removed, origins.length], origins);
+  r.noteChange(shadow, EventKind.Splice, frame, [start, removed, origins.length], origins);
   for (let i = 0; i < origins.length; i++) r.shares(shadow, list[start + i]);
 }
 
 function refilled(r: Modules, frame: Frame, list: unknown[], origins: number[]): void {
   moved(r, list, origins);
-  r.note(EventKind.Refill, frame, [r.heap.idOf(list), origins.length], origins);
+  r.noteChange(r.heap.shadow(list), EventKind.Refill, frame, [origins.length], origins);
 }
 
 /** Origins of the arguments from `start` on, for storing them. */
