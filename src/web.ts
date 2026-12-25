@@ -2,6 +2,7 @@
  * howcome for a web page: runs one program in a module worker and answers questions about it. `tools/web.mjs` makes one
  * file of it, in which the modules of `src/web` stand for those of Node.
  */
+import { EngineErrors, type EnginePlace } from './hooks/engine-errors.js';
 import { Failures } from './hooks/failures.js';
 import { type Added, addFile, codeAt } from './hooks/add-file.js';
 import { withOriginalCode } from './hooks/original.js';
@@ -23,7 +24,7 @@ import { Builtins } from './web/builtins.js';
 import { type Console, makeConsole, RECORDED_METHODS } from './web/console.js';
 import { inspect } from './web/inspect.js';
 import { watchProxies } from './web/proxies.js';
-import { showPositions } from './web/stack.js';
+import { type Frame as StackFrame, showPositions, stackFrames } from './web/stack.js';
 import { afterTurn, Timers } from './web/timers.js';
 
 export { type Answer, NoAnswer, type Place, type ValueList };
@@ -115,6 +116,7 @@ class Program {
   );
   private readonly recorder: Recorder;
   private readonly failures: Failures;
+  private readonly engineErrors: EngineErrors;
   private readonly startedAt = Date.now();
   private readonly lines: LineIndex;
   /** Everything that was printed, with the event that keeps its text. */
@@ -151,11 +153,12 @@ class Program {
     // It looks for the builtins when it is made, so those that replace others have to be there already.
     this.recorder = new Recorder(max(2, ceil(events / CHUNK_SIZE)));
     this.recordPrints(methods);
-    this.failures = new Failures(this.recorder);
+    this.engineErrors = new EngineErrors(this.recorder, (error) => stackFrames(error).map(placeOf));
+    this.failures = new Failures(this.recorder, () => this.engineErrors.isBlind);
   }
 
   start(): void {
-    const { recorder, name } = this;
+    const { recorder, engineErrors, name } = this;
     const url = URL.createObjectURL(new Blob([this.rewritten()], { type: 'text/javascript' }));
     const { added } = this;
     if (added) {
@@ -163,7 +166,12 @@ class Program {
       recorder.originalText = (message) => withOriginalCode(message, recorder.codeAt);
       restoreFunctionText(recorder);
     }
-    showPositions({ url, name, mappings: added?.mappings ?? [] }, (error) => recorder.noteOverflow(error));
+    showPositions({ url, name, mappings: added?.mappings ?? [] }, (error, frames) => {
+      recorder.noteOverflow(error);
+      engineErrors.onStack(error, frames.map(placeOf));
+    });
+    if (added) engineErrors.add(added, url);
+    engineErrors.start();
     addEventListener('unhandledrejection', (event) => {
       event.preventDefault();
       if (event.reason === LAST) this.endIfIdle();
@@ -334,6 +342,13 @@ class Program {
     };
   }
 }
+
+const placeOf = ({ name, url, line, column }: StackFrame): EnginePlace => ({
+  name: url ?? '',
+  line,
+  column,
+  isAsync: /^async[ *]/.test(name),
+});
 
 function orNull(ask: () => Answer): Answer | null {
   try {

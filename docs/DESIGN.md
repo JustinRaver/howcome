@@ -47,6 +47,11 @@ that went in.
 **Decisions.** Every branch, loop round, case and call is an event as well, and each function keeps the number of its
 current decision. Every event stores the decision under which it ran. This is what answers "why did this line run".
 
+**Errors of the engine.** `foo is not defined` or `Assignment to constant variable.` is thrown between two calls of the
+recorder. When the recorder sees such an error for the first time, the innermost frame of its stack trace tells the place,
+and `src/hooks/engine-errors.ts` writes the missing event. The call that the error ended has to fit to the whole stack.
+When several do, as for tests that a runner started in a loop and reported later, the answer does not name one.
+
 **Storage.** An event is a row in a few typed arrays: kind and site, decision, three operands, and the value. Lists of
 operands, strings and object ids live in pools next to them. When the limit (`--events`, 16 million by default) is
 reached, the oldest events are overwritten, and answers say so.

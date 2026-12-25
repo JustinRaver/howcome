@@ -12,7 +12,7 @@ const EVENT = 'uncaughtExceptionMonitor';
 export function reportCrashes(failures: Failures, loader: Loader): void {
   const onCrash: Monitor = (error, origin) => {
     if (isHandled()) return;
-    failures.crashed(error);
+    failures.crashed(error, origin === 'uncaughtException');
     if (!isMainThread) return;
     // Node shows the `throw` statement, but for promises and with source maps the place of the error.
     const site = origin === 'uncaughtException' ? failures.throwStatement(error, loader.isModule) : 0;

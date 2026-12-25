@@ -10,6 +10,7 @@ import { Recorder } from '../runtime/recorder.js';
 import type { TraceFile, TraceHeader } from '../trace/format.js';
 import { RUNNING, saveTrace, TRACE } from '../trace/folder.js';
 import { reportCrashes } from './crash.js';
+import { type EnginePlace, EngineErrors } from './engine-errors.js';
 import { Loader } from './loader.js';
 import { Failures } from './failures.js';
 import { type RecordSettings, SETTINGS_VARIABLE } from './settings.js';
@@ -28,6 +29,7 @@ class Session {
   private readonly recorder: Recorder;
   private readonly loader: Loader;
   private readonly failures: Failures;
+  private readonly engineErrors: EngineErrors;
   private readonly startedAt = Date.now();
   private readonly name = `${process.pid}-${threadId}`;
   private stopped: TraceHeader['stopped'];
@@ -35,15 +37,17 @@ class Session {
   constructor(private readonly settings: RecordSettings) {
     this.recorder = new Recorder(max(2, ceil(settings.events / CHUNK_SIZE)));
     this.loader = new Loader(this.recorder, settings);
-    this.failures = new Failures(this.recorder);
+    this.engineErrors = new EngineErrors(this.recorder);
+    this.failures = new Failures(this.recorder, () => this.engineErrors.isBlind);
   }
 
   start(): void {
-    const { recorder, loader, failures } = this;
+    const { recorder, loader, failures, engineErrors } = this;
     // A variable of the global scope is no property of `globalThis`, so the program cannot come across it.
     runInThisContext(`let ${RECORDER_NAME}`);
     (runInThisContext(`(value) => { ${RECORDER_NAME} = value; }`) as (value: Recorder) => void)(recorder);
     loader.onFile = (path) => appendFileSync(this.path(RUNNING), `${path}\n`);
+    loader.onAdded = (added, url) => engineErrors.add(added, url, added.file.path);
     loader.install();
     recorder.codeAt = (site) => loader.codeAt(site);
     recorder.originalText = (message) => withOriginalCode(message, recorder.codeAt);
@@ -52,9 +56,13 @@ class Session {
     hideRecorderFrames(
       new URL('..', import.meta.url).href,
       (name) => loader.isTranslated(name),
-      (error) => recorder.noteOverflow(error),
+      (error, trace) => {
+        recorder.noteOverflow(error);
+        engineErrors.onStack(error, trace.map(placeOf));
+      },
       () => loader.hasOtherHooks,
     );
+    engineErrors.start();
     // Without that, stack traces are printed as if there were no maps; see `hideRecorderFrames`.
     const isWanted = this.settings.sourceMaps;
     setSourceMapsSupport(true, { nodeModules: isWanted, generatedCode: isWanted });
@@ -129,6 +137,13 @@ class Session {
     rmSync(this.path(RUNNING), { force: true });
   }
 }
+
+const placeOf = (frame: NodeJS.CallSite): EnginePlace => ({
+  name: frame.getScriptNameOrSourceURL() ?? '',
+  line: frame.getLineNumber() ?? 1,
+  column: frame.getColumnNumber() ?? 1,
+  isAsync: frame.isAsync(),
+});
 
 const settings = process.env[SETTINGS_VARIABLE];
 if (settings) new Session(parse(settings) as RecordSettings).start();

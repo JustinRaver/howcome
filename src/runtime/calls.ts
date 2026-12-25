@@ -427,7 +427,7 @@ export class Calls extends Literals {
     this.native = native;
     this.moved = 0;
     restoreAssertMessage(error, () => this.codeAt(frame.site));
-    if (this.thrownAt(error) <= frame.id) this.throws(frame.site, frame.decision, error, 0, frame.id);
+    if (this.thrownAt(error, true) <= frame.id) this.throws(frame.site, frame.decision, error, 0, frame.id);
   }
 
   private trustIn(shadow: Shadow, fn: object): Trust {
@@ -573,7 +573,7 @@ export class Calls extends Literals {
       return this.log.write(EventKind.Param, s, entry, this.setterOrigin, entry, position, value);
     }
     // An error that reaches a handler is dealt with.
-    const thrown = isObject(value) ? (shadowOf(value)?.thrown ?? 0) : 0;
+    const thrown = isObject(value) ? this.thrownAt(value) : 0;
     if (thrown) this.settleError(value);
     if (isObject(value) && !shadowOf(value)?.description) this.receive(value);
     return this.log.write(EventKind.ForeignParam, s, entry, entry, thrown, position, value);
@@ -647,8 +647,9 @@ export class Calls extends Literals {
     this.current = entry;
     this.pending = null;
     this.setterOrigin = 0;
+    const thrown = this.thrownAt(error, true);
     this.settleError(error);
-    return this.log.write(EventKind.Catch, s, d, this.thrownAt(error), 0, 0, error);
+    return this.log.write(EventKind.Catch, s, d, thrown, 0, 0, error);
   }
 
   // For models

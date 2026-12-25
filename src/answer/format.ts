@@ -173,6 +173,10 @@ export function nearest(wanted: string, names: Iterable<string>): string | null 
   return best;
 }
 
+/** Whether two names differ only in upper and lower case, or in one letter when they are not too short for that. */
+export const areNearlySame = (a: string, b: string): boolean =>
+  a.toLowerCase() === b.toLowerCase() || (Math.min(a.length, b.length) > 2 && editDistance(a, b, 2) < 2);
+
 /** Edits between two words, where swapping two neighbours counts as one. */
 function editDistance(a: string, b: string, limit: number): number {
   if (Math.abs(a.length - b.length) >= limit) return limit;

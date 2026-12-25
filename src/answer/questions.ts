@@ -1,10 +1,12 @@
 import { resolve } from 'node:path';
 import type { Node } from '../instrument/scope.js';
-import type { Failure, TraceFile } from '../trace/format.js';
+import type { TraceFile } from '../trace/format.js';
 import { SiteKind } from '../instrument/sites.js';
 import type { LeftAlone } from '../instrument/index.js';
 import { CallFlag, EventKind, Tag } from '../trace/kinds.js';
 import type { Trace } from '../trace/read.js';
+import type { HiddenFailure } from '../hooks/failures.js';
+import { engineOffset, EngineReasons } from './engine.js';
 import { Explainer } from './explain.js';
 import { nearest, oneLine, shorten } from './format.js';
 import { Graph } from './graph.js';
@@ -38,6 +40,12 @@ export interface ValueList {
   remarks: string[];
 }
 
+/** Why nothing is known about the place of an error. */
+const unknownPlace = ({ isHidden }: HiddenFailure): string =>
+  isHidden
+    ? 'was thrown at a place that is not known, because the program has its own Error.prepareStackTrace.'
+    : 'was thrown by code that is not recorded, so its cause is unknown.';
+
 /** A question that cannot be answered from the trace, with the reason. */
 export class NoAnswer extends Error {}
 
@@ -62,8 +70,9 @@ export class Investigation {
   constructor(readonly trace: Trace) {
     this.graph = new Graph(trace);
     this.notes = new Notes(this.graph);
-    this.explainer = new Explainer(this.graph, this.notes);
-    this.rows = new RowBuilder(this.graph, this.notes, this.explainer);
+    const reasons = new EngineReasons(this.graph);
+    this.explainer = new Explainer(this.graph, this.notes, reasons);
+    this.rows = new RowBuilder(this.graph, this.notes, this.explainer, reasons);
   }
 
   private remarks(): string[] {
@@ -93,14 +102,14 @@ export class Investigation {
     return this.trace.header.firstEvent > 1 ? ' that were kept' : '';
   }
 
-  failure(failure: Failure): Answer {
+  failure(failure: HiddenFailure): Answer {
     const { event, name, message } = failure;
     const error = { name, message };
     const known = event !== 0 && this.trace.has(event);
     const steps = known ? this.rows.rows([event], this.lines) : [];
     const summary = known
       ? `${name || 'The thrown value'}: ${message}`
-      : `${name}: ${message} was thrown by code that is not recorded, so its cause is unknown.`;
+      : `${name}: ${message} ${unknownPlace(failure)}`;
     const remarks = this.remarks();
     if (failure.kind === 'swallowed' && !/^Assertion/.test(name))
       remarks.unshift(
@@ -217,7 +226,9 @@ export class Investigation {
       case 'AwaitExpression':
         return [[node.argument, a]];
       case 'ThrowStatement':
-        return trace.kind(id) === EventKind.Throw ? [[node.argument, a]] : [];
+        return trace.kind(id) === EventKind.Throw && engineOffset(trace, id) === null
+          ? [[node.argument, a]]
+          : [];
       case 'SwitchStatement':
         return trace.kind(id) === EventKind.Branch ? [[node.discriminant, a]] : [];
       case 'ReturnStatement':

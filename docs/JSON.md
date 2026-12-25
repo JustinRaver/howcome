@@ -52,7 +52,7 @@ Each process numbers its events on its own. When an answer has a `process`, name
 | ---------- | -------------------------------------------------------------------------------- |
 | `start`    | was asked about                                                                  |
 | `move`     | gave the value unchanged (assignment, argument, return value)                    |
-| `operand`  | is an input of the calculation                                                   |
+| `operand`  | is an input of the calculation, or the declaration that an error is about        |
 | `access`   | gave the object or the key that was used to find the value                       |
 | `content`  | changed something inside an object that was used as a whole                      |
 | `decision` | is the condition, loop or call because of which the code ran                     |

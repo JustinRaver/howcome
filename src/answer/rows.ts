@@ -3,6 +3,7 @@ import type { Node } from '../instrument/scope.js';
 import { SiteKind } from '../instrument/sites.js';
 import type { TraceFile } from '../trace/format.js';
 import { EventKind, Tag, ThrowWay } from '../trace/kinds.js';
+import { engineOffset, type EngineReasons } from './engine.js';
 import { type Cause, type Explainer, inOrder, lineOf } from './explain.js';
 import { type Fact, say } from './facts.js';
 import { oneLine, shorten } from './format.js';
@@ -53,6 +54,7 @@ export class RowBuilder {
     private readonly graph: Graph,
     private readonly notes: Notes,
     private readonly explainer: Explainer,
+    private readonly engineReasons: EngineReasons,
     private readonly root = process.cwd(),
   ) {
     this.strands = new Strands(graph);
@@ -268,7 +270,9 @@ export class RowBuilder {
   }
 
   private factOf(cause: Cause): Fact {
-    const { id, edge } = cause;
+    const { id, edge, parent } = cause;
+    const { declaration } = this.engineReasons.of(parent?.id ?? 0);
+    if (declaration?.site === id) return declaration.fact;
     const root = this.rootFact(cause);
     if (id < 0 || edge?.mode !== 'run') return root ?? this.notes.fact(id);
     if (this.graph.trace.kind(id) === EventKind.Call) return this.notes.startFact(id);
@@ -282,6 +286,8 @@ export class RowBuilder {
     const { id, edge } = cause;
     const { trace } = this.graph;
     if (id < 0 || trace.kind(id) !== EventKind.Throw || this.graph.isOverflow(id)) return null;
+    if (engineOffset(trace, id) !== null)
+      return this.engineReasons.of(id).fact ?? (edge ? this.notes.fact(id) : NOTHING);
     const call = trace.b(id);
     if (call) {
       if (!trace.has(call)) return null;

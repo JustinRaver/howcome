@@ -436,11 +436,57 @@ export function sentences(seed) {
     },
   };
 
+  /** Errors that the language itself throws in the middle of the code, in one of several calls of a function. */
+  const engine = {
+    /** Hidden names cannot be used where the wrong one is. */
+    name: () => {
+      const id = ++count;
+      const isHidden = chance(0.3);
+      if (isHidden) line(`function around${id}() { const hidden${id} = 1; return hidden${id}; }`);
+      else line(`const total${id} = ${int(9)};`);
+      const wrong = isHidden ? `hiden${id}` : pick([`totl${id}`, `Total${id}`, `totak${id}`]);
+      failing((p) => `return ${wrong} + ${p};`);
+    },
+    constant: () => {
+      const name = fresh('fixed');
+      line(`const ${name} = ${int(9)};`);
+      failing((p) => pick([`${name} = ${p};`, `${name}++;`, `${name} += 2;`]));
+    },
+    early: () => {
+      const name = fresh('soon');
+      failing((p) => `const early = ${name} + ${p}; let ${name} = 2; return early;`);
+    },
+    class: () => {
+      const name = fresh('Kind');
+      line(`class ${name} { constructor() { this.a = 1; } }`);
+      failing(() => `return ${name}();`);
+    },
+  };
+  /** Calls a function several times, and only calls with a large number come to the code that throws. */
+  const failing = (code) => {
+    const name = fresh('f');
+    const least = int(6);
+    const isAsync = chance(0.3);
+    line(`${isAsync ? 'async ' : ''}function ${name}(p) {`);
+    if (isAsync && chance(0.5)) line('  await null;');
+    line(`  if (p > ${least}) {`);
+    line(`    ${code('p')}`);
+    line('  }');
+    line('  return p;');
+    line('}');
+    for (let i = 0; i < 3; i++) {
+      if (isAsync) line(`${name}(${int(9)}).catch((e) => e.message);`);
+      else caught(`${name}(${int(9)})`);
+    }
+  };
+
   for (const first of [make.object, make.nested, make.list, make.number, make.map]) first();
   const groups = [make, properties, properties, change, outside, outside, calls, calls, flow, flow, waiting];
   for (let i = 0; i < 22; i++) pick(Object.values(pick(groups)))();
   // These came later. With numbers of their own, the lines before stay the same for every seed.
   random = randomFrom(seed ^ 0x2545f491);
   for (let i = 0; i < 5; i++) pick([updates.shared, updates.shared, ...Object.values(lookups)])();
+  random = randomFrom(seed ^ 0x51ab07e3);
+  for (let i = 0; i < 2; i++) pick(Object.values(engine))();
   return lines.join('\n');
 }

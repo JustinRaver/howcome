@@ -5,17 +5,26 @@ import type { Failure } from '../trace/format.js';
 
 const MOST_FAILURES = 200;
 
+/** A failure with an unknown place, because the program has its own `Error.prepareStackTrace`. */
+export interface HiddenFailure extends Failure {
+  isHidden?: true;
+}
+
 /** Collects the errors that `howcome why` can explain. */
 export class Failures {
   private crash: Failure | null = null;
 
-  constructor(private readonly recorder: Recorder) {}
+  constructor(
+    private readonly recorder: Recorder,
+    /** Whether the places in stack traces cannot be read. */
+    private readonly isBlind: () => boolean = () => false,
+  ) {}
 
-  /** The program is about to die of this error. */
-  crashed(error: unknown): void {
+  /** The program is about to die of this error. `isFresh`: it was thrown just now. */
+  crashed(error: unknown, isFresh = false): void {
     this.recorder.noteOverflow(error);
     this.recorder.restoreMessage(error);
-    this.crash = describe(this.recorder.thrownAt(error), error, 'crash');
+    this.crash = this.describe(this.recorder.thrownAt(error, isFresh), error, 'crash');
   }
 
   /** The site of the `throw` statement that Node would show; 0 when it shows where the error was made. */
@@ -41,9 +50,14 @@ export class Failures {
         ? [...swallowed.filter(isAssertion), ...swallowed.filter((e) => !isAssertion(e)).reverse()]
         : [];
     return [
-      ...escaped.map(({ id, error }) => describe(id, error, 'escaped')),
-      ...inRunner.map(({ id, error }) => describe(id, error, 'swallowed')),
+      ...escaped.map(({ id, error }) => this.describe(id, error, 'escaped')),
+      ...inRunner.map(({ id, error }) => this.describe(id, error, 'swallowed')),
     ].slice(0, MOST_FAILURES);
+  }
+
+  private describe(event: number, error: unknown, kind: Failure['kind']): HiddenFailure {
+    const failure = describe(event, error, kind);
+    return event === 0 && this.isBlind() ? { ...failure, isHidden: true } : failure;
   }
 }
 

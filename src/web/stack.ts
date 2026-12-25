@@ -7,7 +7,7 @@ const errorText = Error.prototype.toString;
 /** The number of frames that Node shows. */
 const FRAMES = 10;
 
-interface Frame {
+export interface Frame {
   /** What stands in front of the position, for example `Array.map` or `async load`. */
   name: string;
   /** Null for code of the engine. */
@@ -48,13 +48,13 @@ function textFor(error: object, count: number, frame: (index: number) => Frame, 
   return text;
 }
 
-/** From now on stack traces show positions in the program. `onRead` gets every error whose stack is read. */
-export function showPositions(file: ProgramFile, onRead: (error: unknown) => void): void {
+/** From now on stack traces show positions in the program. `onRead` gets every error whose stack is read, with its frames. */
+export function showPositions(file: ProgramFile, onRead: (error: unknown, frames: Frame[]) => void): void {
   program = file;
   if (typeof holder.stackTraceLimit === 'number') holder.stackTraceLimit = RECORDED_FRAMES;
   holder.prepareStackTrace = (error, sites) => {
     isPrepared = true;
-    onRead(error);
+    onRead(error, sites.map(frameOf));
     return textFor(error, sites.length, (i) => frameOf(sites[i]!), file);
   };
   // Finds out whether the engine uses it.
@@ -81,12 +81,23 @@ const TOP_LEVEL = /^(module|global) code$/;
 export function stackOf(error: object): unknown {
   const { stack } = error as { stack?: unknown };
   if (typeof stack !== 'string' || program === null || isPrepared) return stack;
+  const frames = framesOf(stack);
+  return frames ? textFor(error, frames.length, (i) => frames[i]!, program) : stack;
+}
+
+/** The frames of an error in Firefox and Safari. */
+export function stackFrames({ stack }: Error): Frame[] {
+  return typeof stack === 'string' && !isPrepared ? (framesOf(stack) ?? []) : [];
+}
+
+/** Null for a text that a program has put there. */
+function framesOf(stack: string): Frame[] | null {
   const frames: Frame[] = [];
   const lines = stack.split('\n');
   for (let i = 0; i < lines.length; i++) {
     if (lines[i] === '') continue;
     const found = OTHER_FRAME.exec(lines[i]!);
-    if (!found) return stack;
+    if (!found) return null;
     const { 1: name = '', 2: url = '', 3: line, 4: column } = found;
     frames[frames.length] = {
       name: TOP_LEVEL.test(name) ? '' : name,
@@ -95,5 +106,5 @@ export function stackOf(error: object): unknown {
       column: Number(column),
     };
   }
-  return textFor(error, frames.length, (i) => frames[i]!, program);
+  return frames;
 }

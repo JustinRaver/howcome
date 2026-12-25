@@ -46,6 +46,12 @@ export type Fact =
   | { kind: 'branch'; how: BranchKind; value: string; isTrue: boolean; name: string }
   | { kind: 'throws'; value: string }
   | { kind: 'call threw'; text: string }
+  /** The engine found no variable of this name. `similar`: one that can be used there. */
+  | { kind: 'no variable'; name: string; similar: { name: string; line: number } | null }
+  /** For the declaration that an error of the engine is about. */
+  | { kind: 'constant'; name: string; role: BindingRole }
+  | { kind: 'too early'; name: string }
+  | { kind: 'is class'; name: string }
   | { kind: 'rejects'; text: string }
   | { kind: 'rejected' }
   | { kind: 'stack is full'; calls: number }
@@ -70,6 +76,9 @@ export type Fact =
   | { kind: 'started by'; name: string; args: string[] }
   /** A decision that kept some code from running, with what that code would have changed when that is certain. */
   | { kind: 'skipped'; decision: Fact; what: string | null };
+
+/** What makes it impossible to give a name another value. */
+export type BindingRole = 'const' | 'using' | 'import' | 'function' | 'class';
 
 /** Whether a call ended, as far as the recording tells. */
 export type Outcome = 'returned' | 'threw' | 'open';
@@ -113,6 +122,14 @@ export const MONTHS = [
   ...['August', 'September', 'October', 'November', 'December'],
 ];
 export const COMPARISONS = new Set(['===', '!==', '==', '!=', '<', '<=', '>', '>=', 'in', 'instanceof']);
+
+const CONSTANT_ROLES: Record<BindingRole, string> = {
+  const: 'a const',
+  using: 'declared with using',
+  import: 'imported, so only its own module can change it',
+  function: 'the name of the function itself',
+  class: 'the name of the class itself',
+};
 
 const shorten = (text: string, most: number): string =>
   text.length > most ? `${text.slice(0, Math.max(1, most - 1))}…` : text;
@@ -209,6 +226,16 @@ export function say(fact: Fact): string {
       return `throws ${fact.value}`;
     case 'call threw':
       return `${fact.text} threw`;
+    case 'no variable': {
+      const text = `there is no variable ${fact.name}`;
+      return fact.similar ? `${text}; ${fact.similar.name} is declared in line ${fact.similar.line}` : text;
+    }
+    case 'constant':
+      return `${fact.name} is ${CONSTANT_ROLES[fact.role]}`;
+    case 'too early':
+      return `${fact.name} gets its value only here`;
+    case 'is class':
+      return `${fact.name} is a class, which needs new`;
     case 'rejects':
       return `${fact.text} rejects the promise`;
     case 'rejected':
