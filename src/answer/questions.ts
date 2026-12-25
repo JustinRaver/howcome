@@ -57,6 +57,14 @@ export interface Location {
   column: number | null;
 }
 
+interface LineEvent {
+  id: number;
+  node: Node | undefined;
+  start: number;
+  size: number;
+  column: number;
+}
+
 const DEFAULT_LINES = 16;
 /** Four times what Node gives a program, in kilobytes; the main thread has 8 MB on Linux and macOS. */
 const ENOUGH_STACK = 3900;
@@ -200,12 +208,26 @@ export class Investigation {
     return same.length ? same : files.filter((f) => f.path.endsWith(`/${path}`));
   }
 
+  /** The same location at the start of the smallest expression with a value around a column. */
+  private atExpression(file: TraceFile, location: Location): Location {
+    const { line, column } = location;
+    if (column === null) return location;
+    const { length } = this.trace.lineText(file, line);
+    if (column > length) throw new NoAnswer(`Line ${line} has only ${length} characters.`);
+    const all = this.eventsOn(file, { ...location, column: null });
+    if (all.some((one) => one.column === column)) return location;
+    const isBehind = (offset: number): boolean => {
+      const place = this.trace.placeAt(file, offset);
+      return place.line > line || (place.line === line && place.column > column);
+    };
+    const around = all.filter(({ start, size }) => !isBehind(start) && isBehind(start + size));
+    const [smallest] = around.sort((x, y) => x.size - y.size);
+    return smallest ? { ...location, column: smallest.column } : location;
+  }
+
   /** Events on a line, with the code that they stand for. */
-  private eventsOn(
-    file: TraceFile,
-    location: Location,
-  ): { id: number; node: Node | undefined; start: number; size: number }[] {
-    const found: { id: number; node: Node | undefined; start: number; size: number }[] = [];
+  private eventsOn(file: TraceFile, location: Location): LineEvent[] {
+    const found: LineEvent[] = [];
     const source = this.graph.source(file);
     file.sites.forEach(([, start, end], i) => {
       const siteId = file.siteBase + i;
@@ -214,8 +236,9 @@ export class Investigation {
       const place = this.trace.placeAt(file, start);
       const at = place.line === location.line ? place : this.explainer.place(events[0]!);
       if (!at || at.line !== location.line) return;
-      if (location.column !== null && Math.abs(at.column - location.column) > 0) return;
-      for (const id of events) found.push({ id, node: source.node(siteId), start, size: end - start });
+      if (location.column !== null && at.column !== location.column) return;
+      for (const id of events)
+        found.push({ id, node: source.node(siteId), start, size: end - start, column: at.column });
     });
     return found;
   }
@@ -458,7 +481,8 @@ export class Investigation {
     return { question, summary, steps: this.rows.rows(roots, this.lines, moment), remarks: this.remarks() };
   }
 
-  at(file: TraceFile, location: Location, expression: string | null): Answer {
+  at(file: TraceFile, given: Location, expression: string | null): Answer {
+    const location = this.atExpression(file, given);
     const origins = this.occurrences(file, location, expression);
     const asked = expression ?? this.mainTarget(file, location);
     const question = `why ${location.path}:${location.line}${expression ? ` ${expression}` : ''}`;
@@ -495,7 +519,8 @@ export class Investigation {
 
   private hasResult = (id: number): boolean => this.trace.value(id)?.tag !== Tag.Open;
 
-  values(file: TraceFile, location: Location, expression: string | null, most: number): ValueList {
+  values(file: TraceFile, given: Location, expression: string | null, most: number): ValueList {
+    const location = this.atExpression(file, given);
     const found = expression === null ? this.computed(file, location) : [];
     const all = found.length ? found : this.occurrences(file, location, expression);
     const had = all.filter(({ isAttempt }) => !isAttempt);
@@ -536,11 +561,13 @@ export class Investigation {
   }
 
   hasValues(file: TraceFile, location: Location, expression: string | null): boolean {
-    return this.occurrences(file, location, expression).length > 0;
+    return this.occurrences(file, this.atExpression(file, location), expression).length > 0;
   }
 
   hasEvents(file: TraceFile, location: Location): boolean {
-    return this.eventsOn(file, location).some(({ id }) => this.trace.kind(id) !== EventKind.Entry);
+    return this.eventsOn(file, this.atExpression(file, location)).some(
+      ({ id }) => this.trace.kind(id) !== EventKind.Entry,
+    );
   }
 
   /** How near a file came to a line that it did not run: 0 when not even the function around it was called. */
@@ -562,8 +589,12 @@ export class Investigation {
     });
     const reached = this.reach(file).at(line);
     switch (reached.kind) {
-      case 'empty':
+      case 'empty': {
+        const { length } = (file.original?.source ?? file.source).replace(/\n$/, '').split('\n');
+        if (line > length)
+          throw new NoAnswer(`${location.path} has only ${length} line${length === 1 ? '' : 's'}.`);
         throw new NoAnswer(`Line ${line} has no code of its own that runs.`);
+      }
       case 'unrecorded':
         throw new NoAnswer(`Nothing is known about line ${line}: ${this.leftAloneText(file, reached.part)}.`);
       case 'function':

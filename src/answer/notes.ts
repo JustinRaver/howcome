@@ -451,6 +451,14 @@ export class Notes {
     return isUnwrapped ? text.replace(/\??\.(call|apply)$/, '') : text;
   }
 
+  /** The callee as in the source where the engine would write `(intermediate value).values`. */
+  private shownCallee(id: number): string {
+    const callee = this.calleeOf(id);
+    const node = this.graph.node(id);
+    const isMethod = node?.type === 'CallExpression' && node.callee.type === 'MemberExpression';
+    return isMethod && callee.startsWith('(intermediate value)') ? this.textOf(id, node.callee, 36) : callee;
+  }
+
   /** Name of a function that a builtin calls, as far as it has one. */
   private functionName(id: number): string {
     const { trace } = this.graph;
@@ -465,7 +473,7 @@ export class Notes {
     const parts = this.graph.arguments(id).map((origin) => this.format.origin(origin, id - 1, 28));
     const callee = this.graph.isCallback(id)
       ? this.functionName(id) || 'the function'
-      : shorten(this.calleeOf(id), 36);
+      : shorten(this.shownCallee(id), 36);
     return `${callee}(${shorten(parts.join(', '), most)})`;
   }
 
@@ -573,7 +581,7 @@ export class Notes {
       if (callbacks.length > 0) return this.searchFact(method, callbacks, value);
     }
     if (!isOpen && value.startsWith(`${callee}: `)) return { kind: 'creates', value };
-    const text = this.receiverText(id, callee, method);
+    const text = this.receiverText(id, method);
     const hint = isBuiltin && !isOpen ? this.hint(id, callee, method, isNew) : null;
     return { kind: 'native call', text, value, isNew, outcome, hint };
   }
@@ -670,7 +678,7 @@ export class Notes {
   }
 
   /** A builtin call with values: `"EU".toLowerCase()`, `Math.max(1, 2)`. */
-  private receiverText(id: number, callee: string, method: string): string {
+  private receiverText(id: number, method: string): string {
     const full = this.callText(id);
     const receiver = this.graph.receiver(id);
     const value = receiver && this.graph.trace.value(receiver);
@@ -679,7 +687,7 @@ export class Notes {
       const kind = this.graph.objects.stateAt(value.payload, id).kind;
       if (kind !== ObjectKind.Array && kind !== ObjectKind.Date) return full;
     }
-    return `${this.format.value(value, id - 1, 30)}.${method}${full.slice(shorten(callee, 36).length)}`;
+    return `${this.format.value(value, id - 1, 30)}.${method}${full.slice(shorten(this.shownCallee(id), 36).length)}`;
   }
 
   /** Why a search found what it found: the comparison inside the callback, for each element. */

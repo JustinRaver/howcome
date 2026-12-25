@@ -193,7 +193,8 @@ export class Overlooked {
     return { first, end };
   }
 
-  private ends: Map<number, number[]> | null = null;
+  /** Object → the first event at which it had no more elements. */
+  private ends: Map<number, number> | null = null;
   /** A generator or an iterator gives its elements only once. */
   private usedUp({ id, file }: Cause): Fact | null {
     const { trace } = this.graph;
@@ -204,10 +205,10 @@ export class Overlooked {
       this.ends = new Map();
       for (let at = trace.first; at < trace.end; at++) {
         const from = trace.kind(at) === EventKind.ItemsEnd ? this.graph.objectId(trace.a(at)) : 0;
-        if (from) this.ends.set(from, [...(this.ends.get(from) ?? []), at]);
+        if (from && !this.ends.has(from)) this.ends.set(from, at);
       }
     }
-    const [first = id] = this.ends.get(object) ?? [];
+    const first = this.ends.get(object) ?? id;
     const place = first < id ? this.where(first, file) : null;
     return place ? { kind: 'used up', place } : null;
   }

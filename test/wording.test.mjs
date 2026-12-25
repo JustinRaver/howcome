@@ -64,3 +64,29 @@ for (let i = 0; i < 300000; i++) n += i;`;
   assert.match(stderr, /Error: early\n\nThe events that led to this error were dropped\./);
   assert.doesNotMatch(stderr, /not recorded/);
 });
+
+test('places that do not exist, and places inside of an expression', (t) => {
+  const folder = temporaryFolder(t, { 'main.js': `const o = { a: { b: 1 } };\nconst v = o.a.b + 1;\n` });
+  howcome(folder, '--quiet', 'node', 'main.js');
+  const asked = (...args) => {
+    const { stdout, stderr } = howcome(folder, ...args);
+    return stdout + stderr;
+  };
+  assert.match(asked('why', '--process', '9'), /The last run had only 1 process\./);
+  assert.match(asked('why-not', 'main.js:9'), /main\.js has only 2 lines\./);
+  assert.match(asked('why', 'main.js:2:99'), /Line 2 has only 20 characters\./);
+  assert.match(asked('why', 'main.js:2:15'), /o\.a\.b is 1/);
+  assert.match(asked('why', 'main.js:2:13'), /o\.a is \{ b: 1 \}/);
+});
+
+test('a changed object is not shown with its old contents', (t) => {
+  const { why } = asking(t, `const o = { p: { x: 1 } };\no.p.x = 2;\nconst v = o.p.x;`);
+  const answer = why('main.js:3');
+  assert.match(answer, /o\.p\.x becomes 2/);
+  assert.doesNotMatch(answer, /o\.p is \{ x: 1 \}/);
+});
+
+test('a method of a new object is told as it is written', (t) => {
+  const { why } = asking(t, `const v = new Map([[1, 2]]).get(1);`);
+  assert.match(why('main.js:1'), /new Map\(\[\[1, 2\]\]\)\.get\(1\) gave 2/);
+});

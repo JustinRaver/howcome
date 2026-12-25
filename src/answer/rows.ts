@@ -174,6 +174,7 @@ export class RowBuilder {
       if (i < MOST_COMPARED) for (const fact of this.overlooked.facts(cause, moment)) tell(cause, fact);
       // `reject(error)` is told as the end of the promise; what the call itself returned does not matter.
       if (rejecting.has(id)) continue;
+      if (this.isWrittenTo(id, here)) continue;
       if (cause.isAdded || this.isRedundant(id, here) || this.tellsMessage(id, causes)) continue;
       // A call that is on the line for its value and as the caller of another line is told once.
       if (
@@ -264,6 +265,14 @@ export class RowBuilder {
     const { trace } = this.graph;
     if (id <= 0 || trace.kind(id) !== EventKind.NativeCall || trace.value(id)?.tag === Tag.Open) return false;
     return !this.graph.isCallback(id) && /^console\.\w+$/.test(trace.extra(id).t ?? '');
+  }
+
+  /** The object of `user.prefs.theme = 'dark'` was read before the change, and its old contents would contradict it. */
+  private isWrittenTo(id: number, here: Set<number>): boolean {
+    const { trace } = this.graph;
+    if (id <= 0 || (trace.kind(id) !== EventKind.Read && trace.kind(id) !== EventKind.ReadComputed))
+      return false;
+    return [...here].some((other) => trace.kind(other) === EventKind.Write && trace.a(other) === id);
   }
 
   /** Whether another event on the same line already tells the same. */
