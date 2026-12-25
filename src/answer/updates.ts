@@ -2,6 +2,7 @@ import type { Binding, Node } from '../instrument/scope.js';
 import type { TraceFile } from '../trace/format.js';
 import { EventKind } from '../trace/kinds.js';
 import { type Graph, lastBefore } from './graph.js';
+import { Ways } from './ways.js';
 
 /** An assignment that threw away a newer value, because it was calculated from an older one. */
 export interface StaleUpdate {
@@ -21,7 +22,6 @@ interface Version {
 const MOST_VISITED = 500;
 /** So many stores of other calls with a variable of the same name are passed over. */
 const MOST_PASSED = 50;
-const ENTERS = new Set<EventKind>([EventKind.Call, EventKind.Entry]);
 /** `count++` and `total += price` have no other event when the target is a variable. */
 const ASSIGNS = new Set<EventKind>([EventKind.Assign, EventKind.Operation, EventKind.Pick]);
 const STORES = new Set<EventKind>([
@@ -60,10 +60,7 @@ export class Updates {
 
   /** The recorded call that an event belongs to; 0 for the code of a file. */
   private callOf(id: number): number {
-    const { trace } = this.graph;
-    let at = trace.decision(id);
-    while (at > 0 && trace.has(at) && !ENTERS.has(trace.kind(at))) at = trace.decision(at);
-    return at;
+    return this.graph.callAround(this.graph.trace.decision(id));
   }
 
   private propertyVersion(id: number): Version | null {
@@ -176,12 +173,17 @@ export class Updates {
     return older;
   }
 
+  private readonly insideOf = new Map<number, Ways<boolean>>();
+
   /** Whether an event ran in a call, or in one that this call made. The code of a file only counts itself. */
   private isInside(id: number, call: number): boolean {
-    const { trace } = this.graph;
     if (call <= 0) return this.callOf(id) === call;
-    let at = id;
-    while (at > call && trace.has(at)) at = trace.decision(at);
-    return at === call;
+    let ways = this.insideOf.get(call);
+    if (!ways) {
+      const isCall = (at: number): boolean => at === call;
+      ways = new Ways(this.graph.trace, (at) => (at <= call ? isCall(at) : undefined), isCall);
+      this.insideOf.set(call, ways);
+    }
+    return ways.from(id);
   }
 }
