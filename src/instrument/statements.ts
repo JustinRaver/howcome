@@ -208,12 +208,12 @@ function iteration(g: Generator, node: acorn.ForInStatement | acorn.ForOfStateme
   const s = g.site(isIn ? SiteKind.ForIn : SiteKind.ForOf, node);
   let head: string;
   let value: Code;
-  let start: string;
+  let round: string;
   if (isIn) {
     const object = g.fn.temporary();
     const origin = g.fn.temporary();
     head = `const ${item} in (${object}=${right.c},${origin}=${right.o},${h}.keysOf(${s},${g.decision},${object},${origin}))`;
-    start = `${d}=${h}.eachKey(${s},${g.decision},${item},${origin});`;
+    round = `${h}.eachKey(${s},${g.decision},${item},${origin})`;
     value = { c: item, o: d };
   } else {
     const text = JSON.stringify(printLikeV8(node.right));
@@ -222,11 +222,11 @@ function iteration(g: Generator, node: acorn.ForInStatement | acorn.ForOfStateme
       const origin = g.fn.temporary();
       const items = `${h}.eachAsync(${s},${g.decision},${list}=${right.c},${origin}=${right.o},${text})`;
       head = `const ${item} of ${items}`;
-      start = `${d}=${h}.asyncItem(${s},${g.decision},${list},${origin},${item});`;
+      round = `${h}.asyncItem(${s},${g.decision},${list},${origin},${item})`;
       value = { c: item, o: d };
     } else {
       head = `const ${item} of ${h}.each(${s},${g.decision},${g.operands(right)},${text})`;
-      start = `${d}=${item}.o;`;
+      round = `${item}.o`;
       value = { c: `${item}.v`, o: d };
     }
   }
@@ -248,6 +248,8 @@ function iteration(g: Generator, node: acorn.ForInStatement | acorn.ForOfStateme
     }
     return `${left.kind} ${asDeclarators(g, patternSteps(g, id, value, 'declare', null))};`;
   });
+  // The next round only starts because this one did not end the loop.
+  const start = `${d}=${g.canEndLoop(node.body) ? `${h}.roundAfter(${round},${d})` : round};`;
   const body = g.under(d, () => statement(g, node.body));
   const loopCode = `${labels}for${isAwait ? ' await' : ''}(${head}){${start}${bind}{${body}}}`;
   return `{${d}=${g.decision};${loopCode}${rejoin(g, node, d)}}`;

@@ -50,8 +50,9 @@ with `--include <package>`.
 
 - Values are followed inside one process. A value that travels through a socket, a file or a child process starts anew.
 - Test runners that load code through their own module system in `vm` (Jest, Vitest) run, but are not recorded.
-- Files that use direct `eval` or `with` are not recorded; answers name them.
+- Functions that use direct `eval` or `with` are not recorded; answers name them.
 - A statement that is missing from the source cannot be shown. The answer leads to the code around it.
+- Recording is expensive. It is meant for a failing test or a script, not for production.
 
 More in [docs/DESIGN.md](docs/DESIGN.md), which also explains how it works.
 

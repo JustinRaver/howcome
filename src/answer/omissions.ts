@@ -26,14 +26,12 @@ const MOST_OMISSIONS = 40;
 
 const ENTERS = new Set<EventKind>([EventKind.Call, EventKind.Entry]);
 const STORES = new Set<EventKind>([
-  ...[
-    EventKind.Assign,
-    EventKind.Param,
-    EventKind.Write,
-    EventKind.Create,
-    EventKind.Call,
-    EventKind.NativeCall,
-  ],
+  EventKind.Assign,
+  EventKind.Param,
+  EventKind.Write,
+  EventKind.Create,
+  EventKind.Call,
+  EventKind.NativeCall,
 ]);
 const DECIDES = new Set<SiteKind>([
   SiteKind.If,
@@ -130,6 +128,8 @@ export class Omissions {
     return this.skipped(sites, since, use, (part, of) => of.changes(part).properties.has(key));
   }
 
+  /** The first event with each object, usually the one that made it. */
+  private readonly firstUse = new Map<number, number>();
   private holdersOf: Map<number, Set<number>> | null = null;
   /** The variables and properties that an object was stored in during the run. */
   private holders(object: number): Set<Binding | string> {
@@ -140,6 +140,9 @@ export class Omissions {
         if (!STORES.has(trace.kind(id))) continue;
         const value = trace.value(id);
         if (value?.tag !== Tag.Object) continue;
+        // The number of a call is older than the object that it returned.
+        const isNew = trace.kind(id) !== EventKind.Call && !this.firstUse.has(value.payload);
+        if (isNew) this.firstUse.set(value.payload, id);
         const sites = this.holdersOf.get(value.payload);
         if (sites) sites.add(trace.siteId(id));
         else this.holdersOf.set(value.payload, new Set([trace.siteId(id)]));
@@ -162,13 +165,13 @@ export class Omissions {
 
   /** Decisions that kept something from being added to or removed from an object. */
   ofContents(object: number, moment: number): number[] {
-    const [creation] = this.graph.objects.changesOf(object);
-    if (!creation || this.graph.trace.kind(creation) !== EventKind.Create) return [];
     const { byHolder } = this.branchIndex();
     const found = new Set<number>();
-    for (const holder of this.holders(object)) {
+    const holders = this.holders(object);
+    const start = this.firstUse.get(object) ?? moment;
+    for (const holder of holders) {
       const changesIt = (part: Node, of: SourceFile): boolean => of.changes(part).contents.has(holder);
-      for (const id of this.skipped(byHolder.get(holder), creation, moment, changesIt)) found.add(id);
+      for (const id of this.skipped(byHolder.get(holder), start, moment, changesIt)) found.add(id);
     }
     return [...found];
   }

@@ -9,7 +9,7 @@ const here = fileURLToPath(new URL('.', import.meta.url));
 const project = join(here, '..', '..');
 const cache = join(project, 'bench', '.cache');
 const suite = join(cache, 'test262');
-const REVISION = 'main';
+const REVISION = '3bdf15a6e251c469fea90cc613486b84272785a7';
 
 const FOLDERS = [
   'language',
@@ -34,17 +34,11 @@ const verbose = args.includes('--verbose');
 const filter = args.find((a) => !a.startsWith('--')) ?? '';
 
 if (!existsSync(suite)) {
-  mkdirSync(cache, { recursive: true });
-  execFileSync('git', [
-    'clone',
-    '-q',
-    '--depth',
-    '1',
-    '-b',
-    REVISION,
-    'https://github.com/tc39/test262.git',
-    suite,
-  ]);
+  const git = (...command) => execFileSync('git', ['-C', suite, ...command]);
+  mkdirSync(suite, { recursive: true });
+  git('init', '-q');
+  git('fetch', '-q', '--depth', '1', 'https://github.com/tc39/test262.git', REVISION);
+  git('checkout', '-q', 'FETCH_HEAD');
 }
 // The recorder has to run inside the realm of each test, so it is compiled to plain scripts.
 const tsc = join(project, 'node_modules', '.bin', 'tsc');
@@ -114,5 +108,5 @@ if (verbose)
 console.log(
   `${totals.files} files, ${totals.runs} runs (strict and sloppy count separately), ${totals.passBefore} pass without howcome`,
 );
-console.log(`${totals.notRecorded} runs contain eval or with and are left alone`);
+console.log(`${totals.notRecorded} runs contain eval or with, and the code around it is left alone`);
 console.log(`${totals.changed.length} runs change their result`);

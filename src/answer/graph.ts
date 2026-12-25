@@ -195,9 +195,16 @@ export class Graph {
       case EventKind.NativeCall:
         this.collectNativeCall(id, mode, add);
         break;
-      case EventKind.Create:
+      case EventKind.Create: {
         add(a, 'operand');
+        // How many elements a spread gave follows the elements themselves in the list.
+        const at = trace.c(id) + 2 + 2 * trace.list(trace.c(id), 1);
+        for (let i = 0; i < b; i++) {
+          add(trace.list(at, i), 'operand', 'object');
+          this.addStructure(trace.list(at, i), id, add);
+        }
         break;
+      }
       case EventKind.Throw:
         add(a, b ? 'operand' : 'move');
         if (this.isOverflow(id)) {

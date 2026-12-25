@@ -35,10 +35,11 @@ function recorderIn(context) {
   const { Recorder } = load('./runtime/recorder.js');
   const recorder = new Recorder(4);
   const texts = [];
-  load('./runtime/function-text.js').restoreFunctionText(recorder, (site) => {
+  recorder.codeAt = (site) => {
     const { source, base, sites } = texts.findLast((t) => t.base <= site);
     return source.slice(sites[site - base][1], sites[site - base][2]);
-  });
+  };
+  load('./runtime/function-text.js').restoreFunctionText(recorder);
   return { recorder, texts };
 }
 
@@ -109,6 +110,7 @@ function rewrite(realm, path, source, goal) {
     siteBase: base,
     withoutHeader: true,
   });
+  if (result.leftAlone.length) realm.leftAlone = true;
   for (const site of result.sites) recorder.sites.push(site);
   recorder.addModule(path, result.links);
   recorder.resolve = (specifier, parent) => join(dirname(parent), specifier);

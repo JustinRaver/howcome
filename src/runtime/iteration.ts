@@ -248,11 +248,13 @@ export class Iteration extends Calls {
         return new Spread(
           values,
           values.map(() => shadow.base || origin),
+          origin,
         );
       return new Spread(
         // Holes become undefined, as with every iteration.
         Array.from(values),
         Array.from(values, (one, i) => this.elementOrigin(shadow, i, one, s, d) || origin),
+        origin,
       );
     }
     const values: unknown[] = [];
@@ -261,7 +263,13 @@ export class Iteration extends Calls {
       values.push(one.v);
       origins.push(one.o);
     }
-    return new Spread(values, origins);
+    return new Spread(values, origins, this.lastEnd);
+  }
+
+  /** A round of a loop that the round before could have ended by the decision `before`. */
+  roundAfter(round: number, before: number): number {
+    this.log.setDecision(round, before);
+    return round;
   }
 
   // for…in and for await

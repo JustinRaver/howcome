@@ -153,6 +153,11 @@ export class Log {
     return this.chunkOf(id)?.decision[id & CHUNK_MASK] ?? 0;
   }
 
+  setDecision(id: number, decision: number): void {
+    const chunk = this.chunkOf(id);
+    if (chunk) chunk.decision[id & CHUNK_MASK] = decision;
+  }
+
   kindOf(id: number): EventKind | undefined {
     return this.chunkOf(id)?.kind[id & CHUNK_MASK] as EventKind | undefined;
   }

@@ -197,6 +197,11 @@ export class Generator {
     return `${this.prefix}this`;
   }
 
+  /** Whether the body of a loop can end the loop, so that a later round depends on what the earlier ones decided. */
+  canEndLoop(body: Node): boolean {
+    return this.canJump(body) && escapes(body, false, false, [], true);
+  }
+
   private readonly jumps = new Map<Node, boolean>();
 
   /** Whether running `node` can leave it other than by reaching its end (without counting exceptions). */
@@ -220,7 +225,13 @@ export function literalValue(node: acorn.Literal): LiteralValue {
 /** A character of the private use area: it cannot be part of a token outside strings, and files with it are skipped. */
 export const MARK = '\uE0F7';
 
-function escapes(node: Node, inLoop: boolean, inSwitch: boolean, labels: readonly string[]): boolean {
+function escapes(
+  node: Node,
+  inLoop: boolean,
+  inSwitch: boolean,
+  labels: readonly string[],
+  exceptContinue = false,
+): boolean {
   switch (node.type) {
     case 'ReturnStatement':
     case 'ThrowStatement':
@@ -228,23 +239,26 @@ function escapes(node: Node, inLoop: boolean, inSwitch: boolean, labels: readonl
     case 'BreakStatement':
       return node.label ? !labels.includes(node.label.name) : !inLoop && !inSwitch;
     case 'ContinueStatement':
-      return node.label ? !labels.includes(node.label.name) : !inLoop;
+      return node.label ? !labels.includes(node.label.name) : !inLoop && !exceptContinue;
     case 'LabeledStatement':
-      return escapes(node.body, inLoop, inSwitch, [...labels, node.label.name]);
+      return escapes(node.body, inLoop, inSwitch, [...labels, node.label.name], exceptContinue);
     case 'ForStatement':
     case 'ForInStatement':
     case 'ForOfStatement':
     case 'WhileStatement':
     case 'DoWhileStatement':
-      return escapes(node.body, true, inSwitch, labels);
+      return escapes(node.body, true, inSwitch, labels, exceptContinue);
     case 'SwitchStatement':
-      return node.cases.some((c) => c.consequent.some((s) => escapes(s, inLoop, true, labels)));
+      return node.cases.some((c) =>
+        c.consequent.some((s) => escapes(s, inLoop, true, labels, exceptContinue)),
+      );
     case 'ExpressionStatement':
     case 'VariableDeclaration':
     case 'ClassDeclaration':
       return false;
   }
   if (isFunction(node) || /Expression$/.test(node.type)) return false;
-  for (const child of children(node)) if (escapes(child, inLoop, inSwitch, labels)) return true;
+  for (const child of children(node))
+    if (escapes(child, inLoop, inSwitch, labels, exceptContinue)) return true;
   return false;
 }

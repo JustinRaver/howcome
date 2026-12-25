@@ -428,30 +428,42 @@ export class Properties extends Operations {
       return array;
     }
     const elements: (number | undefined)[] = [];
+    const ends: number[] = [];
     let next = 0;
     for (const origin of layout) {
       if (origin !== 0) elements.push(origin ?? undefined);
       else {
         const item = dynamic[next++];
         if (typeof item === 'number') elements.push(item);
-        else for (const one of (item as SpreadValues).origins) elements.push(one);
+        else {
+          const { origins, end } = item as SpreadValues;
+          for (const one of origins) elements.push(one);
+          ends.push(end);
+        }
       }
     }
-    return this.created(s, d, array, elements);
+    return this.created(s, d, array, elements, ends);
   }
 
-  /** A new array whose elements have known origins. */
-  created(s: number, d: number, array: unknown[], elements: (number | undefined)[]): unknown[] {
+  /** A new array whose elements have known origins. `ends` decided how many there are. */
+  private created(
+    s: number,
+    d: number,
+    array: unknown[],
+    elements: (number | undefined)[],
+    ends: number[],
+  ): unknown[] {
     const shadow = this.heap.shadow(array);
     shadow.elements = elements;
     const pairs: number[] = [];
     elements.forEach((origin, i) => pairs.push(-(i + 1), origin ?? 0));
+    for (let i = 0; i < ends.length; i++) pairs.push(ends[i]!);
     this.o = this.log.write(
       EventKind.Create,
       s,
       d,
       0,
-      0,
+      ends.length,
       this.list([shadow.id, elements.length], pairs),
       array,
     );
@@ -513,4 +525,5 @@ export class Properties extends Operations {
 export interface SpreadValues {
   values: unknown[];
   origins: (number | undefined)[];
+  end: number;
 }

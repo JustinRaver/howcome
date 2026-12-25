@@ -450,5 +450,7 @@ export class Spread implements SpreadValues {
   constructor(
     readonly values: unknown[],
     readonly origins: (number | undefined)[],
+    /** What decided how many values there are. */
+    readonly end: number,
   ) {}
 }
