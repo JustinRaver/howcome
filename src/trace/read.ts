@@ -44,7 +44,7 @@ export class Trace {
     classNames: Int32Array;
     starts: Int32Array;
     counts: Int32Array;
-    sizes: Int32Array;
+    sizes: Uint32Array;
     keys: Int32Array;
     tags: Uint8Array;
     values: Float64Array;
@@ -58,6 +58,8 @@ export class Trace {
     this.header = readHeader(name, data);
     const section = (name: SectionName) => this.header.sections.find((s) => s.name === name)!;
     const int32 = (name: SectionName) => new Int32Array(data, section(name).offset, section(name).length / 4);
+    const uint32 = (name: SectionName) =>
+      new Uint32Array(data, section(name).offset, section(name).length / 4);
     const uint8 = (name: SectionName) => new Uint8Array(data, section(name).offset, section(name).length);
     const float64 = (name: SectionName) =>
       new Float64Array(data, section(name).offset, section(name).length / 8);
@@ -75,7 +77,7 @@ export class Trace {
       classNames: int32('heap.classNames'),
       starts: int32('heap.starts'),
       counts: int32('heap.counts'),
-      sizes: int32('heap.sizes'),
+      sizes: uint32('heap.sizes'),
       keys: int32('heap.keys'),
       tags: uint8('heap.tags'),
       values: float64('heap.values'),

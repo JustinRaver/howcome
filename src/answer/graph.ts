@@ -488,7 +488,7 @@ export class Graph {
         if (change <= moment) add(change, 'content', 'run');
       for (const { to, skips } of this.omissions.ofContents(object, moment))
         add(to, 'omission', 'run', skips);
-      for (const slot of [...state.elements, ...state.named.values(), ...state.entries]) {
+      for (const slot of [...state.elements.known(), ...state.named.values(), ...state.entries]) {
         if (!slot || ++count > MOST_CONTENTS) continue;
         add(slot.origin, 'content');
         if (slot.value?.tag === Tag.Object) seen.add(slot.value.payload);

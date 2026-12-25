@@ -1,7 +1,8 @@
-import { List } from './safe.js';
+import { List, sparsePositions } from './safe.js';
 import type { Trust } from './trust.js';
 
 const { create } = Object;
+const { min } = Math;
 
 /** Origins of the named properties of an object. No prototype, so every key is safe. */
 export type Slots = Record<PropertyKey, number>;
@@ -25,10 +26,12 @@ export class Origins {
   }
 
   set(position: number, origin: number): void {
+    if (position > LONGEST_QUEUE && this.start > 0) this.move(0);
     this.list[this.start + position] = origin;
   }
 
   resize(length: number): void {
+    if (length > LONGEST_QUEUE && this.start > 0) this.move(0);
     this.list.length = this.start + length;
   }
 
@@ -36,7 +39,9 @@ export class Origins {
   replace(at: number, removed: number, added: readonly number[]): void {
     const { length } = this;
     const by = added.length - removed;
-    if (by < 0 && at === 0) {
+    const isLong = length > LONGEST_QUEUE;
+    if (isLong && by !== 0 && at + removed < length) this.moveFew(at + removed, by);
+    else if (by < 0 && at === 0) {
       this.start -= by;
       if (this.start > SPARE && this.start > this.length) this.move(0);
     } else if (by > 0 && at === 0 && length > 0) {
@@ -56,13 +61,38 @@ export class Origins {
 
   /** Puts the first element at `start`. */
   private move(start: number): void {
-    const list = new List<number | undefined>(start);
-    for (let i = 0; i < this.length; i++) list[start + i] = this.list[this.start + i];
+    const list = new List<number | undefined>();
+    const positions = sparsePositions(this.list);
+    const { length } = this;
+    list.length = start;
+    const count = positions ? positions.length : this.list.length;
+    for (let i = positions ? 0 : this.start; i < count; i++) {
+      const position = positions ? positions[i]! : i;
+      if (position >= this.start) list[position - this.start + start] = this.list[position];
+    }
+    list.length = start + length;
     this.list = list;
     this.start = start;
   }
+
+  /** Moves the origins from a position on, when only few of the elements exist. */
+  private moveFew(from: number, by: number): void {
+    const list = new List<number | undefined>();
+    const { length } = this;
+    const positions = sparsePositions(this.list);
+    const count = positions ? positions.length : length;
+    for (let i = 0; i < count; i++) {
+      const position = positions ? positions[i]! : i;
+      if (position < from + min(by, 0)) list[position] = this.list[position];
+      else if (position >= from) list[position + by] = this.list[position];
+    }
+    list.length = length + by;
+    this.list = list;
+  }
 }
 const SPARE = 1000;
+/** Longer arrays mostly consist of holes. A list cannot be longer than an array, so there is no room for `start`. */
+const LONGEST_QUEUE = 2 ** 25;
 
 /** Where the result of a promise, or the values handed out by a generator, come from. */
 export interface Cell {

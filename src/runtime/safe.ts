@@ -1,5 +1,6 @@
 const { hasOwn, setPrototypeOf } = Object;
 const { apply, defineProperty, getOwnPropertyDescriptor, getPrototypeOf, ownKeys } = Reflect;
+const { floor } = Math;
 type AnyClass = new (...args: never[]) => object;
 
 /**
@@ -43,6 +44,35 @@ export function joined<T>(first: ArrayLike<T>, second: ArrayLike<T>): T[] {
   const list = listOf(first);
   for (let i = 0; i < second.length; i++) list[list.length] = second[i]!;
   return list;
+}
+
+/** Longer arrays can have far fewer elements than their length tells, and then only those are visited. */
+const LONG = 100_000;
+const SAMPLES = 64;
+
+/** The positions of the elements of a long array that mostly consists of holes; null for all other arrays. */
+export function sparsePositions(list: object & ArrayLike<unknown>): number[] | null {
+  const { length } = list;
+  if (length <= LONG) return null;
+  let found = 0;
+  for (let i = 0; i < SAMPLES; i++) if (hasOwn(list, floor((i * length) / SAMPLES))) found++;
+  if (found > SAMPLES / 4) return null;
+  // Positions come first, in ascending order.
+  const keys = ownKeys(list);
+  const positions = new List<number>();
+  for (let i = 0; i < keys.length; i++) {
+    const position = +(keys[i] as string);
+    if (!(position < length)) break;
+    positions[i] = position;
+  }
+  return positions;
+}
+
+/** Calls `visit` with the position of every element, and also with those of holes when there are few of them. */
+export function eachPosition(list: object & ArrayLike<unknown>, visit: (position: number) => void): void {
+  const positions = sparsePositions(list);
+  const count = positions ? positions.length : list.length;
+  for (let i = 0; i < count; i++) visit(positions ? positions[i]! : i);
 }
 
 /** The value of an own property; undefined when there is none, or a getter that would run. */

@@ -1,5 +1,6 @@
 import { EventKind, ObjectKind, Tag } from '../trace/kinds.js';
 import type { EncodedValue, Trace } from '../trace/read.js';
+import type { Elements } from './elements.js';
 import { Groups } from './groups.js';
 import { Timeline } from './timeline.js';
 
@@ -19,8 +20,7 @@ export interface Entry extends Slot {
 export interface ObjectState {
   kind: ObjectKind;
   className: string;
-  /** Array elements by position: null is a hole, undefined an element that was not kept. */
-  elements: (Slot | null | undefined)[];
+  elements: Elements;
   named: Map<string, Slot>;
   entries: Entry[];
   /** Length or number of properties when that is more than what is known; NaN when it is not known. */

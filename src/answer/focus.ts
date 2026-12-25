@@ -124,7 +124,13 @@ function fromBuiltin(graph: Graph, id: number, text: string, focus: Focus): Part
     const pieces: Piece[] = [];
     for (let i = 0; i < elements.length; i++) {
       if (i > 0) pieces.push({ origin: first, text: separator });
-      const slot = elements[i];
+      const end = elements.endOfGap(i);
+      if (end > i) {
+        pieces.push({ origin: first, text: separator.repeat(end - i - 1) });
+        i = end - 1;
+        continue;
+      }
+      const slot = elements.at(i);
       const isEmpty = !slot || slot.value?.tag === Tag.Undefined || slot.value?.tag === Tag.Null;
       pieces.push({ origin: slot?.origin ?? 0, text: isEmpty ? '' : textOf(graph, slot.value) });
     }

@@ -2,7 +2,17 @@ import { Module } from 'node:module';
 import { types } from 'node:util';
 import { ObjectKind, Tag } from '../trace/kinds.js';
 import { Log } from './log.js';
-import { eachEntry, isArray, List, partOfText, placeOfText, SafeMap, SafeWeakMap, valueIn } from './safe.js';
+import {
+  eachEntry,
+  isArray,
+  List,
+  partOfText,
+  placeOfText,
+  SafeMap,
+  SafeWeakMap,
+  sparsePositions,
+  valueIn,
+} from './safe.js';
 import { Comparison } from './compare.js';
 import { attach, Shadow, shadowOf } from './shadow.js';
 
@@ -29,7 +39,7 @@ const { set: copyInto } = getPrototypeOf(Int32Array.prototype) as Int32Array;
 // Importing `node:process` would open the standard input of the program.
 export const env = (globalThis.process as NodeJS.Process | undefined)?.env;
 
-class Column<T extends Int32Array | Uint8Array | Float64Array> {
+class Column<T extends Int32Array | Uint32Array | Uint8Array | Float64Array> {
   data: T;
   constructor(
     private readonly kind: new (length: number) => T,
@@ -77,8 +87,8 @@ export class Heap {
   readonly counts = new Column(Int32Array, 1024);
   /** The first event that changed the object after the description; 0 when there is none. */
   readonly changes = new Column(Int32Array, 1024);
-  /** Number of elements or properties, which may be larger than the number of described ones. */
-  readonly sizes = new Column(Int32Array, 1024);
+  /** Number of elements or properties, which may be larger than the number of described ones. An array can have 2 ** 32 - 1. */
+  readonly sizes = new Column(Uint32Array, 1024);
   readonly keys = new Column(Int32Array, 4096);
   readonly tags = new Column(Uint8Array, 4096);
   readonly values = new Column(Float64Array, 4096);
@@ -428,9 +438,10 @@ function forEachContent(object: object, most: number, visit: (value: object) => 
   if (types.isProxy(object)) return;
   if (typeof object !== 'function') {
     if (isArray(object)) {
-      const shown = min(object.length, most);
+      const positions = most > object.length ? sparsePositions(object) : null;
+      const shown = min(positions ? positions.length : object.length, most);
       for (let i = 0; i < shown; i++) {
-        const value = valueIn(object, i);
+        const value = valueIn(object, positions ? positions[i]! : i);
         if (isReference(value)) visit(value);
       }
       return;

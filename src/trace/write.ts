@@ -12,7 +12,7 @@ import {
 const { stringify } = JSON;
 const { floor } = Math;
 
-type Column = Uint8Array | Int32Array | Float64Array;
+type Column = Uint8Array | Int32Array | Uint32Array | Float64Array;
 /** What the columns have one value for, when it is not the descriptions. */
 const COUNTED_BY: Partial<Record<(typeof HEAP_COLUMNS)[number], 'properties' | 'results'>> = {
   keys: 'properties',

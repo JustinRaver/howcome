@@ -4,7 +4,7 @@ import { type Frame, isObject } from '../core.js';
 import { newSlots, Origins, shadowOf } from '../heap.js';
 import type { Model } from '../calls.js';
 import type { Modules } from '../modules.js';
-import { eachEntry, isArray, List, listOf, SafeMap } from '../safe.js';
+import { eachEntry, eachPosition, isArray, List, listOf, SafeMap } from '../safe.js';
 import { Trust } from '../trust.js';
 import { elementOrigins, setElements } from './array.js';
 
@@ -259,7 +259,8 @@ function cloneOrigins(r: Modules, from: unknown, to: unknown, call: number, seen
     return;
   }
   const origins: number[] = new List();
-  for (let i = 0; i < to.length; i++) origins[i] = named[i] ?? 0;
+  eachPosition(to, (position) => (origins[position] = named[position] ?? 0));
+  origins.length = to.length;
   target.elements = new Origins(origins);
 }
 

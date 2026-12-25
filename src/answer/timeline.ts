@@ -1,6 +1,7 @@
 import { SiteKind } from '../instrument/sites.js';
 import { EventKind, ObjectKind, Tag } from '../trace/kinds.js';
 import type { EncodedValue, Trace } from '../trace/read.js';
+import { Elements, type Place } from './elements.js';
 import type { Entry, Objects, ObjectState, Slot } from './objects.js';
 
 /** A slot with its place in the order in which properties or entries came. */
@@ -9,16 +10,10 @@ interface Placed {
   order: number;
 }
 type PlacedEntry = Placed & { slot: Entry };
-type Elements = (Slot | null | undefined)[];
 
 /** The recorder describes so many elements, properties or entries of an object. */
 const DESCRIBED_PROPERTIES = 100;
 const HOLDS_TEXT = new Set<Tag>([Tag.String, Tag.Symbol, Tag.BigInt]);
-/** More slots at once could be too many arguments for a call. */
-const MOST_ARGUMENTS = 10_000;
-/** V8 keeps longer arrays as slow tables until they are filled, and nobody can record so many elements. */
-const MOST_PREPARED = 1 << 20;
-
 /**
  * One object during the run. It is kept as it was at one moment, and moved forwards and backwards from there by its
  * recorded changes: questions about neighbouring moments cost next to nothing, however long the history is.
@@ -32,7 +27,7 @@ export class Timeline {
   private readonly undo: (() => void)[] = [];
 
   private kind: ObjectKind = ObjectKind.Other;
-  private elements: Elements = [];
+  private elements = new Elements();
   private named!: Map<string, Placed>;
   /** Names whose value is a fixed one of the source. */
   private readonly fixed = new Set<string>();
@@ -199,7 +194,7 @@ export class Timeline {
   private unknown(index: number | undefined): ObjectState {
     return {
       ...this.header(index),
-      elements: [],
+      elements: new Elements(),
       named: new Map(),
       entries: [],
       size: index === undefined ? 0 : this.trace.heap.sizes[index]!,
@@ -249,7 +244,7 @@ export class Timeline {
     this.listedEntries = null;
     this.kind = heap.kinds[index] as ObjectKind;
     this.size = heap.sizes[index]!;
-    this.elements = [];
+    this.elements = new Elements();
     this.named = new Map();
     this.fixed.clear();
     const isCollection = this.kind === ObjectKind.Map || this.kind === ObjectKind.Set;
@@ -257,11 +252,11 @@ export class Timeline {
     this.placed = 0;
     this.isShuffled = false;
     this.line = null;
-    if (this.kind === ObjectKind.Array) {
-      if (this.size <= MOST_PREPARED) this.elements = new Array<undefined>(this.size).fill(undefined);
-      else this.elements.length = this.size;
-    }
     const count = heap.counts[index]!;
+    if (this.kind === ObjectKind.Array) {
+      if (count >= 0) this.elements.extend(Math.min(this.size, DESCRIBED_PROPERTIES), null);
+      this.elements.extend(this.size, undefined);
+    }
     if (count < 0) return;
     const start = heap.starts[index]!;
     if (isCollection) {
@@ -276,12 +271,11 @@ export class Timeline {
       }
       return;
     }
-    if (this.kind === ObjectKind.Array)
-      this.elements.fill(null, 0, Math.min(this.size, DESCRIBED_PROPERTIES));
     for (let i = 0; i < count; i++) {
       const key = heap.keys[start + i]!;
       const slot = { value: this.valueAt(start + i), origin: rows?.[i] ?? 0 };
-      if (key < 0 && this.kind === ObjectKind.Array) this.elements[-key - 1] = slot;
+      const position = this.elementOf(key);
+      if (position >= 0) this.elements.set(position, slot);
       else this.name(this.objects.keyText(key), slot);
     }
     for (const [name, slot] of hidden) this.name(name, slot);
@@ -295,9 +289,17 @@ export class Timeline {
   }
 
   private get(key: number): Slot | null | undefined {
-    return key < 0 && this.kind === ObjectKind.Array
-      ? this.elements[-key - 1]
-      : this.named.get(this.objects.keyText(key))?.slot;
+    const position = this.elementOf(key);
+    return position >= 0 ? this.elements.at(position) : this.named.get(this.objects.keyText(key))?.slot;
+  }
+
+  /** The position in an array that a key stands for; -1 for other keys. */
+  private elementOf(key: number): number {
+    if (this.kind !== ObjectKind.Array) return -1;
+    if (key < 0) return -key - 1;
+    // The largest positions have no room in 31 bits, so they are kept as texts.
+    const text = this.objects.keyText(key);
+    return isWhole(text) && Number(text) < 0xffffffff ? Number(text) : -1;
   }
 
   private name(name: string, slot: Slot): void {
@@ -312,7 +314,8 @@ export class Timeline {
   }
 
   private put(key: number, slot: Slot): () => void {
-    if (key < 0 && this.kind === ObjectKind.Array) return this.putElement(-key - 1, slot);
+    const position = this.elementOf(key);
+    if (position >= 0) return this.putElement(position, slot);
     const name = this.objects.keyText(key);
     const before = this.named.get(name);
     const { size } = this;
@@ -324,41 +327,40 @@ export class Timeline {
     };
   }
 
-  private putElement(position: number, slot: Slot | null): () => void {
+  private putElement(position: number, slot: Slot): () => void {
     const { elements } = this;
     const { length } = elements;
-    const before = elements[position];
-    elements[position] = slot;
-    if (position > length) elements.fill(null, length, position);
+    const before = elements.at(position);
+    elements.set(position, slot);
     return () => {
-      if (position < length) elements[position] = before;
-      else elements.length = length;
+      if (position < length) elements.set(position, before);
+      else elements.shorten(length);
     };
   }
 
   private setLength(to: number): () => void {
     const { elements } = this;
     const { length } = elements;
-    const cut = elements.slice(to);
-    elements.length = to;
-    if (to > length) elements.fill(null, length);
-    return () => {
-      elements.length = Math.min(length, to);
-      for (const slot of cut) elements.push(slot);
-    };
+    if (to >= length) {
+      elements.extend(to, null);
+      return () => elements.shorten(length);
+    }
+    const cut = elements.replace(to, length - to, []);
+    return () => void elements.replace(to, 0, cut);
   }
 
-  private readonly dropLast = (): void => void this.elements.pop();
+  private readonly dropLast = (): void => this.elements.shorten(this.elements.length - 1);
 
-  private splice(start: number, removed: number, slots: Elements): () => void {
+  private splice(start: number, removed: number, slots: Place[]): () => void {
     const { elements } = this;
     if (start >= elements.length && slots.length === 1) {
-      elements.push(slots[0]);
+      elements.set(elements.length, slots[0]);
       return this.dropLast;
     }
     const from = Math.min(start, elements.length);
-    const gone = replacePart(elements, from, removed, slots);
-    return () => void replacePart(elements, from, slots.length, gone);
+    const { length } = slots;
+    const gone = elements.replace(from, removed, slots);
+    return () => void elements.replace(from, length, gone);
   }
 
   private apply(id: number): () => void {
@@ -379,16 +381,13 @@ export class Timeline {
         return this.put(key, { value, origin: id });
       }
       case EventKind.Delete: {
-        if (key < 0 && this.kind === ObjectKind.Array) {
+        const position = this.elementOf(key);
+        if (position >= 0) {
           const { elements } = this;
-          const position = -key - 1;
-          const { length } = elements;
-          const before = elements[position];
-          elements[position] = null;
-          return () => {
-            elements[position] = before;
-            elements.length = length;
-          };
+          if (position >= elements.length) return nothing;
+          const before = elements.at(position);
+          elements.set(position, null);
+          return () => elements.set(position, before);
         }
         const name = this.objects.keyText(key);
         const before = this.named.get(name);
@@ -401,15 +400,17 @@ export class Timeline {
         };
       }
       case EventKind.Splice: {
-        const slots: Elements = [];
+        const slots: Place[] = [];
         const count = trace.list(at, 3);
         for (let i = 0; i < count; i++) slots.push(this.slotOf(trace.list(at, 4 + i)));
-        return this.splice(key, trace.list(at, 2), slots);
+        // Positions in the longest arrays have no room in 31 bits.
+        return this.splice(key >>> 0, trace.list(at, 2) >>> 0, slots);
       }
       case EventKind.Refill: {
         const before = this.elements;
-        this.elements = [];
-        for (let i = 0; i < key; i++) this.elements.push(this.slotOf(trace.list(at, 2 + i)));
+        const slots: Place[] = [];
+        for (let i = 0; i < key; i++) slots.push(this.slotOf(trace.list(at, 2 + i)));
+        this.elements = Elements.of(slots);
         return () => (this.elements = before);
       }
       default:
@@ -540,14 +541,3 @@ class Moment implements ObjectState {
 const nothing = (): void => {};
 const byOrder = (x: Placed, y: Placed): number => x.order - y.order;
 const isWhole = (name: string): boolean => /^(0|[1-9]\d*)$/.test(name);
-
-/** `splice` for any number of slots. */
-function replacePart(elements: Elements, start: number, removed: number, slots: Elements): Elements {
-  if (slots.length <= MOST_ARGUMENTS) return elements.splice(start, removed, ...slots);
-  const gone = elements.slice(start, start + removed);
-  const behind = elements.slice(start + removed);
-  elements.length = start;
-  for (const slot of slots) elements.push(slot);
-  for (const slot of behind) elements.push(slot);
-  return gone;
-}

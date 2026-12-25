@@ -110,7 +110,7 @@ export class Formatter {
     const prefix = state.className && state.className !== 'Array' ? `${state.className} ` : '';
     if (Number.isNaN(state.size)) return `${prefix}[…]`;
     if (depth > 1 || !state.isKnown) return `${prefix}[${counted(state.size, 'element')}]`;
-    return prefix + this.list('[', ']', state.size, (i) => slot(state.elements[i]), state.size, most);
+    return prefix + this.list('[', ']', state.size, (i) => slot(state.elements.at(i)), state.size, most);
   }
 
   private namedObject(state: ObjectState, slot: (one: Slot) => string, most: number, depth: number): string {

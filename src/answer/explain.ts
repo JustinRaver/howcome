@@ -354,8 +354,12 @@ export class Explainer {
     const keys = new Set([...left.named.keys(), ...right.named.keys()]);
     const length = Math.max(left.elements.length, right.elements.length);
     const pairs = [...keys].map((key) => [left.named.get(key), right.named.get(key)] as const);
-    for (let i = 0; i < length; i++)
-      pairs.push([left.elements[i] ?? undefined, right.elements[i] ?? undefined]);
+    for (let i = 0; i < length; i++) {
+      // Where both have nothing, or nothing that is known, there is no difference to tell.
+      const end = Math.min(left.elements.endOfGap(i), right.elements.endOfGap(i), length);
+      if (end > i) i = end - 1;
+      else pairs.push([left.elements.at(i) ?? undefined, right.elements.at(i) ?? undefined]);
+    }
     for (const entry of left.entries)
       pairs.push([entry, right.entries.find(({ key }) => objects.isSame(key, entry.key))]);
     for (const entry of right.entries)
