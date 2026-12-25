@@ -177,6 +177,28 @@ const SECTIONS = {
     const head = ['Program', 'Without', 'With', 'Slowdown', 'Memory', 'Trace'];
     return [table(head, ['---', ...Array(5).fill('---:')], rows)];
   },
+  answers(parts) {
+    const all = parts.flat();
+    const most = Math.max(...all.map(({ rounds }) => rounds));
+    const names = [...new Set(all.map(({ name }) => name))];
+    const found = names.flatMap((name) => all.filter((one) => one.name === name && one.rounds === most));
+    const time = (seconds) => (seconds === null ? 'too long' : `${seconds.toFixed(1)} s`);
+    // The slowest first; null stands for more than all others.
+    const sorted = found.sort((x, y) => (y.answer ?? Infinity) - (x.answer ?? Infinity));
+    const quick = sorted.filter(({ answer }) => answer !== null && answer < 3).length;
+    return [
+      `${sorted.length} programs repeat something small ${number(most)} times and then fail: ` +
+        `\`howcome why\` explains ${quick === sorted.length ? 'each' : `${quick}`} of them in less than 3 s of CPU time.`,
+      table(
+        ['Program', 'Events', 'Recording', '`howcome why`', 'Memory of the answer'],
+        ['---', ...Array(4).fill('---:')],
+        sorted.map(({ name, events, recording, answer, memory }) => [
+          ...[`\`${name}\``, `${(events / 1e6).toFixed(1)} M`, time(recording), time(answer)],
+          memory === null ? '' : `${memory.toFixed(0)} MB`,
+        ]),
+      ),
+    ];
+  },
 };
 
 const files = readdirSync(folder, { recursive: true }).filter((name) => name.endsWith('.json'));
