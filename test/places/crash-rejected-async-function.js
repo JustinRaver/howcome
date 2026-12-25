@@ -1,4 +1,2 @@
-const a = async () => {
-  throw new RangeError('c');
-};
+const a = async () => { throw new RangeError("c"); };
 a();

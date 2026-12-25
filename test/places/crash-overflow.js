@@ -1,4 +1,2 @@
-function r() {
-  r();
-}
+function r() { r(); }
 r();

@@ -1,0 +1,4 @@
+# The layout of these programs is what is tested.
+test/behaviour
+test/places
+test/stories

@@ -117,7 +117,11 @@ function rewrite(realm, path, source, goal) {
   recorder.addModule(path, result.links);
   recorder.resolve = (specifier, parent) => join(dirname(parent), specifier);
   texts.push({ source, base, sites: result.sites });
-  Object.defineProperty(realm.context, RECORDER_NAME, { value: recorder, enumerable: false, configurable: true });
+  Object.defineProperty(realm.context, RECORDER_NAME, {
+    value: recorder,
+    enumerable: false,
+    configurable: true,
+  });
   return result.code;
 }
 

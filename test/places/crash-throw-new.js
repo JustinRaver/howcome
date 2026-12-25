@@ -1,1 +1,1 @@
-throw new Error('a');
+  throw   new Error('a');

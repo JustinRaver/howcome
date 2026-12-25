@@ -1,4 +1,4 @@
-const e = new Error('a');
+const e = new Error("a");
 function f() {
   throw e;
 }

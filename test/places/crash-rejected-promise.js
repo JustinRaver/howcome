@@ -1,1 +1,1 @@
-Promise.reject(new Error('r'));
+Promise.reject(new Error("r"));
