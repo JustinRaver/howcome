@@ -42,8 +42,6 @@ export class Fingerprints {
   private readonly texts = new Map<string, number>();
   /** For loose comparisons: the first text that stood for a number. */
   private readonly numerals = new Map<number, string>();
-  /** Whether two texts stood for the same number, so that it was not known whether some values are equal. */
-  isAmbiguous = false;
   private left = 0;
   private isKnown = true;
   private isWhole = true;
@@ -78,6 +76,12 @@ export class Fingerprints {
     if (this.graph.objects.isSame(a, b)) return true;
     if (!a || !b || a.tag === Tag.Object || b.tag === Tag.Object) return false;
     return a.tag !== Tag.Getter && this.of(a, 0).hash === this.of(b, 0).hash;
+  }
+
+  /** Whether two objects are certainly equal. */
+  areEqual(a: number, b: number, moment: number): boolean {
+    const [one, other] = [a, b].map((payload) => this.of({ tag: Tag.Object, payload }, moment));
+    return one!.hash === other!.hash && [one!, other!].every(({ isKnown, isWhole }) => isKnown && isWhole);
   }
 
   private unknown(): number {
@@ -138,7 +142,6 @@ export class Fingerprints {
       if (known === undefined) this.numerals.set(number, text);
       else if (known !== text) {
         this.isKnown = false;
-        this.isAmbiguous = true;
       }
     }
     return number + 0;

@@ -128,18 +128,20 @@ export class Differences {
     const a = graph.objectId(first);
     const b = graph.objectId(second);
     if (!a || !b) return none;
-    let comparison: Comparison | undefined;
-    let isAmbiguous = false;
+    const comparisons: Comparison[] = [];
+    let isEqual = true;
     for (const equality of this.equalitiesOf(id)) {
       const fingerprints = new Fingerprints(graph, this.lineage, equality);
       const absence = new Absence(graph, this.lineage, fingerprints);
-      comparison = new Comparison(graph, this.lineage, fingerprints, absence, id);
+      const comparison = new Comparison(graph, this.lineage, fingerprints, absence, id);
       comparison.compare(a, b, '', 0);
+      // The sentence for a stricter function is only right when this one would have found no difference.
+      if (!isEqual) comparison.told = comparisons.at(-1)!.told;
+      comparisons.push(comparison);
       if (comparison.found.length > 0) break;
-      isAmbiguous ||= fingerprints.isAmbiguous;
+      isEqual = fingerprints.areEqual(a, b, id);
     }
-    const { found } = comparison!;
-    const told = isAmbiguous ? null : comparison!.told;
+    const { found, told } = comparisons.at(-1)!;
     if (found.length === 0) return none;
     const access = [first, second].map((to): Edge => ({ to, kind: 'access', mode: 'value' }));
     const decision = graph.edges(id).filter((edge) => edge.kind === 'decision');

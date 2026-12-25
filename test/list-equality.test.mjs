@@ -40,6 +40,8 @@ const DIFFERENCES = [
   ],
   ['strict in another package', "other.deepEqual(['1', 2], [2]);", 'only the first list has "1" (element 0)'],
   ['texts for the same number', "assert.deepEqual([1, 5, '1'], ['1.0', 5]);", null],
+  ['equal members of a Set', "assert.deepEqual(new Set(['', 1]), new Set(['', 0, 1]));", null],
+  ['loosely equal in another order', "assert.deepEqual(['2', undefined, '1.0'], [null, 1, '2']);", null],
   [
     'undefined properties',
     'other.expect([{ a: 1, b: undefined }, { a: 2 }]).toEqual([{ a: 1 }]);',
