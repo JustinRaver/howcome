@@ -220,6 +220,7 @@ function bindParameters(g: Generator, node: FunctionNode, mode: ParameterMode): 
   const length = firstOptional < 0 ? params.length : firstOptional;
   const placeholders = params.slice(0, length).map(() => g.unique());
   const extra = g.unique();
+  const count = g.unique();
   const raw: string[] = [];
   const steps: Step[] = [];
   const pre: Step[] = [];
@@ -242,8 +243,13 @@ function bindParameters(g: Generator, node: FunctionNode, mode: ParameterMode): 
       if (value === undefined) {
         // In mode `head` the pattern itself declares the name.
         value = mode === 'body' ? g.fn.temporary() : g.unique();
-        if (mode === 'body') pre.push([value, `${extra}[${i - length}]`]);
-        else raw.push(`${i - length}:${value}`);
+        // An argument that is missing must not be looked up in `Array.prototype`.
+        const at = i - length;
+        if (mode === 'body') pre.push([value, `${at}<${extra}.length?${extra}[${at}]:void 0`]);
+        else {
+          if (raw.length === 0) raw.push(`length:${count}`);
+          raw.push(`[${at}<${count}?${at}:${h}.never]:${value}`);
+        }
       }
       const name = param.type === 'AssignmentPattern' ? g.text(param.left) : g.text(param);
       pre.push([origin, noted(param, name.slice(0, 80), 'param', `${i},${value}`)]);
