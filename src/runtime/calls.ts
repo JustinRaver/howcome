@@ -183,7 +183,7 @@ export class Calls extends Literals {
     if (!isUnwrapped(fn)) return null;
     // Behind the end of an ordinary list a getter of the program could run.
     args = listOf(args);
-    for (;;) {
+    for (let depth = 0; depth < MOST_BORROWED; depth++) {
       let list: unknown;
       if (fn === functionCall) {
         if (typeof self !== 'function') return { value: self };
@@ -210,6 +210,7 @@ export class Calls extends Literals {
       if (!isUnwrapped(fn) || !this.canUnpack(list)) return null;
       args = isNullish(list) ? new List() : listOf(list);
     }
+    return null;
   }
 
   private refuse(s: number, d: number, fo: number, error: unknown): never {
@@ -732,6 +733,8 @@ const isUnwrapped = (fn: unknown): boolean =>
   fn === apply ||
   (typeof fn === 'function' && !!shadowOf(fn)?.bound);
 
+/** Lists that contain themselves lead back to the same call; the engine runs out of stack then. */
+const MOST_BORROWED = 100;
 const isNullish = (value: unknown): value is null | undefined => value === null || value === undefined;
 const isArguments = (value: unknown): value is unknown[] => types.isArgumentsObject(value);
 const makesError = (fn: unknown): boolean =>

@@ -189,11 +189,11 @@ told(
   ],
 );
 
-const race = (kind) => `const wait = (ms) => new Promise((done) => setTimeout(done, ms));
-async function slow() { await wait(4); return 'ok'; }
-async function fast() { await wait(1); return 'ok'; }
+const race = (kind) => `const { promise: end, resolve: finish } = Promise.withResolvers();
+async function slow() { await end; return 'ok'; }
+async function fast() { await null; return 'ok'; }
 const first = Promise.${kind}([slow(), fast()]);
-await wait(8);
+finish(await first), await end;
 const answer = await first;`;
 for (const kind of ['race', 'any'])
   told(

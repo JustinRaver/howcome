@@ -7,6 +7,7 @@ import { RECORDER_NAME } from '../instrument/index.js';
 import { CHUNK_SIZE } from '../runtime/log.js';
 import { restoreFunctionText } from '../runtime/function-text.js';
 import { Recorder } from '../runtime/recorder.js';
+import type { ClockHeader } from '../answer/local-time.js';
 import type { TraceFile, TraceHeader } from '../trace/format.js';
 import { RUNNING, saveTrace, TRACE } from '../trace/folder.js';
 import { reportCrashes } from './crash.js';
@@ -23,6 +24,7 @@ const { parse } = JSON;
 const { ceil, max } = Math;
 const { defineProperty } = Object;
 const { apply } = Reflect;
+const { DateTimeFormat } = Intl;
 
 /** Records one process, or one worker thread, from its start to its end. */
 class Session {
@@ -31,6 +33,7 @@ class Session {
   private readonly failures: Failures;
   private readonly engineErrors: EngineErrors;
   private readonly startedAt = Date.now();
+  private readonly zone = process.env.TZ;
   private readonly name = `${process.pid}-${threadId}`;
   private stopped: TraceHeader['stopped'];
 
@@ -132,6 +135,7 @@ class Session {
       files: this.loadedFiles(),
       notRecorded: loader.notRecorded,
       failures: this.failures.list(),
+      ...clock(this.zone),
       ...(stopped ? { stopped } : {}),
     });
     rmSync(this.path(RUNNING), { force: true });
@@ -144,6 +148,10 @@ const placeOf = (frame: NodeJS.CallSite): EnginePlace => ({
   column: frame.getColumnNumber() ?? 1,
   isAsync: frame.isAsync(),
 });
+
+/** The time zone of the program; nothing when the program has changed it. */
+const clock = (zoneAtStart: string | undefined): Pick<ClockHeader, 'timeZone'> =>
+  process.env.TZ === zoneAtStart ? { timeZone: new DateTimeFormat().resolvedOptions().timeZone } : {};
 
 const settings = process.env[SETTINGS_VARIABLE];
 if (settings) new Session(parse(settings) as RecordSettings).start();

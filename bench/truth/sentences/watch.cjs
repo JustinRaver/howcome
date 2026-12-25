@@ -12,6 +12,9 @@ const reports = {};
 const calls = [];
 const running = [];
 
+const isDate = (value) => types.isDate(value) && !Number.isNaN(value.getTime());
+const LOCAL = /^(get(?!UTC|Time$)|to(?!ISO|JSON|UTC|Prim))/;
+
 let ids = 0;
 const known = new WeakMap();
 const idOf = (value) => {
@@ -85,6 +88,7 @@ globalThis.__watch = (file) => {
       objects: [self, ...args].map(idOf),
       outcome: 'open',
       callbacks: [],
+      clock: LOCAL.test(callee.split('.').at(-1)) && isDate(self) ? clock(self) : null,
       after: null,
     });
     const method = callee.split('.').at(-1);
@@ -164,8 +168,25 @@ globalThis.__watch = (file) => {
   const changes = [];
   const changesSince = (start) => [...new Set(changes.slice(start).map((one) => JSON.stringify(one)))];
 
+  /** What a Date shows on the clock of this computer. */
+  const clock = (date) => {
+    const two = (number) => String(number).padStart(2, '0');
+    const offset = -date.getTimezoneOffset();
+    const sign = offset < 0 ? '-' : '+';
+    const zone = `UTC${sign}${two(Math.floor(Math.abs(offset) / 60))}:${two(Math.abs(offset) % 60)}`;
+    const day = `${date.getFullYear()}-${two(date.getMonth() + 1)}-${two(date.getDate())}`;
+    return offset === 0 ? null : `${day} ${two(date.getHours())}:${two(date.getMinutes())} ${zone}`;
+  };
+  const latest = (place) => records.at[`${place} logical`].at(-1);
+
   return {
     value,
+    right: (place) => void (latest(place).usesRight = true),
+    joined(place, result) {
+      const record = latest(place);
+      if (record.usesRight) record.result = show(result, 60);
+      return result;
+    },
     changed: (change) => void changes.push(change),
     loop: () => changes.length,
     round(place, start, test) {

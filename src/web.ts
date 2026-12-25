@@ -34,6 +34,7 @@ declare function addEventListener(
   listener: (event: { reason: unknown; error: unknown; preventDefault(): void }) => void,
 ): void;
 
+const { DateTimeFormat } = Intl;
 const { ceil, max } = Math;
 const { apply, defineProperty, deleteProperty } = Reflect;
 
@@ -297,6 +298,7 @@ class Program {
       files: added ? [{ ...added.file, counts }] : [],
       notRecorded,
       failures: failures.list(),
+      timeZone: new DateTimeFormat().resolvedOptions().timeZone,
     };
     let size = 0;
     writeTrace((part) => (size += part.length), recorder.log, recorder.heap, header);

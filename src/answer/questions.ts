@@ -41,10 +41,12 @@ export interface ValueList {
 }
 
 /** Why nothing is known about the place of an error. */
-const unknownPlace = ({ isHidden }: HiddenFailure): string =>
-  isHidden
-    ? 'was thrown at a place that is not known, because the program has its own Error.prepareStackTrace.'
-    : 'was thrown by code that is not recorded, so its cause is unknown.';
+const unknownPlace = ({ event, isHidden }: HiddenFailure): string =>
+  event > 0
+    ? 'The events that led to this error were dropped.'
+    : isHidden
+      ? 'It is not known where this error was thrown, because the program has its own Error.prepareStackTrace.'
+      : 'This error was thrown by code that is not recorded, so its cause is unknown.';
 
 /** A question that cannot be answered from the trace, with the reason. */
 export class NoAnswer extends Error {}
@@ -107,10 +109,9 @@ export class Investigation {
     const error = { name, message };
     const known = event !== 0 && this.trace.has(event);
     const steps = known ? this.rows.rows([event], this.lines) : [];
-    const summary = known
-      ? `${name || 'The thrown value'}: ${message}`
-      : `${name}: ${message} ${unknownPlace(failure)}`;
+    const summary = `${name || 'The thrown value'}: ${message}`;
     const remarks = this.remarks();
+    if (!known) remarks.unshift(unknownPlace(failure));
     if (failure.kind === 'swallowed' && !/^Assertion/.test(name))
       remarks.unshift(
         'This error was caught by code that is not recorded. If another one matters, see --failure 2.',
@@ -184,7 +185,7 @@ export class Investigation {
       this.notes.format.origin(part, id, 1000).includes(JSON.stringify(text).slice(1, -1)),
     );
     const roots = matching.length ? matching : [call];
-    const steps = this.rows.rows([...roots], this.lines);
+    const steps = this.rows.rows([...roots], this.lines, id);
     const place = this.explainer.place(call);
     const where = place ? ` at ${this.rows.path(place.file)}:${place.line}` : '';
     const summary = `${shorten(JSON.stringify(trace.stringOf(trace.value(id))), 80)} was printed${where} (#${call}).`;
@@ -453,8 +454,8 @@ export class Investigation {
     }
   }
 
-  private explained(question: string, summary: string, roots: number[]): Answer {
-    return { question, summary, steps: this.rows.rows(roots, this.lines), remarks: this.remarks() };
+  private explained(question: string, summary: string, roots: number[], moment = 0): Answer {
+    return { question, summary, steps: this.rows.rows(roots, this.lines, moment), remarks: this.remarks() };
   }
 
   at(file: TraceFile, location: Location, expression: string | null): Answer {
@@ -473,7 +474,7 @@ export class Investigation {
     }
     const { id, origin: last, isAttempt } = origins[origins.length - 1]!;
     if (isAttempt) return this.explained(question, this.notes.note(last), [last]);
-    return this.explained(question, this.headline(last, id, asked, origins.length), [last]);
+    return this.explained(question, this.headline(last, id, asked, origins.length), [last], id);
   }
 
   private headline(origin: number, moment: number, expression: string | null, count: number): string {

@@ -508,5 +508,10 @@ export function sentences(seed) {
   random = randomFrom(seed ^ 0x51ab07e3);
   for (let i = 0; i < 2; i++) pick(Object.values(engine))();
   for (let i = 0; i < 2; i++) rounds();
+  const date = `new Date('2026-0${1 + int(9)}-0${1 + int(9)}T0${int(10)}:${10 + int(50)}Z')`;
+  const local = ['getDate()', 'getDay()', 'getHours()', 'toString()', 'toLocaleDateString()', 'getUTCDate()'];
+  define('any', `${date}.${pick(local)}`);
+  line(`${pick(['function*', 'async function*'])} steps() { yield 1; }`);
+  define('any', pick(['steps()', '[1].values()', `[steps(), ${int(3)}]`, 'new Set([2]).values()']));
   return lines.join('\n');
 }

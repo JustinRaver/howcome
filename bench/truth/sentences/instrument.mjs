@@ -197,7 +197,7 @@ export function instrument(source, name) {
       case 'BinaryExpression':
         return `__o.binary(${at(node)}, '${node.operator}', ${go(node.left)}, ${go(node.right)})`;
       case 'LogicalExpression':
-        return `(__o.value(${at(node)}, 'logical', ${go(node.left)}) ${node.operator} ${go(node.right)})`;
+        return `__o.joined(${at(node)}, (__o.value(${at(node)}, 'logical', ${go(node.left)}) ${node.operator} (__o.right(${at(node)}), ${go(node.right)})))`;
       case 'ConditionalExpression':
         return `(__o.value(${at(node)}, 'test', ${go(node.test)}) ? ${go(node.consequent)} : ${go(node.alternate)})`;
       case 'UnaryExpression':

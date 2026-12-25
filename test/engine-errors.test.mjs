@@ -158,7 +158,9 @@ try { missing; } catch (error) { console.log(error.message); }`,
 test('a program with stack traces of its own', (t) => {
   const source = `Error.prepareStackTrace = (error, frames) => String(frames.length);
 missing;`;
-  assert.deepEqual(explained(t, source), [
-    'ReferenceError: missing is not defined was thrown at a place that is not known, because the program has its own Error.prepareStackTrace.',
-  ]);
+  const folder = temporaryFolder(t, { 'main.js': source });
+  assert.match(
+    howcome(folder, 'node', 'main.js').stderr,
+    /ReferenceError: missing is not defined\n\nIt is not known where this error was thrown, because the program has its own\s+Error\.prepareStackTrace\./,
+  );
 });

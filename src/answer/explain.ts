@@ -33,6 +33,10 @@ const FIXED_VALUES = new Set<SiteKind>([SiteKind.Literal, SiteKind.Constant, Sit
 const MOST_VISITED = 20_000;
 /** Source lines that are looked at before the important ones are chosen. */
 const LINES_EXPLORED = 80;
+/** Objects inside of others are printed as far as this. */
+const DEPTH_SHOWN = 2;
+const MOST_INSIDE = 200;
+const MOST_CHANGES = 100;
 /** At this price a cause counts 1/e of one that costs nothing. */
 const REACH = 5;
 
@@ -44,6 +48,9 @@ export const PRICE = {
   operand: 0.8,
   access: 2,
   content: 2.5,
+  /** A change of the object in question after the root had it, and the same for each newer change. */
+  changed: 0.5,
+  older: 0.1,
   decision: 1,
   omission: 2,
   /** The operand that already had the problem. */
@@ -132,9 +139,10 @@ export class Explainer {
 
   /**
    * Walks from the question to its causes, the most telling ones first, until `lines` different source lines are
-   * found. The events that carry the problem (an undefined, a NaN) are followed before all others.
+   * found. The events that carry the problem (an undefined, a NaN) are followed before all others. The question is
+   * about the values of the roots at `moment`, which can be later than the roots themselves.
    */
-  explain(roots: number[], lines = LINES_EXPLORED): Cause[] {
+  explain(roots: number[], lines = LINES_EXPLORED, moment = 0): Cause[] {
     const queue = new Queue<Cause>();
     const result: Cause[] = [];
     const seen = new Set<string>();
@@ -177,9 +185,35 @@ export class Explainer {
       sites.add(outcome);
       if (cause.parent) cause.parent.children.push(cause);
       else result.push(cause);
-      for (const [edge, price] of this.priced(cause)) push(edge.to, edge, cause, cause.cost + price);
+      const since = cause.edge ? [] : this.changedSince(cause.id, moment);
+      for (const [edge, price] of [...since, ...this.priced(cause)])
+        push(edge.to, edge, cause, cause.cost + price);
     }
     return result;
+  }
+
+  /** What changed the object of a root, or an object inside it, before the moment of the question; the newest first. */
+  private changedSince(root: number, moment: number): [Edge, number][] {
+    const { objects, trace } = this.graph;
+    const object = this.graph.objectId(root);
+    const from = root > 0 ? trace.momentOf(root) : 0;
+    if (!object || moment <= from) return [];
+    const changes = new Set<number>();
+    const inside = new Map([[object, 0]]);
+    for (const [id, depth] of inside) {
+      const kind = objects.kindOf(id);
+      if (kind === ObjectKind.Function || kind === ObjectKind.Error) continue;
+      for (const change of objects.changesOf(id)) if (change > from && change <= moment) changes.add(change);
+      if (depth === DEPTH_SHOWN || inside.size > MOST_INSIDE) continue;
+      const { elements, named, entries } = objects.stateAt(id, moment);
+      for (const slot of [...elements.known(), ...named.values(), ...entries])
+        if (slot?.value?.tag === Tag.Object && !inside.has(slot.value.payload))
+          inside.set(slot.value.payload, depth + 1);
+    }
+    return [...changes]
+      .sort((x, y) => y - x)
+      .slice(0, MOST_CHANGES)
+      .map((to, i) => [{ to, kind: 'content', mode: 'value' }, PRICE.changed + i * PRICE.older]);
   }
 
   /** The declaration that an error of the engine is about, when that is what a cause stands for. */

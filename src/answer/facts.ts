@@ -43,7 +43,8 @@ export type Fact =
   | { kind: 'search'; method: string; value: string; accepted: number; count: number; last: LastTest }
   | { kind: 'creates'; value: string }
   | { kind: 'returns'; value: string | null }
-  | { kind: 'branch'; how: BranchKind; value: string; isTrue: boolean; name: string }
+  /** `result`: the value of the right side, when that became the value of `||`, `&&` or `??`. */
+  | { kind: 'branch'; how: BranchKind; value: string; isTrue: boolean; name: string; result?: string }
   | { kind: 'throws'; value: string }
   | { kind: 'call threw'; text: string }
   /** The engine found no variable of this name. `similar`: one that can be used there. */
@@ -105,6 +106,8 @@ export type Hint =
   | { about: 'text order'; method: string }
   | { about: 'then' }
   | { about: 'month'; month: number }
+  /** The result depends on the time zone; `local` is what the clock showed there. */
+  | { about: 'local time'; local: string }
   /** A search had no result, but the same key or element is there as a text instead of a number, or the reverse. */
   | { about: 'other type'; wanted: string; found: string }
   | { about: 'lastIndex'; index: number; isAfterMatch: boolean };
@@ -256,7 +259,7 @@ export function say(fact: Fact): string {
     case 'key of loop':
       return `the key is ${fact.value}`;
     case 'no more items':
-      return `${fact.isLoop ? 'the loop ends after' : 'there were only'} ${counted(fact.count, 'element')}`;
+      return `${fact.isLoop ? 'the loop ends after' : fact.count === 1 ? 'there was only' : 'there were only'} ${counted(fact.count, 'element')}`;
     case 'awaited':
       return fact.value === null ? 'the promise gave no value' : `the promise gave ${fact.value}`;
     case 'yields':
@@ -329,6 +332,8 @@ function sayHint(hint: Hint): string {
       return '; then() ignores this argument, because it is not a function';
     case 'month':
       return ` (months count from 0: ${hint.month} is ${MONTHS[hint.month]})`;
+    case 'local time':
+      return `: the local time is ${hint.local}`;
     case 'other type':
       return `: there is no ${hint.wanted}, but ${hint.found} (a ${hint.found.startsWith('"') ? 'text' : 'number'})`;
     case 'lastIndex':
@@ -348,7 +353,7 @@ function saySearch({ method, value, accepted, count, last }: Fact & { kind: 'sea
   return tests.length ? `${text} (${tests.join(', ')}${count > tests.length ? ', …' : ''})` : text;
 }
 
-function sayBranch({ how, value, isTrue, name }: Fact & { kind: 'branch' }): string {
+function sayBranch({ how, value, isTrue, name, result }: Fact & { kind: 'branch' }): string {
   switch (how) {
     case 'switch':
       return `the value is ${value}`;
@@ -357,7 +362,7 @@ function sayBranch({ how, value, isTrue, name }: Fact & { kind: 'branch' }): str
     case 'optional':
       return `${value} in front of ?. makes the result undefined`;
     case 'logical':
-      return `the left side is ${value}`;
+      return `the left side is ${value}${result === undefined ? '' : `, so the value is ${result}`}`;
     case 'loop':
       return isTrue ? `the loop goes on (${value})` : `the loop ends (${value})`;
     case 'if':
