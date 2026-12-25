@@ -3,12 +3,13 @@ Error: backup has tags mail,backup
 
 #30  shared-reference.js:11  if (second.tags.length !== 1) throw new Error(`${second.name} has tags ${second.tags}`);
                                second.name is "backup"; second.tags is ["mail", "backup"]; 2 !== 1 is true
-#14  shared-reference.js:3   function createJob(name) {                        ← name is "backup"; name is "mail"
+#14  shared-reference.js:3   function createJob(name) {
+                               name is "backup"; earlier: name is "mail"
 #13  shared-reference.js:10  const second = createJob('backup');
                                createJob("backup") returned { retries: 3, tags: ["mail", "backup"], name: "backup" }
 #16  shared-reference.js:4   const job = { ...defaults, name };
-                               job is { retries: 3, tags: ["mail"], name: "backup" }; job is { retries: 3, tags: [],
-                               name: "mail" }
+                               job is { retries: 3, tags: ["mail"], name: "backup" }; earlier: job is { retries: 3,
+                               tags: [], name: "mail" }
 #1   shared-reference.js:1   const defaults = { retries: 3, tags: [] };
 #10  shared-reference.js:5   job.tags.push(name);
                                the array becomes ["mail"]; [].push("mail") gave 1; job.tags is []

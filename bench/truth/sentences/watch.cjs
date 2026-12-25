@@ -31,6 +31,30 @@ function reaches(from, goal, seen = new Set()) {
   return inside.some((part) => reaches(part, goal, seen));
 }
 
+/** The builtin prototype that a value comes from when an object is used as a dictionary. */
+function inheritedFrom(object, name, isCalled, isComputed) {
+  if (!isObject(object) || types.isProxy(object) || Object.hasOwn(object, name)) return null;
+  const own = Object.getPrototypeOf(object);
+  const isArray = Array.isArray(object) && own === Array.prototype;
+  if (!isArray && own !== Object.prototype) return null;
+  if (isCalled && (isArray || !isComputed)) return null;
+  if (isArray && Object.hasOwn(Array.prototype, name)) return 'Array.prototype';
+  return Object.hasOwn(Object.prototype, name) ? 'Object.prototype' : null;
+}
+
+/** For a search without a result: what it looked for, and what it would have found with the other type. */
+function foundOther(self, method, args, result) {
+  if (args.length !== 1) return null;
+  const [wanted] = args;
+  const other = typeof wanted === 'number' ? `${wanted}` : typeof wanted === 'string' ? Number(wanted) : null;
+  if (other === null || (typeof wanted === 'string' && `${other}` !== wanted)) return null;
+  const isIn = (key) =>
+    types.isMap(self) || types.isSet(self)
+      ? /^(get|has)$/.test(method) && [...self.keys()].includes(key)
+      : Array.isArray(self) && /^(includes|indexOf|lastIndexOf)$/.test(method) && self.includes(key);
+  return !isIn(wanted) && isIn(other) && result !== true ? [show(wanted), show(other)] : null;
+}
+
 const SEARCHES = new Set(['find', 'findLast', 'findIndex', 'findLastIndex', 'filter', 'some', 'every']);
 const BYTES_PROTOTYPE = Object.getPrototypeOf(Uint8Array.prototype);
 const sizeOf = (object) => (Array.isArray(object) || types.isTypedArray(object) ? object.length : -1);
@@ -56,6 +80,7 @@ globalThis.__watch = (file) => {
       isValueSelf:
         self !== undefined && self !== null && (!isObject(self) || sizeOf(self) >= 0 || types.isDate(self)),
       isArray: Array.isArray(self),
+      other: null,
       objects: [self, ...args].map(idOf),
       outcome: 'open',
       callbacks: [],
@@ -89,6 +114,7 @@ globalThis.__watch = (file) => {
     try {
       const result = isNew ? Reflect.construct(fn, given) : Reflect.apply(fn, self, given);
       Object.assign(record, { outcome: 'returned', value: show(result, 60), id: idOf(result) });
+      record.other = foundOther(self, method, args, result);
       record.gavePromise = types.isPromise(result);
       record.after = isObject(self) ? show(self, 60) : null;
       return result;
@@ -100,7 +126,7 @@ globalThis.__watch = (file) => {
     }
   }
 
-  const read = (place, object, key, text) => {
+  const read = (place, object, key, text, isCalled = false) => {
     const isKeyObject = isObject(key);
     const shownKey = show(key, 30);
     const name = typeof key === 'symbol' ? key : String(key);
@@ -114,6 +140,7 @@ globalThis.__watch = (file) => {
       key: String(name),
       shownKey: isKeyObject ? shownKey : show(key, 30),
       isKeyObject,
+      inheritedFrom: inheritedFrom(object, name, isCalled, /\[/.test(text)),
       text: shorten(text.replace(/\s+/g, ' '), 40),
       has: name in base,
       hasOwn: Object.hasOwn(base, name),
@@ -152,7 +179,7 @@ globalThis.__watch = (file) => {
     call: (place, callee, code, written, fn, args) =>
       run(place, callee, code, written, undefined, fn, args, false),
     method(place, callee, code, written, member, object, key, list) {
-      const fn = read(member, object, key, callee);
+      const fn = read(member, object, key, callee, true);
       if (/\.(call|apply)$/.test(callee) && typeof object === 'function') {
         const [self, ...args] = list();
         const flat = callee.endsWith('.apply') ? [...(args[0] ?? [])] : args;
@@ -180,6 +207,24 @@ globalThis.__watch = (file) => {
       const result = UNARY[operator](a);
       Object.assign(record, { value: show(result, 60), hasThrown: false });
       return result;
+    },
+    /** The versions of a variable or property. Every call has a map `frame` of those that it read last. */
+    versions: (frame, line, value) => ({ latest: { value, line, frame } }),
+    seen(frame, versions, value) {
+      frame.set(versions, versions.latest);
+      return value;
+    },
+    store(frame, place, versions, line, usesIt, value) {
+      const { latest } = versions;
+      const older = frame.get(versions);
+      const isStale = usesIt && older !== latest && latest.frame !== frame;
+      const [replaced, from] = [show(latest.value, 60), isStale && show(older.value, 60)];
+      note(place, 'store', {
+        stale:
+          isStale && replaced !== from ? `${replaced} from line ${latest.line} instead of ${from}` : null,
+      });
+      versions.latest = { value, line, frame };
+      return value;
     },
     update(place, operator, from) {
       const number = Number(from);

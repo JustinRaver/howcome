@@ -79,7 +79,12 @@ export function watched(source) {
       // A function gets its name from the variable.
       return `${text(node.id)} = ${isValue(node.init) ? `__p.value(${at(node.id)}, ${init})` : init}`;
     }
+    const object = node.type === 'AssignmentExpression' && node.operator === '=' && node.left.object;
+    // An answer shows the object right before the assignment, after what the right side has done to it.
+    const isLate = object?.type === 'Identifier' && /\bawait\b/.test(text(node.right));
     const code = around(node, (child, key) => {
+      if (isLate && key === 'left') return text(child);
+      if (isLate && key === 'right') return `__p.before(${go(child)}, ${at(object)}, () => ${text(object)})`;
       const isKey = key === (node.type === 'MemberExpression' ? 'property' : 'key');
       const isName = KEYS.has(node.type) && isKey && !node.computed;
       const isOperand = node.type === 'UnaryExpression' && /^(delete|typeof)$/.test(node.operator);

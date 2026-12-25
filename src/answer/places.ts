@@ -137,7 +137,10 @@ export class Places {
     const { trace, graph } = this.investigation;
     const source = graph.source(this.file);
     const isOldValue = node.type === 'UpdateExpression' && !node.prefix;
-    const isValue = isExpression(node) && !isOldValue;
+    // `a.n += 1` also reads `a.n`, but the place is told by what it stores.
+    const parent = source.parent(node);
+    const isTarget = node.type === 'MemberExpression' && !!parent && targetNode(parent) === node;
+    const isValue = isExpression(node) && !isOldValue && !isTarget;
     const decided = new Set(
       events.filter((id) => trace.kind(id) === EventKind.Pick).map((id) => trace.b(id)),
     );
@@ -159,7 +162,7 @@ export class Places {
       }
       if (!isValue || !this.isResult(id, node, decided.has(id))) continue;
       const origin = kind === EventKind.Write || kind === EventKind.Attempt ? this.assigned(id) : id;
-      if (origin !== 0) this.knownAt(node).own.push({ id, origin });
+      if (origin !== 0) this.knownAt(node).own.push({ id: graph.doneAt(id), origin });
     }
     if (!target) return;
     const final = this.investigation.finalValues(stored);

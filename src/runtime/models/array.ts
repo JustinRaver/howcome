@@ -1,4 +1,4 @@
-import { EventKind } from '../../trace/kinds.js';
+import { CallFlag, EventKind } from '../../trace/kinds.js';
 import { type Frame, isObject } from '../core.js';
 import type { Model } from '../calls.js';
 import { shadowOf, StepCell } from '../heap.js';
@@ -194,6 +194,26 @@ const search: ArrayModel = (r, frame, self) => {
 };
 
 const test: ArrayModel = (r, frame, self) => apply(frame.fn as Method, self, watched(r, frame, self));
+
+/** A number as a text, or a text that is exactly how a number is written as that number. */
+export function otherType(value: unknown): string | number | undefined {
+  if (typeof value === 'number') return String(value);
+  if (typeof value !== 'string') return undefined;
+  const number = Number(value);
+  return String(number) === value ? number : undefined;
+}
+
+const hasElement = Array.prototype.includes;
+
+/** Notes for a search without a result that the array has the same element as a text or as a number. */
+const lookup: ArrayModel = (r, frame, self, run) => {
+  if (!frame.args.slice(1).every(isPrimitive)) return unmodelled(r, frame, run);
+  const result = run();
+  if ((result !== false && result !== -1) || frame.args.length !== 1) return result;
+  const other = otherType(frame.args[0]);
+  if (other !== undefined && apply(hasElement, self, [other])) r.log.flag(frame.id, CallFlag.OtherType);
+  return result;
+};
 
 /** Builtins that make a new array by an operation that works on the origins in the same way. */
 const parallel: ArrayModel = (r, frame, self, run) => {
@@ -420,6 +440,9 @@ const models: Record<string, ArrayModel> = {
   reduceRight: reduce(true),
   find: search,
   findLast: search,
+  includes: lookup,
+  indexOf: lookup,
+  lastIndexOf: lookup,
   findIndex: test,
   findLastIndex: test,
   some: test,

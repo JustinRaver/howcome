@@ -15,6 +15,7 @@ const shortenStart = (text: string, most: number): string =>
 
 /** Steps after the most important ones get only one line of output. */
 const MOST_DETAILED = 8;
+/** Notes may fill so many lines of the widest layout; a narrow one shows the same words on more lines. */
 const NOTE_LINES = 2;
 
 type Style = Parameters<typeof styleText>[0];
@@ -89,8 +90,7 @@ export class Printer {
       const code = around(step, layout.code).padEnd(layout.code);
       return [`${start}${code}  ${this.style('yellow', `← ${note}`)}`];
     }
-    const lines = wrap(notes, this.width - left - 2);
-    if (lines.length > NOTE_LINES) lines.splice(NOTE_LINES - 1, Infinity, `${lines[NOTE_LINES - 1]!} …`);
+    const lines = wrap(fitting(step.notes, MOST_WIDTH - left - 2), this.width - left - 2);
     return [
       start + around(step, this.width - left),
       ...lines.map((line) => `${' '.repeat(left + 2)}${this.style('yellow', line)}`),
@@ -128,6 +128,14 @@ function around({ code, codeStart }: Row, most: number): string {
   // A little of what stands before helps to find the place in the file.
   const start = Math.min(codeStart - Math.floor(most / 4), code.length - most + 1);
   return shorten(`…${code.slice(start)}`, most);
+}
+
+/** As many notes as belong in an answer: always the first one, and never a part of one. */
+function fitting(notes: string[], width: number): string {
+  let text = notes.join('; ');
+  for (let count = notes.length - 1; count > 0 && wrap(text, width).length > NOTE_LINES; count--)
+    text = `${notes.slice(0, count).join('; ')}; …`;
+  return text;
 }
 
 function wrap(text: string, width: number): string[] {

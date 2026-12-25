@@ -126,7 +126,7 @@ export class Omissions {
   }
 
   /** The call or the round of a loop that made the variables of a scope for an event; 0 for those of the file. */
-  private homeOf(id: number, source: SourceFile, scope: Node): number | null {
+  homeOf(id: number, source: SourceFile, scope: Node): number | null {
     const { trace } = this.graph;
     const isAround = (node: Node | undefined): boolean =>
       !!node && node.start <= scope.start && node.end >= scope.end;

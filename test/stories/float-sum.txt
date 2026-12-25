@@ -4,7 +4,7 @@ Error: The sum is 0.6000000000000001
 #15  float-sum.js:4  if (sum !== 0.6) throw new Error(`The sum is ${sum}`);
                        0.6000000000000001 !== 0.6 is true
 #9   float-sum.js:3  for (const price of cart) sum += price;
-                       0.30000000000000004 + 0.3 = 0.6000000000000001; price is 0.3 (element 2); 0.1 + 0.2 =
+                       0.30000000000000004 + 0.3 = 0.6000000000000001; price is 0.3 (element 2); earlier: 0.1 + 0.2 =
                        0.30000000000000004
 #2   float-sum.js:1  const cart = [0.1, 0.2, 0.3];                     ← cart is [0.1, 0.2, 0.3]
 #3   float-sum.js:2  let sum = 0;                                      ← sum is 0

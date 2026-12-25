@@ -1,10 +1,10 @@
 import { types } from 'node:util';
-import { EventKind } from '../../trace/kinds.js';
+import { CallFlag, EventKind } from '../../trace/kinds.js';
 import type { Frame } from '../core.js';
 import { eachEntry, isArray, SafeMap, SafeWeakMap } from '../safe.js';
 import { type EntryOrigins, newCell, newSlots, type Shadow, shadowOf, StepCell } from '../heap.js';
 import type { Modules } from '../modules.js';
-import { elementOrigins } from './array.js';
+import { elementOrigins, otherType } from './array.js';
 
 const { entries: objectEntries, getOwnPropertyDescriptor, getPrototypeOf, hasOwn } = Object;
 const { apply, construct } = Reflect;
@@ -22,8 +22,8 @@ const entriesOf = (shadow: Shadow, weak = false): EntryOrigins =>
 
 const { get: sizeOfMap } = getOwnPropertyDescriptor(Map.prototype, 'size')!;
 const { get: sizeOfSet } = getOwnPropertyDescriptor(Set.prototype, 'size')!;
-const { keys: keysOfMap } = Map.prototype;
-const { keys: keysOfSet } = Set.prototype;
+const { keys: keysOfMap, has: hasKey } = Map.prototype;
+const { keys: keysOfSet, has: hasMember } = Set.prototype;
 
 /** The collection has another number of entries now. */
 function resized(shadow: Shadow, self: unknown): void {
@@ -61,9 +61,29 @@ const setModel =
     return result;
   };
 
+/** Notes for a search without a result that the collection has the same key as a text or as a number. */
+function otherKey(r: Modules, frame: Frame, has: (key: unknown) => boolean): void {
+  const { self } = frame;
+  const { 0: key } = frame.args;
+  const other = otherType(key);
+  if (other !== undefined && !apply(has, self, [key]) && apply(has, self, [other]))
+    r.log.flag(frame.id, CallFlag.OtherType);
+}
+
+const hasModel =
+  (has: (key: unknown) => boolean): CollectionModel =>
+  (r, frame, _shadow, run) => {
+    const result = run();
+    if (result === false) otherKey(r, frame, has);
+    return result;
+  };
+
 const getModel: CollectionModel = (r, frame, shadow, run) => {
   const result = run();
-  if (result === undefined) return result;
+  if (result === undefined) {
+    if (types.isMap(frame.self)) otherKey(r, frame, hasKey);
+    return result;
+  }
   const origin = shadow.entries?.get(frame.args[0])?.value ?? 0;
   r.moved = origin && r.fits(origin, result) ? origin : r.inherit(shadow.base, result);
   return result;
@@ -91,7 +111,6 @@ const addModel =
     r.moved = frame.selfOrigin;
     return result;
   };
-const hasMember = Set.prototype.has;
 const hasWeakly = WeakSet.prototype.has;
 
 const deleteModel: CollectionModel = (r, frame, shadow, run) => {
@@ -149,6 +168,7 @@ const iteratorModel =
 const mapModels: Record<string, CollectionModel> = {
   set: setModel(false),
   get: getModel,
+  has: hasModel(hasKey),
   delete: deleteModel,
   clear: clearModel,
   forEach: forEachModel,
@@ -158,6 +178,7 @@ const mapModels: Record<string, CollectionModel> = {
 };
 const setModels: Record<string, CollectionModel> = {
   add: addModel(false),
+  has: hasModel(hasMember),
   delete: deleteModel,
   clear: clearModel,
   forEach: forEachModel,

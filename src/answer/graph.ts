@@ -136,6 +136,37 @@ export class Graph {
     return end;
   }
 
+  private resumed: Map<number, number> | null = null;
+  /** The last event before the value of an event was there. Calls and awaits begin long before they give a value. */
+  doneAt(id: number): number {
+    const { trace } = this;
+    if (id <= 0 || !trace.has(id)) return id;
+    const kind = trace.kind(id);
+    if (kind === EventKind.Await) return (this.resumed ??= this.findResumed()).get(id) ?? trace.momentOf(id);
+    if (kind === EventKind.Call && trace.b(id) > id) return trace.b(id);
+    return trace.momentOf(id);
+  }
+
+  /** For each await the event before the next one of the same call. */
+  private findResumed(): Map<number, number> {
+    const { trace } = this;
+    const calls = new Int32Array(trace.end - trace.first);
+    for (let id = trace.first; id < trace.end; id++) {
+      const decision = trace.decision(id);
+      const kind = trace.has(decision) ? trace.kind(decision) : undefined;
+      const isCall = kind === undefined || kind === EventKind.Call || kind === EventKind.Entry;
+      calls[id - trace.first] = isCall ? decision : calls[decision - trace.first]!;
+    }
+    const resumed = new Map<number, number>();
+    const next = new Map<number, number>();
+    for (let id = trace.end - 1; id >= trace.first; id--) {
+      const call = calls[id - trace.first]!;
+      if (trace.kind(id) === EventKind.Await && next.has(call)) resumed.set(id, next.get(call)! - 1);
+      next.set(call, id);
+    }
+    return resumed;
+  }
+
   private bySite: Map<number, number[]> | null = null;
   eventsAt(siteId: number): number[] {
     if (!this.bySite) {

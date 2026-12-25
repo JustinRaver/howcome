@@ -20,6 +20,8 @@ export type Fact =
   | { kind: 'deleted'; text: string; value: string; key: string }
   /** The object has no such property, neither itself nor from its prototypes. */
   | { kind: 'missing'; text: string; key: string; why: MissingReason }
+  /** The object has no such property of its own; the value comes from the prototype that all objects have. */
+  | { kind: 'inherited'; text: string; value: string; key: string; from: string; isArray: boolean }
   | { kind: 'write'; target: string; value: string; given?: string; isEnvironment: boolean }
   | { kind: 'entry'; key: string; value: string }
   | { kind: 'member added'; value: string }
@@ -55,6 +57,8 @@ export type Fact =
   | { kind: 'yields'; value: string }
   | { kind: 'sent'; value: string }
   | { kind: 'deletes'; key: string; isEntry: boolean }
+  /** The assignment replaces a newer value than the one that it was calculated from. */
+  | { kind: 'stale'; replaced: string; place: string; older: string }
   | { kind: 'changed'; what: string; value: string; reason: ChangeCause; call: string }
   | { kind: 'caught'; value: string }
   | { kind: 'case'; a: string; b: string; value: string }
@@ -87,6 +91,8 @@ export type Hint =
   | { about: 'text order'; method: string }
   | { about: 'then' }
   | { about: 'month'; month: number }
+  /** A search had no result, but the same key or element is there as a text instead of a number, or the reverse. */
+  | { about: 'other type'; wanted: string; found: string }
   | { about: 'lastIndex'; index: number; isAfterMatch: boolean };
 
 /** The last condition of a search: for which element, when that is known, and how it came out. */
@@ -150,6 +156,8 @@ export function say(fact: Fact): string {
       return `${fact.text} is ${fact.value}: "${fact.key}" was deleted`;
     case 'missing':
       return `${fact.text} is undefined${sayMissing(fact.key, fact.why)}`;
+    case 'inherited':
+      return `${fact.text} is ${fact.value} from ${fact.from}: the ${fact.isArray ? 'array' : 'object'} has no "${fact.key}" of its own`;
     case 'write': {
       if (fact.given === undefined) return `${fact.target} becomes ${fact.value}`;
       const reason = fact.isEnvironment ? 'process.env only holds texts' : `it cannot hold ${fact.given}`;
@@ -220,6 +228,8 @@ export function say(fact: Fact): string {
       return `next() sent ${fact.value}`;
     case 'deletes':
       return `deletes ${fact.isEntry ? fact.key : `"${fact.key}"`}`;
+    case 'stale':
+      return `replaces ${fact.replaced} from ${fact.place}, but was calculated from the older value ${fact.older}`;
     case 'changed':
       return sayChange(fact);
     case 'caught':
@@ -282,6 +292,8 @@ function sayHint(hint: Hint): string {
       return '; then() ignores this argument, because it is not a function';
     case 'month':
       return ` (months count from 0: ${hint.month} is ${MONTHS[hint.month]})`;
+    case 'other type':
+      return `: there is no ${hint.wanted}, but ${hint.found} (a ${hint.found.startsWith('"') ? 'text' : 'number'})`;
     case 'lastIndex':
       return ` (it started at lastIndex ${hint.index}${hint.isAfterMatch ? ', where the match before ended' : ''})`;
   }

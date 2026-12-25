@@ -37,6 +37,10 @@ Fields are only added within a major version, never renamed or removed.
 The first step is the place that was asked about. The other steps are its causes, and each of them comes after the
 step that led to it. To see the most important ones first, sort by `rank`.
 
+`notes` begin with what explains the most. A line often ran several times. The first notes belong to the run that the answer
+needs. A note that begins with `earlier: ` or `later: ` is about another run of the line, and so are the notes after it,
+unless they name an element such as `(element 2)`.
+
 The answer is a tree, and `from` is its structure: `steps[step.from]` is the effect, `step` its cause, and `relation` says
 how they belong together. `from` is always smaller than the position of the step itself. When a step between the two is
 not listed, `from` names the next one that is. A line that has several effects is listed once, with the first of them.

@@ -150,7 +150,9 @@ export class Investigation {
     if (!trace.has(id))
       throw new NoAnswer(`${JSON.stringify(text)} was printed before the first event that is kept.`);
     const call = trace.a(id);
-    const parts = graph.arguments(call);
+    // A text that is written there tells nothing about why it was printed.
+    const isWritten = (part: number): boolean => part < 0 && trace.siteKind(part) === SiteKind.Literal;
+    const parts = graph.arguments(call).filter((part) => !isWritten(part));
     const matching = parts.filter((part) =>
       this.notes.format.origin(part, id, 1000).includes(JSON.stringify(text).slice(1, -1)),
     );
@@ -332,7 +334,12 @@ export class Investigation {
     const site = main[0] ? trace.siteId(main[0].id) : best && trace.siteId(best.id);
     const target = main[0] && this.targetOf(main[0].id, main[0].node);
     if (target) return this.occurrences(file, location, target);
-    return all.filter(({ id }) => trace.siteId(id) === site).map(({ id }) => ({ id, origin: id }));
+    const same = all.filter(({ id }) => trace.siteId(id) === site);
+    // What a method of `console` returned is of no interest next to what it printed.
+    const printed = same.filter(({ id }) => trace.kind(id) === EventKind.Print);
+    return (printed.length ? printed : same)
+      .map(({ id }) => ({ id: this.graph.doneAt(id), origin: id }))
+      .sort((x, y) => x.id - y.id);
   }
 
   private valuesOf(file: TraceFile, { line }: Location, text: string): Had[] {

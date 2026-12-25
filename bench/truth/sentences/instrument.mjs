@@ -3,6 +3,8 @@
 import * as acorn from 'acorn';
 
 const isFunction = (node) => /^(Function|ArrowFunction)/.test(node.type);
+/** The generator gives such names to what several calls change in turns. */
+const isShared = (text) => /^shared\d+(\.n)?$/.test(text);
 const isAnonymous = (node) =>
   (isFunction(node) && !node.id) ||
   (node.type === 'ClassExpression' && !node.id) ||
@@ -52,6 +54,18 @@ export function instrument(source, name) {
   const named = (node, target) =>
     isAnonymous(node) ? go(node) : `__o.value(${at(target)}, 'assign', ${go(node)})`;
 
+  /** What a store has to say besides the value; the value of the assignment follows. */
+  const store = (node, target) => {
+    const right = node.right ? text(node.right) : '';
+    // Something is calculated with the version that was read before.
+    const usesIt =
+      node.type === 'UpdateExpression' ||
+      node.operator !== '=' ||
+      /(shared\S*|before) \+|\$\{shared/.test(right);
+    const line = source.slice(0, node.start).split('\n').length;
+    return `__o.store(__f, ${at(node)}, __v_${target.split('.')[0]}, ${line}, ${usesIt}`;
+  };
+
   function parameters(node) {
     const own = node.params.map((param, i) => {
       const isRest = param.type === 'RestElement';
@@ -69,7 +83,7 @@ export function instrument(source, name) {
     const middle = node.params.length ? source.slice(node.params.at(-1).end, node.body.start) : '';
     const body =
       node.body.type === 'BlockStatement'
-        ? `{ ${parameters(node)}; ${node.body.body.map((child) => go(child, node.body)).join('\n')} }`
+        ? `{ const __f = new Map(); ${parameters(node)}; ${node.body.body.map((child) => go(child, node.body)).join('\n')} }`
         : `(${parameters(node)}, __o.value(${at(node.body)}, 'return', ${go(node.body)}))`;
     return head + params + middle + body;
   }
@@ -128,7 +142,7 @@ export function instrument(source, name) {
     if (callee.type !== 'MemberExpression') return chain(callee, (fn) => invoke(fn, 'undefined'));
     return chain(callee.object, (base) => {
       const self = `__t${++temporaries}`;
-      const member = `__o.get(${at(callee)}, ${self}, ${keyOf(callee)}, ${quoted(text(callee))})`;
+      const member = `__o.get(${at(callee)}, ${self}, ${keyOf(callee)}, ${quoted(text(callee))}, true)`;
       return callee.optional
         ? `__o.chain(${at(callee)}, ${base}, (${self}) => ${invoke(member, self)})`
         : `((${self}) => ${invoke(member, self)})(${base})`;
@@ -138,6 +152,7 @@ export function instrument(source, name) {
   function go(node, parent, key) {
     switch (node.type) {
       case 'Identifier':
+        return isShared(text(node)) ? `__o.seen(__f, __v_${node.name}, ${node.name})` : text(node);
       case 'Literal':
         return text(node);
       case 'FunctionDeclaration':
@@ -157,11 +172,21 @@ export function instrument(source, name) {
         return around(node);
       case 'VariableDeclarator':
         if (!node.init || node.id.type !== 'Identifier') return around(node);
+        if (isShared(node.id.name)) {
+          const { name: own } = node.id;
+          const line = source.slice(0, node.start).split('\n').length;
+          const first = node.init.type === 'ObjectExpression' ? `${own}.n` : own;
+          return `${own} = ${named(node.init, node.id)}, __v_${own} = __o.versions(__f, ${line}, ${first})`;
+        }
         return `${node.id.name} = ${named(node.init, node.id)}`;
       case 'AssignmentExpression':
         return assignment(node);
       case 'MemberExpression':
         if (node.object.type === 'Super') return around(node);
+        if (isShared(text(node))) {
+          const { name: own } = node.object;
+          return `__o.seen(__f, __v_${own}, __o.get(${at(node)}, ${own}, 'n', ${quoted(text(node))}))`;
+        }
         return `__o.get(${at(node)}, ${go(node.object)}, ${keyOf(node)}, ${quoted(text(node))})`;
       case 'ChainExpression':
         return `(${chain(node.expression)})`;
@@ -182,6 +207,12 @@ export function instrument(source, name) {
         }
         return `__o.unary(${at(node)}, '${node.operator}', ${go(node.argument)})`;
       case 'UpdateExpression':
+        if (isShared(text(node.argument))) {
+          const target = text(node.argument);
+          const seen = `__o.seen(__f, __v_${target.split('.')[0]}, ${target})`;
+          const note = `__o.update(${at(node)}, '${node.operator}', ${target})`;
+          return `(${seen}, ${note}, ${text(node)}, ${store(node, target)}, ${target}))`;
+        }
         if (node.argument.type !== 'Identifier') return around(node);
         return `(__o.update(${at(node)}, '${node.operator}', ${node.argument.name}), ${text(node)})`;
       case 'AwaitExpression':
@@ -238,6 +269,14 @@ export function instrument(source, name) {
 
   function assignment(node) {
     const { left, right, operator } = node;
+    if (isShared(text(left))) {
+      const value =
+        operator === '=' ? go(right) : `__o.binary(${at(node)}, '${operator[0]}', ${go(left)}, ${go(right)})`;
+      const stored = `${store(node, text(left))}, ${value})`;
+      if (left.type === 'MemberExpression')
+        return `__o.set(${at(node)}, ${left.object.name}, 'n', ${stored})`;
+      return `(${left.name} = ${operator === '=' ? `__o.value(${at(node)}, 'assign', ${stored})` : stored})`;
+    }
     if (left.type === 'Identifier') {
       if (operator === '=') return `(${left.name} = ${named(right, node)})`;
       if (/^[-+*/%]=$/.test(operator))
@@ -250,5 +289,5 @@ export function instrument(source, name) {
   }
 
   const body = program.body.map((node) => go(node)).join('\n');
-  return `const __o = globalThis.__watch('${name}');\n${body}\n`;
+  return `const __o = globalThis.__watch('${name}'); const __f = new Map();\n${body}\n`;
 }

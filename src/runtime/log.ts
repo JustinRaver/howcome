@@ -68,6 +68,17 @@ export class IntegerPool {
     this.block[position - this.start] = value;
   }
 
+  /** Adds a flag to a slot that can be in an older block. */
+  mark(position: number, flag: number): void {
+    for (let i = this.starts.length - 1; i >= 0; i--) {
+      const start = this.starts[i]!;
+      if (start > position) continue;
+      const block = this.blocks[i];
+      if (block) block[position - start]! |= flag;
+      return;
+    }
+  }
+
   /** Forgets everything before `position`. */
   dropBefore(position: number): void {
     for (let i = 0; i + 1 < this.starts.length && this.starts[i + 1]! <= position; i++) this.blocks[i] = null;
@@ -199,6 +210,12 @@ export class Log {
     chunk.b[i] = b;
     chunk.tag[i] = this.tag;
     chunk.value[i] = this.payload;
+  }
+
+  /** Adds a flag to a call that was written already. */
+  flag(id: number, flag: number): void {
+    const chunk = this.chunkOf(id);
+    if (chunk) this.pool.mark(chunk.c[id & CHUNK_MASK]!, flag);
   }
 
   textOf(id: number): string {

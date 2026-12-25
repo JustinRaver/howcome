@@ -16,6 +16,10 @@ globalThis.__places = (name) => {
   };
   return {
     value,
+    before(result, range, look) {
+      value(range, look());
+      return result;
+    },
     stored(range, target, stored) {
       value(target, stored);
       return value(range, stored);

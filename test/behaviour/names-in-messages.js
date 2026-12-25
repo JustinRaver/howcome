@@ -112,6 +112,16 @@ t(() =>
 );
 t(() => f.apply(1, 2));
 t(() => f.call.call(1));
+t(() => f.call.apply(1));
+t(() => f.call.apply(1, []));
+t(() => f.call.call.call(1));
+t(() => f.call.call(f.call, 1));
+t(() => f.apply.call(1));
+t(() => f.apply.call(f.call, 1, []));
+t(() => Reflect.apply(f.call, 1, []));
+t(() => Reflect.apply(f.call, 1));
+t(() => Reflect.apply(1, 2, []));
+t(() => [1].map(f.call, 1));
 t(() => JSON.parse(f));
 t(() => Object.defineProperty({}, 'a', { get: 5 }));
 t(() => Object.defineProperty({}, 'a', { get: f, value: 1 }));

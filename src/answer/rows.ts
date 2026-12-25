@@ -2,12 +2,14 @@ import { relative } from 'node:path';
 import type { Node } from '../instrument/scope.js';
 import { SiteKind } from '../instrument/sites.js';
 import type { TraceFile } from '../trace/format.js';
-import { EventKind, ThrowWay } from '../trace/kinds.js';
-import { type Cause, type Explainer, lineOf } from './explain.js';
+import { EventKind, Tag, ThrowWay } from '../trace/kinds.js';
+import { type Cause, type Explainer, inOrder, lineOf } from './explain.js';
 import { type Fact, say } from './facts.js';
 import { oneLine, shorten } from './format.js';
 import type { EdgeKind, Graph } from './graph.js';
 import type { Notes, Stated } from './notes.js';
+import { Strands } from './strands.js';
+import { Updates } from './updates.js';
 
 /** One line of the answer: a source line and what happened there. */
 export interface Row {
@@ -32,22 +34,37 @@ interface Draft extends Row {
   events: Cause[];
 }
 
+interface Note extends Omit<Stated, 'note'> {
+  text: string;
+  /** Tells that the note is about another run of the line than the first one. */
+  before: string;
+}
+
 const MOST_NOTES = 3;
+/** Lost updates are searched for the first causes of a line only, because a line can have thousands. */
+const MOST_COMPARED = 20;
 const NOTHING: Fact = { kind: 'nothing' };
 
 export class RowBuilder {
+  private readonly strands: Strands;
+  private readonly updates: Updates;
+
   constructor(
     private readonly graph: Graph,
     private readonly notes: Notes,
     private readonly explainer: Explainer,
     private readonly root = process.cwd(),
-  ) {}
+  ) {
+    this.strands = new Strands(graph);
+    this.updates = new Updates(graph);
+  }
 
   /** The answer for a question about some events, with at most `most` source lines. */
   rows(events: number[], most: number): Row[] {
     const drafts: Draft[] = [];
     const byPlace = new Map<string, Draft>();
-    const visit = (cause: Cause): void => {
+    const causes = this.explainer.explain(events);
+    for (const cause of inOrder(causes)) {
       const key = lineOf(cause);
       let draft = byPlace.get(key);
       if (!draft) {
@@ -57,10 +74,7 @@ export class RowBuilder {
       }
       draft.events.push(cause);
       if (draft.event === 0 && cause.id > 0) draft.event = cause.id;
-      for (const child of cause.children) visit(child);
-    };
-    const causes = this.explainer.explain(events);
-    for (const cause of causes) visit(cause);
+    }
     this.explainer.importantLines(causes, most).forEach((line, i) => (byPlace.get(line)!.rank = i + 1));
     const listed = drafts.filter(({ rank }) => rank > 0);
     const position = new Map(listed.map((draft, i) => [draft, i]));
@@ -119,16 +133,33 @@ export class RowBuilder {
   private notesFor(row: Row, causes: Cause[]): string[] {
     const { trace } = this.graph;
     const here = new Set(causes.map((c) => c.id));
-    const notes: string[] = [];
-    const telling = new Set<string>();
-    const facts: Stated[] = [];
+    const notes: Note[] = [];
     const rejecting = new Set(
       causes
         .filter((c) => c.id > 0 && trace.kind(c.id) === EventKind.Throw && trace.c(c.id) === ThrowWay.Rejects)
         .map((c) => trace.b(c.id)),
     );
-    for (const cause of causes) {
+    const main = causes[0]?.id ?? 0;
+    const tell = (cause: Cause, fact: Fact): void => {
       const { id } = cause;
+      const text = say(fact);
+      if (!text) return;
+      const equal = notes.find((other) => other.text === text);
+      if (equal) {
+        if (this.isApart(main, equal.event) && !this.isApart(main, id)) equal.event = id;
+        return;
+      }
+      if (id < 0 && (row.code.includes(text) || isQuotedIn(text, row.code))) return;
+      const note: Note = { event: id, parent: cause.parent?.id ?? 0, fact, text, before: '' };
+      // "x is undefined" says less than "x is undefined: the object has no x".
+      const same = notes.findIndex((other) => other.text.startsWith(text) || text.startsWith(other.text));
+      if (same < 0) notes.push(note);
+      else if (text.length > notes[same]!.text.length) notes[same] = note;
+    };
+    for (const [i, cause] of causes.entries()) {
+      const { id } = cause;
+      const stale = i < MOST_COMPARED ? this.staleFact(id) : null;
+      if (stale) tell(cause, stale);
       // `reject(error)` is told as the end of the promise; what the call itself returned does not matter.
       if (rejecting.has(id)) continue;
       if (cause.isAdded || this.isRedundant(id, here) || this.tellsMessage(id, causes)) continue;
@@ -138,36 +169,79 @@ export class RowBuilder {
         causes.some((c) => c !== cause && c.id === id && c.edge?.mode !== 'run')
       )
         continue;
-      const fact = this.factOf(cause);
-      const note = say(fact);
-      if (!note || notes.includes(note)) continue;
-      if (id < 0 && (row.code.includes(note) || isQuotedIn(note, row.code))) continue;
-      facts.push({ event: id, parent: cause.parent?.id ?? 0, fact, note });
-      // "x is undefined" says less than "x is undefined: the object has no x".
-      const same = notes.findIndex((other) => other.startsWith(note) || note.startsWith(other));
-      if (same >= 0) {
-        if (note.length > notes[same]!.length) notes[same] = note;
-        continue;
-      }
-      notes.push(note);
-      if (this.notes.isTelling(fact)) telling.add(note);
+      if (this.isConsoleResult(id)) continue;
+      tell(cause, this.factOf(cause));
     }
     if (notes.length === 0 && causes.length > 0 && causes[0]!.edge) {
-      const { id } = causes[0]!;
-      if (id > 0 && trace.kind(id) !== EventKind.Create) {
+      const { id, parent } = causes[0]!;
+      if (id > 0 && trace.kind(id) !== EventKind.Create && !this.isConsoleResult(id)) {
         const fact = this.notes.fact(id);
-        notes.push(say(fact));
-        facts.push({ event: id, parent: causes[0]!.parent?.id ?? 0, fact, note: say(fact) });
+        const text = say(fact);
+        if (text) notes.push({ event: id, parent: parent?.id ?? 0, fact, text, before: '' });
       }
     }
-    const kept = notes.filter(Boolean);
-    while (kept.length > MOST_NOTES) {
-      const plain = kept.findLastIndex((note) => !telling.has(note));
-      kept.splice(plain > 0 ? plain : MOST_NOTES, 1);
-    }
+    const kept = this.select(notes, main);
     if (this.notes.onFact)
-      for (const stated of facts) if (kept.includes(stated.note)) this.notes.onFact(stated);
-    return kept;
+      for (const { event, parent, fact, text } of kept)
+        this.notes.onFact({ event, parent, fact, note: text });
+    return kept.map(({ before, text }) => before + text);
+  }
+
+  /**
+   * At most `MOST_NOTES` notes. The first ones are about the run of the line that the answer needs, and of those the
+   * telling ones, because the end of a long row is cut. Notes of another run of the line say so.
+   */
+  private select(notes: Note[], first: number): Note[] {
+    if (notes.length < 2) return notes;
+    const main = notes.some(({ event }) => !this.isApart(first, event)) ? first : notes[0]!.event;
+    const isMain = ({ event }: Note): boolean => !this.isApart(main, event);
+    const isTelling = ({ fact }: Note): boolean => this.notes.isTelling(fact);
+    const own = notes.filter(isMain);
+    const others = notes.filter((note) => !isMain(note));
+    const [telling, plain] = [own.filter(isTelling), own.filter((note) => !isTelling(note))];
+    const [otherTelling, otherPlain] = [others.filter(isTelling), others.filter((note) => !isTelling(note))];
+    const byWeight = [...telling, ...otherTelling, ...notes.filter((note) => !isTelling(note))];
+    // A telling note about another run must not come so late that it is cut.
+    const most =
+      otherTelling.length > 0 && telling.length > 0
+        ? Math.min(MOST_NOTES, telling.length + otherTelling.length)
+        : MOST_NOTES;
+    const chosen = new Set(byWeight.slice(0, most));
+    const isLater = ({ event }: Note): boolean => this.strands.of(event)[0]! > this.strands.of(main)[0]!;
+    let last = '';
+    for (const note of [...otherTelling, ...otherPlain]) {
+      if (!chosen.has(note) || namesElement(note.fact)) continue;
+      const way = isLater(note) ? 'later: ' : 'earlier: ';
+      if (way !== last) note.before = way;
+      last = way;
+    }
+    return [...telling, ...plain, ...otherTelling, ...otherPlain].filter((note) => chosen.has(note));
+  }
+
+  /** Whether an event belongs to another run of the line. */
+  private isApart(main: number, id: number): boolean {
+    return id !== main && id > 0 && main > 0 && this.strands.areApart(main, id);
+  }
+
+  /** What an assignment lost when it was calculated from a value that is not the latest one. */
+  private staleFact(id: number): Fact | null {
+    const stale = this.updates.stale(id);
+    if (!stale) return null;
+    const { trace } = this.graph;
+    const replaced = this.notes.valueAt(stale.replaced, id - 1);
+    const older = this.notes.valueAt(stale.older, id - 1);
+    const place = this.explainer.place(stale.replaced);
+    if (replaced === older || !place) return null;
+    const isHere = place.file === trace.fileOfSite(trace.siteId(id));
+    const where = isHere ? `line ${place.line}` : `${this.path(place.file)}:${place.line}`;
+    return { kind: 'stale', replaced, older, place: where };
+  }
+
+  /** `console.log(…)` is on a line for what it prints, and what it returns is always undefined. */
+  private isConsoleResult(id: number): boolean {
+    const { trace } = this.graph;
+    if (id <= 0 || trace.kind(id) !== EventKind.NativeCall || trace.value(id)?.tag === Tag.Open) return false;
+    return !this.graph.isCallback(id) && /^console\.\w+$/.test(trace.extra(id).t ?? '');
   }
 
   /** Whether another event on the same line already tells the same. */
@@ -231,6 +305,9 @@ export class RowBuilder {
     return name && name !== value ? { kind: 'value', name, value, isNullKept: false } : NOTHING;
   }
 }
+
+/** Notes such as "word is "tea" (element 3)" already tell which round of a loop they are about. */
+const namesElement = (fact: Fact): boolean => fact.kind === 'item' && fact.position >= 0;
 
 function operandOf(node: Node): Node | null {
   switch (node.type) {

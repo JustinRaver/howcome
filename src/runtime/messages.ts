@@ -58,6 +58,16 @@ export const notAsyncIterable = (text: string, value: unknown): string =>
 
 export const notAFunction = (value: unknown): string => `${described(value)} is not a function`;
 
+/** Before Node 26, the engine names the code when `Function.prototype.call` is called on something else. */
+export const namesLostCall = ((): boolean => {
+  try {
+    apply(Function.prototype.call, 1, []);
+  } catch (error) {
+    return (error as Error).message === 'apply is not a function';
+  }
+  return false;
+})();
+
 /** The error for something that cannot be called where the engine itself uses `Reflect`. */
 export function thrownBy(fn: unknown, args: unknown[], isConstruct: boolean): unknown {
   return withRoom(() => {

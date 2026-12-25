@@ -20,7 +20,7 @@ const WORDS = ['x', 'eu', 'k=v', 'a,b,c', 'Hello', '', '12', 'z y'];
  * without any effect; `names` are the variables that exist after it.
  */
 export function generate(seed) {
-  const random = randomFrom(seed);
+  let random = randomFrom(seed);
   const int = (n) => Math.floor(random() * n);
   const pick = (list) => list[int(list.length)];
   const chance = (p) => random() < p;
@@ -669,12 +669,39 @@ export function generate(seed) {
     },
   });
 
+  const lookups = {
+    dictionary: () => {
+      const from = some('object', 'instance', 'array');
+      const name = pick(['constructor', 'toString', 'valueOf', 'map', 'a', '__proto__']);
+      define('v', 'any', chance(0.5) ? `${from}['${name}']` : `${from}[${text()} && '${name}']`);
+    },
+    inherited: () =>
+      define('v', 'any', `${some('object', 'array')}.${pick(['constructor', 'toString', 'hasOwnProperty'])}`),
+    otherType: () => {
+      const key = int(4);
+      const map = define('m', 'map', `new Map([[${key}, ${value(1)}], ['${key + 1}', ${value(1)}]])`);
+      for (const one of [`'${key}'`, String(key + 1), `'${key + 1}'`])
+        define('v', 'any', `${map}.${pick(['get', 'has'])}(${one})`);
+    },
+    otherElement: () => {
+      const list = define('l', 'array', `[${int(4)}, '${int(4)}', ${value(1)}]`);
+      const wanted = pick([String(int(4)), `'${int(4)}'`]);
+      define('v', 'any', `${list}.${pick(['includes', 'indexOf', 'lastIndexOf'])}(${wanted})`);
+    },
+  };
+
   const groups = [make, make, change, change, change, read, flow];
   for (const first of [make.array, make.object, make.parsedObject, make.class, make.map]) first();
   const wanted = 24 + int(20);
   for (let i = 0; i < wanted; i++) {
     pick(Object.values(pick(groups)))();
     // Another name for an object shows how it looks at that moment.
+    if (chance(0.45)) make.alias();
+  }
+  // These came later. With numbers of their own, the lines before stay the same for every seed.
+  random = randomFrom(seed ^ 0x2545f491);
+  for (let i = 0; i < 4; i++) {
+    pick(Object.values(lookups))();
     if (chance(0.45)) make.alias();
   }
   return lines;

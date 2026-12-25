@@ -36,6 +36,8 @@ const PLACES = {
   [EventKind.Catch]: ['catch'],
   [EventKind.Case]: ['case'],
 };
+/** The events that store a value in a variable. */
+const STORES = new Set([EventKind.Assign, EventKind.Operation]);
 const isCall = (kind) => kind === EventKind.Call || kind === EventKind.NativeCall;
 
 /** Finds the note of the plain run for an event: the n-th at a place, counted from the last one. */
@@ -45,11 +47,11 @@ class Matcher {
     Object.assign(this, { investigation, file, records, trace: investigation.trace });
   }
 
-  recordOf(id) {
+  recordOf(id, places = PLACES[this.trace.kind(id)] ?? []) {
     const { trace } = this;
     const [, start, end] = trace.site(trace.siteId(id));
     const kind = trace.kind(id);
-    for (const what of PLACES[kind] ?? []) {
+    for (const what of places) {
       const all = this.records.at[`${start}:${end} ${what}`];
       if (!all) continue;
       const position = this.positionOf(id, kind);
@@ -220,6 +222,8 @@ function claims(fact, id, matcher, stated) {
         [fact.value, record.value],
         [fact.text, record.text],
         [fact.key ?? record.shownKey, record.shownKey],
+        // Of an object that was dropped, the answer does not know what it has of its own.
+        [trace.first > 1 ? null : record.inheritedFrom, null],
         // When the deletion was dropped, the answer cannot know that there was one.
         [
           trace.first > 1 ||
@@ -228,6 +232,22 @@ function claims(fact, id, matcher, stated) {
             record.object === 0 ||
             record.kind === 'proxy',
           true,
+        ],
+      ];
+    case 'inherited':
+      if (!isThere) return null;
+      return [
+        [fact.value, record.value],
+        [fact.text, record.text],
+        [fact.key, record.key],
+        [fact.from, record.inheritedFrom],
+        [fact.isArray, record.size >= 0],
+      ];
+    case 'stale':
+      return [
+        [
+          `${fact.replaced} from ${fact.place} instead of ${fact.older}`,
+          matcher.recordOf(id, ['store'])?.stale,
         ],
       ];
     case 'deleted':
@@ -273,7 +293,7 @@ function claims(fact, id, matcher, stated) {
         textOfCall(fact.text, record, 60),
         [fact.outcome, record.outcome],
         [fact.outcome === 'returned' && fact.value, fact.outcome === 'returned' && record.value],
-        ...hintClaims(fact.hint, record),
+        ...hintClaims(fact.hint, record, trace),
       ];
     case 'gave':
       if (!isThere || !isCallback) return null;
@@ -370,7 +390,9 @@ function reasons({ key, why }, record) {
   }
 }
 
-function hintClaims(hint, { isArray, callee }) {
+function hintClaims(hint, { isArray, callee, other }) {
+  if (other || hint?.about === 'other type')
+    return [[hint?.about === 'other type' && `${hint.wanted}, ${hint.found}`, other?.join(', ')]];
   if (hint?.about === 'text order') return [[isArray && /sort/i.test(callee), true]];
   if (hint?.about === 'month') return [[/Date/.test(callee), true]];
   return [];
@@ -414,6 +436,9 @@ export function checkSentences(folder, seeds, events = null) {
     sentences: {},
     unchecked: {},
     samples: [],
+    /** Steps with the one that led to them, and assignments to what several calls change. */
+    steps: 0,
+    updates: 0,
     wrong: [],
     hasDropped: investigation.trace.first > 1,
   };
@@ -422,6 +447,43 @@ export function checkSentences(folder, seeds, events = null) {
     found.wrong.push({ seed: seeds.join(), note: 'a failure', said: failure.message, truth: 'no failure' });
   for (const program of programs) checkProgram(investigation, program, reports[program.name], found);
   return found;
+}
+
+/** Every step names an earlier one as the step that led to it. */
+function checkSteps({ steps }, seed, line, found) {
+  steps.forEach(({ from }, i) => {
+    found.steps++;
+    if (from !== null && !(from >= 0 && from < i))
+      found.wrong.push({ seed, line, code: '', note: 'the step before', said: from, truth: `below ${i}` });
+  });
+}
+
+/** Every lost update has to be told, too. */
+function checkUpdates(matcher, ids, seed, source, found) {
+  const { trace, investigation, file } = matcher;
+  const { notes, rows } = investigation;
+  if (trace.first > 1) return;
+  const { onFact } = notes;
+  for (const id of ids) {
+    const [, start] = trace.site(trace.siteId(id));
+    // The calculation of `shared1.n += 2` is an event of its own.
+    const isProperty = /^shared\d+\.n/.test(file.source.slice(start));
+    const isStore = isProperty ? trace.kind(id) === EventKind.Write : STORES.has(trace.kind(id));
+    const record = isStore && matcher.recordOf(id, ['store']);
+    if (!record) continue;
+    let isTold = false;
+    notes.onFact = (stated) => {
+      if (stated.event === id && stated.fact.kind === 'stale') isTold = true;
+      onFact(stated);
+    };
+    rows.rows([id], 4);
+    found.updates++;
+    if (isTold === (record.stale !== null)) continue;
+    const { line } = trace.placeAt(file, trace.site(trace.siteId(id))[1]);
+    const code = source.split('\n')[line - 1];
+    found.wrong.push({ seed, line, code, note: 'a lost update', said: isTold, truth: record.stale });
+  }
+  notes.onFact = onFact;
 }
 
 /** The functions of a race wait for a number of turns, so the source tells which one has to win. */
@@ -491,6 +553,7 @@ function checkProgram(investigation, { seed, name, source }, records, found) {
   for (const id of ids) check({ event: id, parent: 0, fact: notes.fact(id), note: notes.note(id) });
   checkRaces(matcher, seed, source, found);
   notes.onFact = check;
+  checkUpdates(matcher, ids, seed, source, found);
   for (const id of ids) if (trace.kind(id) === EventKind.Throw) rows.rows([id], 16);
   lines.forEach((_, i) => {
     if (isNoise(i + 1)) return;
@@ -500,7 +563,7 @@ function checkProgram(investigation, { seed, name, source }, records, found) {
       () => investigation.whyNot(file, location),
     ])
       try {
-        question();
+        checkSteps(question(), seed, i + 1, found);
       } catch (error) {
         if (error.constructor.name !== 'NoAnswer') throw error;
       }

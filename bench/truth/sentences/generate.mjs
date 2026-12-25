@@ -32,7 +32,7 @@ for (const name of Object.keys(other)) {
 
 /** The text of a program. It never ends with an error, and every rejection is dealt with. */
 export function sentences(seed) {
-  const random = randomFrom(seed);
+  let random = randomFrom(seed);
   const int = (n) => Math.floor(random() * n);
   const pick = (list) => list[int(list.length)];
   const chance = (p) => random() < p;
@@ -356,8 +356,91 @@ export function sentences(seed) {
       ),
   };
 
+  const updates = {
+    /**
+     * Calls that change the same variable or property in turns. `instrument.mjs` counts the versions of everything
+     * that is called `shared…`.
+     */
+    shared: () => {
+      const [shared, wait, task, bump] = [fresh('shared'), fresh('f'), fresh('f'), fresh('f')];
+      const isProperty = chance(0.5);
+      const name = isProperty ? `${shared}.n` : shared;
+      const isNested = chance(0.4);
+      const more = () => pick([String(int(4)), `await ${wait}(p, ${int(3)})`, `await ${wait}(p, turns)`]);
+      const turn = () => pick(['', `  await ${wait}(p, ${int(3)});`]);
+      const bodies = [
+        [`${name} += ${more()};`],
+        [`const before = ${name};`, turn(), `${name} = before + ${more()};`],
+        [`const got = ${more()};`, `${name} = ${name} + got;`],
+        [`${name} = ${more()};`],
+        [`${name}++;`],
+        [`const before = ${name};`, turn(), `${name} = before;`],
+        [`${name} += ${bump}();`],
+        [`${name} = \`\${${name}}\${${more()}}\`;`],
+      ];
+      const start = isProperty ? `{ n: ${int(9)} }` : int(9);
+      line(`const ${wait} = async (x, turns) => { for (let i = 0; i < turns; i++) await null; return x; };`);
+      const group = isNested ? fresh('f') : null;
+      if (group) line(`async function ${group}(q) {`);
+      line(`let ${shared} = ${start};`);
+      line(`function ${bump}() {`);
+      line(`  ${name} += ${int(3)};`);
+      line(`  return ${int(3)};`);
+      line('}');
+      line(`async function ${task}(p, turns) {`);
+      if (chance(0.5)) line(`  await ${wait}(p, turns);`);
+      const first = pick(bodies);
+      for (const step of first) if (step) line(`  ${step}`);
+      // `++` makes a number of a text first, which the check does not follow.
+      const others = first === bodies.at(-1) ? [bodies[0]] : [bodies[0], bodies[4], bodies[6]];
+      if (chance(0.4)) for (const step of pick(others)) line(`  ${step}`);
+      line('}');
+      const calls = Array.from({ length: 2 + int(2) }, () => `${task}(${int(9)}, ${int(4)})`);
+      line(`await Promise.all([${calls.join(', ')}]);`.replace(/^await /, group ? 'await ' : ''));
+      if (group) {
+        line(`return ${name};`);
+        line('}');
+        line(`${group}(1);`);
+        line(`${group}(2);`);
+      }
+    },
+  };
+
+  const lookups = {
+    dictionary: () => {
+      const name = pick(['constructor', 'toString', 'valueOf', 'map', 'a', '__proto__']);
+      const from = pick([have('object'), have('object'), have('list'), 'Object.create(null)', '{ a: 1 }']);
+      const code = from.startsWith('{') ? `(${from})` : from;
+      define('any', `${code}${pick([`['${name}']`, `[\`${name}\`]`, `.${name}`])}`);
+    },
+    called: () => define('any', `${have('object')}.${pick(['toString', 'valueOf'])}()`),
+    own: () => {
+      const target = have('object');
+      line(`${target}['constructor'] = ${simple()};`);
+      define('any', `${target}['constructor']`);
+    },
+    otherType: () => {
+      const wanted = int(4);
+      const map = define('map', `new Map([[${wanted}, ${simple()}], ['${wanted + 1}', ${simple()}]])`);
+      for (const one of [`'${wanted}'`, String(wanted + 1), `'${wanted + 1}'`, `'0${wanted}'`])
+        define('any', `${map}.${pick(['get', 'has'])}(${one})`);
+      define('any', `new Set([${int(3)}, '${int(3)}']).has(${pick([int(3), `'${int(3)}'`])})`);
+    },
+    otherElement: () => {
+      const method = pick(['includes', 'indexOf', 'lastIndexOf']);
+      const from = method !== 'lastIndexOf' && chance(0.2) ? ', 1' : '';
+      define(
+        'any',
+        `[${int(3)}, '${int(3)}', ${simple()}].${method}(${pick([int(3), `'${int(3)}'`])}${from})`,
+      );
+    },
+  };
+
   for (const first of [make.object, make.nested, make.list, make.number, make.map]) first();
   const groups = [make, properties, properties, change, outside, outside, calls, calls, flow, flow, waiting];
   for (let i = 0; i < 22; i++) pick(Object.values(pick(groups)))();
+  // These came later. With numbers of their own, the lines before stay the same for every seed.
+  random = randomFrom(seed ^ 0x2545f491);
+  for (let i = 0; i < 5; i++) pick([updates.shared, updates.shared, ...Object.values(lookups)])();
   return lines.join('\n');
 }

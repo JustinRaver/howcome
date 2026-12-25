@@ -21,6 +21,8 @@ import {
 import { Formatter, nearest, oneLine, shorten } from './format.js';
 import type { Graph } from './graph.js';
 
+const OBJECT_NAMES = new Set(Object.getOwnPropertyNames(Object.prototype));
+const ARRAY_NAMES = new Set(Object.getOwnPropertyNames(Array.prototype));
 const SEARCHES = new Set(['find', 'findLast', 'findIndex', 'findLastIndex', 'filter', 'some', 'every']);
 const NOTHING: Fact = { kind: 'nothing' };
 const BRANCHES: Partial<Record<SiteKind, BranchKind>> = {
@@ -271,9 +273,39 @@ export class Notes {
       trace.kind(id) === EventKind.ReadComputed && this.graph.node(id)?.type === 'MemberExpression';
     const keyOrigin = isComputed ? trace.list(trace.c(id), 2) : 0;
     if (this.isMissing(id)) return { kind: 'missing', text, key, why: this.whyMissing(id, key, keyOrigin) };
+    const from = this.inheritedFrom(id, key);
+    if (from) {
+      const isArray = this.graph.objects.kindOf(this.objectOf(id)) === ObjectKind.Array;
+      return { kind: 'inherited', text, value, key, from, isArray };
+    }
     const fact: Fact = { kind: 'read', text, value, isNullKept: this.isNullKept(id) };
     if (keyOrigin !== 0) fact.key = this.format.origin(keyOrigin, id, 30);
     return fact;
+  }
+
+  /**
+   * The builtin prototype that a value comes from although the program looks into an object or an array as a
+   * dictionary; an empty text when that is not so. Calls of methods are left out, because they mean the prototype.
+   */
+  private inheritedFrom(id: number, key: string): string {
+    const { trace, objects } = this.graph;
+    if (trace.b(id) !== 0 || !(OBJECT_NAMES.has(key) || ARRAY_NAMES.has(key))) return '';
+    const object = this.objectOf(id);
+    const kind = objects.kindOf(object);
+    if (object === 0 || (kind !== ObjectKind.Object && kind !== ObjectKind.Array)) return '';
+    const node = this.graph.node(id);
+    const file = trace.fileOfSite(trace.siteId(id));
+    const parent = node && file && this.graph.source(file).parent(node);
+    const isCalled = parent?.type === 'CallExpression' && parent.callee === node;
+    if (isCalled && (kind === ObjectKind.Array || trace.kind(id) === EventKind.Read)) return '';
+    const state = objects.stateAt(object, id);
+    if (!state.isKnown || state.named.has(key)) return '';
+    if (kind === ObjectKind.Array) {
+      if (state.className !== 'Array' || key === 'length') return '';
+      return ARRAY_NAMES.has(key) ? 'Array.prototype' : 'Object.prototype';
+    }
+    const isComplete = state.named.size >= state.size;
+    return state.className === 'Object' && isComplete && OBJECT_NAMES.has(key) ? 'Object.prototype' : '';
   }
 
   private whyMissing(id: number, key: string, keyOrigin: number): MissingReason {
@@ -351,6 +383,8 @@ export class Notes {
   isTelling(fact: Fact): boolean {
     switch (fact.kind) {
       case 'missing':
+      case 'inherited':
+      case 'stale':
         return true;
       case 'value':
       case 'read':
@@ -360,6 +394,11 @@ export class Notes {
       default:
         return false;
     }
+  }
+
+  /** The recorded value of an event, at the time of another one. */
+  valueAt(id: number, moment: number): string {
+    return this.format.value(this.graph.trace.value(id), moment);
   }
 
   /** Who called the function that began with `entry`, which is not a call in recorded code. */
@@ -472,8 +511,21 @@ export class Notes {
       this.orderHint(id, method) ??
       this.monthHint(id, callee, isNew) ??
       this.lastIndexHint(id, method) ??
+      this.otherTypeHint(id) ??
       this.thenHint(id, method)
     );
+  }
+
+  /** The recorder has looked for the other type at the time of the call. */
+  private otherTypeHint(id: number): Hint | null {
+    const { trace } = this.graph;
+    const key = this.graph.arguments(id)[0];
+    if (!key || (trace.list(trace.c(id), 0) & CallFlag.OtherType) === 0) return null;
+    const value = trace.value(key);
+    const text = trace.stringOf(value);
+    if (text !== null) return { about: 'other type', wanted: JSON.stringify(text), found: text };
+    if (value?.tag !== Tag.Number) return null;
+    return { about: 'other type', wanted: String(value.payload), found: `"${value.payload}"` };
   }
 
   /** Arrays of bytes and numbers are sorted as numbers. */

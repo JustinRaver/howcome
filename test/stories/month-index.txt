@@ -9,8 +9,8 @@ Error: Due on 2024-03-15
 #8   month-index.js:5  const due = dueDate(2024, 2, 15);
                          dueDate(2024, 2, 15) returned Date 2024-03-15T00:00:00.000Z
 #7   month-index.js:2  return new Date(Date.UTC(year, month, day));
-                         new Date(1710460800000) gave Date 2024-03-15T00:00:00.000Z; Date.UTC(2024, 2, 15) gave
-                         1710460800000 (months count from 0: 2 is March)
+                         Date.UTC(2024, 2, 15) gave 1710460800000 (months count from 0: 2 is March); new
+                         Date(1710460800000) gave Date 2024-03-15T00:00:00.000Z
 #2   month-index.js:1  function dueDate(year, month, day) {              ← year is 2024; month is 2; day is 15
 
 Ask about one step: howcome why '#11'

@@ -116,6 +116,8 @@ export const CallFlag = {
   Builtin: 8,
   /** The source calls the function with its `call` or `apply`. */
   Unwrapped: 16,
+  /** A search for a number or a text had no result, but it would have had one for the other type. */
+  OtherType: 32,
 } as const;
 
 /** How an error came up in a call. */

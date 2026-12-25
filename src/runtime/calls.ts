@@ -1,4 +1,4 @@
-import { typeError, thrownBy } from './messages.js';
+import { namesLostCall, typeError, thrownBy } from './messages.js';
 import { types } from 'node:util';
 import { CallFlag, EventKind, type ThrowWay } from '../trace/kinds.js';
 import { restoreAssertMessage } from './assertions.js';
@@ -81,6 +81,9 @@ export class Calls extends Literals {
     const isConstruct = (flags & CallFlag.Construct) !== 0;
     if (typeof fn !== 'function' || (isConstruct && !this.canConstruct(fn)))
       this.notCallable(s, d, fo, isConstruct ? 'constructor' : 'function');
+    // The engine would name the code of the recorder.
+    const isNamed = (flags & CallFlag.Callback) === 0 || (flags & CallFlag.Element) !== 0;
+    if (namesLostCall && isNamed && isLostCall(fn, self, args)) this.notCallable(s, d, fo, 'function');
     this.lookAt(self, args);
     const target = isConstruct ? this.constructorSite(fn as object) : this.siteOf(fn as object);
     const kind = target > 0 ? EventKind.Call : EventKind.NativeCall;
@@ -659,6 +662,13 @@ function notePassed(value: unknown): void {
 
 const functionCall = Function.prototype.call;
 const functionApply = Function.prototype.apply;
+
+/** Whether `Function.prototype.call` itself gets something else than a function to call. */
+function isLostCall(fn: unknown, self: unknown, args: unknown[]): boolean {
+  if (fn === functionCall) return typeof self !== 'function';
+  if (fn === apply) return args[0] === functionCall && typeof args[1] !== 'function' && isObject(args[2]);
+  return fn === functionApply && self === functionCall && typeof args[0] !== 'function' && isObject(args[1]);
+}
 const isArguments = (value: unknown): value is unknown[] => types.isArgumentsObject(value);
 const makesError = (fn: unknown): boolean =>
   fn === Error || getPrototypeOf(fn as object) === Error || fn === Error.captureStackTrace;

@@ -9,8 +9,8 @@ Error: Total is NaN
 #6   wrong-key.js:7   const orders = [
                         orders is [{ size: "small", count: 2 }, { size: "Medium", count: 1 }]
 #29  wrong-key.js:4   return prices[order.size] * order.count;
-                        undefined * 1 = NaN; prices[order.size] is undefined: the object has no "Medium", but it has
-                        "medium"; order.size is "Medium"
+                        prices[order.size] is undefined: the object has no "Medium", but it has "medium"; undefined *
+                        1 = NaN; order.size is "Medium"
 #4   wrong-key.js:9   { size: 'Medium', count: 1 },
 #2   wrong-key.js:1   const prices = { small: 4, medium: 6, large: 9 };
                         prices is { small: 4, medium: 6, large: 9 }

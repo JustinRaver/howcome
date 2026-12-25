@@ -68,6 +68,15 @@ export const PRICE = {
   repeated: 3,
 };
 
+/** All causes, each one in front of its own causes. A chain of them can be longer than the stack. */
+export function* inOrder(causes: Cause[]): Generator<Cause> {
+  const open = causes.toReversed();
+  for (let cause = open.pop(); cause; cause = open.pop()) {
+    yield cause;
+    for (let i = cause.children.length - 1; i >= 0; i--) open.push(cause.children[i]!);
+  }
+}
+
 /** Selects the causes of an event that belong in a short answer. */
 export class Explainer {
   constructor(
@@ -102,12 +111,10 @@ export class Explainer {
    */
   importantLines(causes: Cause[], most: number): string[] {
     const weights = new Map<string, number>();
-    const visit = (cause: Cause): void => {
+    for (const cause of inOrder(causes)) {
       const weight = cause.edge ? Math.exp(-cause.cost / REACH) : Infinity;
       if (!cause.isPassedOn) weights.set(lineOf(cause), (weights.get(lineOf(cause)) ?? 0) + weight);
-      cause.children.forEach(visit);
-    };
-    causes.forEach(visit);
+    }
     return [...weights]
       .toSorted(([, x], [, y]) => (x === y ? 0 : y - x))
       .slice(0, most)
