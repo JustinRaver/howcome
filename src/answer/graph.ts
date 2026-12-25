@@ -470,6 +470,7 @@ const HIDES_STATE = new Set<ObjectKind>([
   ObjectKind.RegExp,
   ObjectKind.Object,
   ObjectKind.Other,
+  ObjectKind.Module,
 ]);
 /** Moves of array elements that are listed for one read. */
 const MOST_MOVES = 20;

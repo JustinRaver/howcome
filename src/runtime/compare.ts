@@ -1,11 +1,11 @@
 import { EventKind, ObjectKind, Tag } from '../trace/kinds.js';
-import { DESCRIBED_PROPERTIES, dateTime, type Heap, namesOf, sizeOf } from './heap.js';
+import { DESCRIBED_PROPERTIES, dateTime, type Heap, sizeOf } from './heap.js';
 import { eachEntry, SafeMap } from './safe.js';
 import type { Shadow } from './shadow.js';
 
 const { ceil, min } = Math;
 
-const { getOwnPropertyDescriptor, hasOwn, is } = Object;
+const { getOwnPropertyDescriptor, hasOwn, is, keys: ownKeys } = Object;
 
 /** Finds out whether an object still is what its last description and the recorded changes after it say. */
 export class Comparison {
@@ -76,7 +76,7 @@ export class Comparison {
     changed: unknown[],
   ): boolean {
     const { keys, log } = this.heap;
-    const names = namesOf(object);
+    const names = ownKeys(object);
     // The message of an error is described although it usually is hidden.
     const isHidden = kind === ObjectKind.Error && start < end && !names.includes('message');
     const rows = new SafeMap<number, number>();

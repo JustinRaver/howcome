@@ -122,5 +122,7 @@ export const ObjectKind = {
   Other: 10,
   /** `process.env`: private, so neither its names nor its values are recorded. */
   Environment: 11,
+  /** All exports of a module: they change without an assignment to this object, so they are not listed. */
+  Module: 12,
 } as const;
 export type ObjectKind = (typeof ObjectKind)[keyof typeof ObjectKind];

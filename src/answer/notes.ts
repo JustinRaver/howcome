@@ -200,6 +200,7 @@ export class Notes {
       return `${text} is undefined: the index is ${key}, the array has ${size} element${size === 1 ? '' : 's'}`;
     }
     if (state.kind === ObjectKind.Environment) return `${text} is undefined: process.env has no "${key}"`;
+    if (state.kind === ObjectKind.Module) return `${text} is undefined`;
     const names = [...state.named.keys()];
     const given = shownKey ? trace.value(trace.list(trace.c(id), 2)) : undefined;
     if (given?.tag === Tag.Object) {

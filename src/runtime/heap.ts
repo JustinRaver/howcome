@@ -40,7 +40,7 @@ const MOST_DESCRIBED_VALUES = 24_000_000;
 const DESCRIBED_LEVELS = 2;
 /** Objects inside of an object that are compared again with it. An answer has no room for more of them. */
 const MOST_REFRESHED = 24;
-const { getPrototypeOf, getOwnPropertyDescriptor, getOwnPropertyNames, keys: ownKeys } = Object;
+const { getPrototypeOf, getOwnPropertyDescriptor, keys: ownKeys } = Object;
 const toStringOfFunction = Function.prototype.toString;
 
 const isReference = (value: unknown): value is object =>
@@ -267,7 +267,7 @@ export class Heap {
         // Functions are shown by name, and looking into a proxy would run the traps of the program.
         return;
     }
-    const names = namesOf(object);
+    const names = ownKeys(object);
     const shown = min(names.length, DESCRIBED_PROPERTIES);
     for (let i = 0; i < shown; i++) this.own(object, names[i]!, this.log.key(names[i]!), inside);
   }
@@ -378,22 +378,6 @@ function forEachContent(object: object, most: number, visit: (value: object) => 
   }
 }
 
-/** The enumerable names of an object, without the exports of a module that is not that far yet: they cannot be read. */
-export function namesOf(object: object): string[] {
-  if (!types.isModuleNamespaceObject(object)) return ownKeys(object);
-  const names: string[] = [];
-  const all = getOwnPropertyNames(object);
-  for (let i = 0; i < all.length; i++) {
-    try {
-      getOwnPropertyDescriptor(object, all[i]!);
-      names[names.length] = all[i]!;
-    } catch {
-      // The engine offers no other way to find out.
-    }
-  }
-  return names;
-}
-
 export function sizeOf(object: object, kind: ObjectKind): number {
   switch (kind) {
     case ObjectKind.Array:
@@ -404,7 +388,7 @@ export function sizeOf(object: object, kind: ObjectKind): number {
       return setSize.call(object as Set<unknown>);
     case ObjectKind.Object:
     case ObjectKind.Error:
-      return namesOf(object).length;
+      return ownKeys(object).length;
     default:
       return 0;
   }
@@ -424,6 +408,7 @@ function kindOf(object: object): ObjectKind {
   if (types.isProxy(object)) return ObjectKind.Proxy;
   if (typeof object === 'function') return ObjectKind.Function;
   if (object === env) return ObjectKind.Environment;
+  if (types.isModuleNamespaceObject(object)) return ObjectKind.Module;
   if (isArray(object) || types.isTypedArray(object)) return ObjectKind.Array;
   if (types.isMap(object)) return ObjectKind.Map;
   if (types.isSet(object)) return ObjectKind.Set;

@@ -126,8 +126,9 @@ Where a program can notice the recorder:
   the limit, because Node does not take `--stack-size` from `NODE_OPTIONS`; `howcome node --stack-size=3000 app.js` does.
 - `Error.stackTraceLimit` starts at 60 instead of 10, because frames of the recorder are removed from stack traces
   afterwards. Programs that read `CallSite` objects themselves see the frames.
-- Places in error messages have the right file and line. The column can be another one inside the same expression, and
-  after `extends` with a value on several lines the line can be a later one.
+- Places in stack traces have the right file. The column can be another one inside the same expression. The line is right
+  too, except that an expression on several lines after `extends` or in `for … of` can be reported at one of its other
+  lines.
 - A `TypeError` that quotes the code can quote it in other words, for example `(intermediate value).id is not a function`
   instead of `nothing.id is not a function`. This happens in nested spreads and conditions, in patterns, and for objects
   that are not iterable. The type of the error is always the same.

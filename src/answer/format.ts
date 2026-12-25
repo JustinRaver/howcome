@@ -90,6 +90,8 @@ export class Formatter {
         return 'a Proxy';
       case ObjectKind.Environment:
         return 'process.env';
+      case ObjectKind.Module:
+        return 'the exports of a module';
       case ObjectKind.Array:
         return this.array(state, slot, most, depth);
       default:

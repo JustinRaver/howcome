@@ -67,12 +67,25 @@ export const libraries = [
   },
 ];
 
+const loopback = fileURLToPath(new URL('loopback.cjs', import.meta.url));
+
 /** Arguments for Node that run the tests of a package. */
 export function testCommand(library, { bail = false, tests = library.tests ?? [], title } = {}) {
   if (library.runner === 'node:test')
-    return ['--test', '--test-concurrency=2', '--test-reporter=tap', ...tests];
+    return ['--require', loopback, '--test', '--test-concurrency=2', '--test-reporter=tap', ...tests];
   const more = [...(bail ? ['--bail'] : []), ...(title ? ['--fgrep', title] : [])];
-  return [mocha, '--reporter', 'json', '--timeout', '20000', ...(library.options ?? []), ...more, ...tests];
+  return [
+    '--require',
+    loopback,
+    mocha,
+    '--reporter',
+    'json',
+    '--timeout',
+    '20000',
+    ...(library.options ?? []),
+    ...more,
+    ...tests,
+  ];
 }
 
 const npmInstall = (cwd, ...packages) =>
