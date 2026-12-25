@@ -9,6 +9,7 @@ import { type Fact, say, SKIPPED_THROW } from './facts.js';
 import { oneLine, shorten } from './format.js';
 import type { EdgeKind, Graph } from './graph.js';
 import type { Notes, Stated } from './notes.js';
+import { Overlooked } from './overlooked.js';
 import { Rounds } from './rounds.js';
 import { Strands } from './strands.js';
 import { Updates } from './updates.js';
@@ -51,6 +52,7 @@ export class RowBuilder {
   private readonly strands: Strands;
   private readonly updates: Updates;
   private readonly rounds: Rounds;
+  private readonly overlooked: Overlooked;
 
   constructor(
     private readonly graph: Graph,
@@ -62,6 +64,8 @@ export class RowBuilder {
     this.strands = new Strands(graph);
     this.updates = new Updates(graph);
     this.rounds = new Rounds(graph, notes);
+    this.overlooked = new Overlooked(graph, notes, this.updates, (id, from) => this.where(id, from));
+    explainer.isRemarkable = (id, file) => this.overlooked.replaced({ id, file }) !== null;
   }
 
   /**
@@ -94,7 +98,7 @@ export class RowBuilder {
     };
     return listed.map((draft) => {
       const { events: list, ...row } = draft;
-      return { ...row, notes: this.notesFor(row, list), from: from(draft) };
+      return { ...row, notes: this.notesFor(row, list, moment), from: from(draft) };
     });
   }
 
@@ -137,7 +141,7 @@ export class RowBuilder {
     return kind === EventKind.NativeCall && trace.siteKind(id) === SiteKind.New;
   }
 
-  private notesFor(row: Row, causes: Cause[]): string[] {
+  private notesFor(row: Row, causes: Cause[], moment: number): string[] {
     const { trace } = this.graph;
     const here = new Set(causes.map((c) => c.id));
     const notes: Note[] = [];
@@ -167,8 +171,10 @@ export class RowBuilder {
       const { id } = cause;
       const stale = i < MOST_COMPARED ? this.staleFact(id) : null;
       if (stale) tell(cause, stale);
+      if (i < MOST_COMPARED) for (const fact of this.overlooked.facts(cause, moment)) tell(cause, fact);
       // `reject(error)` is told as the end of the promise; what the call itself returned does not matter.
       if (rejecting.has(id)) continue;
+      if (this.isWrittenTo(id, here)) continue;
       if (cause.isAdded || this.isRedundant(id, here) || this.tellsMessage(id, causes)) continue;
       // A call that is on the line for its value and as the caller of another line is told once.
       if (
@@ -214,15 +220,21 @@ export class RowBuilder {
         ? Math.min(MOST_NOTES, telling.length + otherTelling.length)
         : MOST_NOTES;
     const chosen = new Set(byWeight.slice(0, most));
+    // These say something about a change, which has to be told with them.
+    for (const { event, fact } of [...chosen])
+      if (fact.kind === 'same object' || fact.kind === 'replaced')
+        for (const note of notes) if (note.event === event) chosen.add(note);
+    const isAfter = ({ fact }: Note): boolean => fact.kind === 'later';
     const isLater = ({ event }: Note): boolean => this.strands.of(event)[0]! > this.strands.of(main)[0]!;
     let last = '';
     for (const note of [...otherTelling, ...otherPlain]) {
-      if (!chosen.has(note) || namesElement(note.fact)) continue;
+      if (!chosen.has(note) || namesTime(note.fact)) continue;
       const way = isLater(note) ? 'later: ' : 'earlier: ';
       if (way !== last) note.before = way;
       last = way;
     }
-    return [...telling, ...plain, ...otherTelling, ...otherPlain].filter((note) => chosen.has(note));
+    const inOrder = [...telling, ...plain, ...otherTelling, ...otherPlain].filter((note) => chosen.has(note));
+    return [...inOrder.filter((note) => !isAfter(note)), ...inOrder.filter(isAfter)];
   }
 
   /** Whether an event belongs to another run of the line. */
@@ -237,11 +249,15 @@ export class RowBuilder {
     const { trace } = this.graph;
     const replaced = this.notes.valueAt(stale.replaced, id - 1);
     const older = this.notes.valueAt(stale.older, id - 1);
-    const place = this.explainer.place(stale.replaced);
-    if (replaced === older || !place) return null;
-    const isHere = place.file === trace.fileOfSite(trace.siteId(id));
-    const where = isHere ? `line ${place.line}` : `${this.path(place.file)}:${place.line}`;
-    return { kind: 'stale', replaced, older, place: where };
+    const place = this.where(stale.replaced, trace.fileOfSite(trace.siteId(id))!);
+    return replaced === older || !place ? null : { kind: 'stale', replaced, older, place };
+  }
+
+  /** The line of an event, with the file when that is another one. */
+  private where(id: number, from: TraceFile): string | null {
+    const place = this.explainer.place(id);
+    if (!place) return null;
+    return place.file === from ? `line ${place.line}` : `${this.path(place.file)}:${place.line}`;
   }
 
   /** `console.log(…)` is on a line for what it prints, and what it returns is always undefined. */
@@ -249,6 +265,14 @@ export class RowBuilder {
     const { trace } = this.graph;
     if (id <= 0 || trace.kind(id) !== EventKind.NativeCall || trace.value(id)?.tag === Tag.Open) return false;
     return !this.graph.isCallback(id) && /^console\.\w+$/.test(trace.extra(id).t ?? '');
+  }
+
+  /** The object of `user.prefs.theme = 'dark'` was read before the change, and its old contents would contradict it. */
+  private isWrittenTo(id: number, here: Set<number>): boolean {
+    const { trace } = this.graph;
+    if (id <= 0 || (trace.kind(id) !== EventKind.Read && trace.kind(id) !== EventKind.ReadComputed))
+      return false;
+    return [...here].some((other) => trace.kind(other) === EventKind.Write && trace.a(other) === id);
   }
 
   /** Whether another event on the same line already tells the same. */
@@ -321,8 +345,9 @@ export class RowBuilder {
   }
 }
 
-/** Notes such as "word is "tea" (element 3)" already tell which round of a loop they are about. */
-const namesElement = (fact: Fact): boolean => fact.kind === 'item' && fact.position >= 0;
+/** Notes such as "word is "tea" (element 3)" already tell which round of a loop they are about, or are about all. */
+const namesTime = (fact: Fact): boolean =>
+  (fact.kind === 'item' && fact.position >= 0) || fact.kind === 'other length' || fact.kind === 'later';
 
 function operandOf(node: Node): Node | null {
   switch (node.type) {

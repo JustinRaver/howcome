@@ -248,7 +248,7 @@ export function instrument(source, name) {
       }
       case 'ForOfStatement': {
         const head = source.slice(node.start, node.right.start);
-        return `${head}__o.items(${at(node)}, ${go(node.right)})) ${go(node.body)}`;
+        return `${head}__o.items(${at(node)}, ${go(node.right)}, ${quoted(text(node.right))})) ${go(node.body)}`;
       }
       case 'ForInStatement':
         return `for (${text(node.left)} in ${go(node.right)}) ${go(node.body)}`;

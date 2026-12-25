@@ -88,6 +88,11 @@ The transitive closure of these edges is the _full slice_. It is large, so an an
    more when it is close to the question. The 16 heaviest lines are the answer. Lines that only pass a value on
    are left out.
 
+Some causes are not to be seen in the line that is shown: the write went through another place that holds the same
+object, a call that had started earlier overwrote the result of a later one, an array got shorter while a loop went over
+it, an iterator had already given its elements, an inner variable has the same name, or a callback changed the value
+after it was used. `src/answer/overlooked.ts` finds these in the recording and adds a note to the step.
+
 Names play a part in two places, and only to choose among recorded events: an unrecorded function counts as a comparison
 when it is called something like `equal`, `same` or `is`, and a skipped method call counts as a change of its object when
 it is called `push`, `add`, `set` and so on. Only for arrays, maps and sets, whose methods are known, does the answer

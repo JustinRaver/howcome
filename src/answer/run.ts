@@ -208,7 +208,7 @@ export class Run {
 
   /** All failures in the order in which they are explained: those with a known place first. */
   failures(isRunFailed = this.failed): { investigation: Investigation; failure: Failure }[] {
-    const failures = this.all.flatMap((investigation) =>
+    const failures = this.chosen(this.process).flatMap((investigation) =>
       investigation.trace.header.failures.map((failure) => ({ investigation, failure })),
     );
     const certain = failures.some(({ failure }) => isCertain(failure));
@@ -222,7 +222,7 @@ export class Run {
     const { exitCode, self } = this;
     if (!exitCode) return `The last run has no recorded failure. Ask about a line: ${self} why file:line`;
     const start = `The program ended with code ${exitCode}, but howcome saw no error that came out of it`;
-    for (const investigation of this.all) {
+    for (const investigation of this.chosen(this.process)) {
       const ending = investigation.ending();
       if (!ending) continue;
       const { error, place } = ending;
@@ -236,7 +236,7 @@ export class Run {
     const failures = this.failures();
     const chosen = failures[wanted - 1];
     if (!chosen && wanted === 1) {
-      const stopped = this.all.find(({ trace }) => trace.header.stopped);
+      const stopped = this.chosen(this.process).find(({ trace }) => trace.header.stopped);
       if (stopped) return this.finish(stopped.stopped(), stopped);
     }
     if (!chosen) {

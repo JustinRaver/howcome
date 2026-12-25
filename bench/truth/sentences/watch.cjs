@@ -59,12 +59,23 @@ function foundOther(self, method, args, result) {
 }
 
 const SEARCHES = new Set(['find', 'findLast', 'findIndex', 'findLastIndex', 'filter', 'some', 'every']);
-const MUTATORS = new Set(['push', 'pop', 'shift', 'unshift', 'reverse', 'sort', 'set', 'delete', 'add']);
+const MUTATORS = new Set([
+  'splice',
+  'push',
+  'pop',
+  'shift',
+  'unshift',
+  'reverse',
+  'sort',
+  'set',
+  'delete',
+  'add',
+]);
 const BYTES_PROTOTYPE = Object.getPrototypeOf(Uint8Array.prototype);
 const sizeOf = (object) => (Array.isArray(object) || types.isTypedArray(object) ? object.length : -1);
 
 globalThis.__watch = (file) => {
-  const records = (reports[file] = { at: {}, changes: [] });
+  const records = (reports[file] = { at: {}, changes: [], versions: [], walks: [] });
   const note = (place, what, record) => {
     (records.at[`${place} ${what}`] ??= []).push(record);
     return record;
@@ -73,6 +84,9 @@ globalThis.__watch = (file) => {
     note(place, what, { value: show(result, 60), truth: !!result, id: idOf(result), rejected: false });
     return result;
   };
+
+  /** How an array was gone over, and how long it was before and after that. */
+  const walked = (name, count, before, after) => void records.walks.push({ name, count, before, after });
 
   /** Calls a function with a note of its arguments, its result and what its callbacks got. */
   function run(place, callee, code, written, self, fn, args, isNew) {
@@ -91,6 +105,7 @@ globalThis.__watch = (file) => {
       clock: LOCAL.test(callee.split('.').at(-1)) && isDate(self) ? clock(self) : null,
       after: null,
     });
+    const before = sizeOf(self);
     const method = callee.split('.').at(-1);
     if (MUTATORS.has(method) && isObject(self)) changes.push({ contents: idOf(self) });
     const isBuiltinArray =
@@ -123,6 +138,8 @@ globalThis.__watch = (file) => {
       record.other = foundOther(self, method, args, result);
       record.gavePromise = types.isPromise(result);
       record.after = isObject(self) ? show(self, 60) : null;
+      if (isBuiltinArray && record.callbacks.length > 0)
+        walked(callee, record.callbacks.length, before, sizeOf(self));
       return result;
     } catch (error) {
       record.outcome = 'threw';
@@ -243,7 +260,11 @@ globalThis.__watch = (file) => {
       return result;
     },
     /** The versions of a variable or property. Every call has a map `frame` of those that it read last. */
-    versions: (frame, line, value) => ({ latest: { value, line, frame } }),
+    versions(frame, line, value) {
+      const versions = { latest: { value, line, frame } };
+      records.versions.push(versions);
+      return versions;
+    },
     seen(frame, versions, value) {
       frame.set(versions, versions.latest);
       return value;
@@ -254,6 +275,7 @@ globalThis.__watch = (file) => {
       const isStale = usesIt && older !== latest && latest.frame !== frame;
       const [replaced, from] = [show(latest.value, 60), isStale && show(older.value, 60)];
       note(place, 'store', {
+        replaced: `${replaced} from line ${latest.line}`,
         stale:
           isStale && replaced !== from ? `${replaced} from line ${latest.line} instead of ${from}` : null,
       });
@@ -327,8 +349,9 @@ globalThis.__watch = (file) => {
       );
       return promise;
     },
-    *items(place, from) {
+    *items(place, from, name) {
       let position = 0;
+      const before = sizeOf(from);
       const start = changes.length;
       for (const item of from) {
         note(place, 'item', {
@@ -339,6 +362,7 @@ globalThis.__watch = (file) => {
         });
         yield item;
       }
+      if (before >= 0) walked(name, position, before, sizeOf(from));
       note(place, 'end', {
         objects: [idOf(from)],
         count: position,
@@ -386,4 +410,11 @@ const UNARY = {
   void: () => undefined,
 };
 
+process.on('exit', () => {
+  for (const report of Object.values(reports))
+    report.versions = report.versions.map(({ latest }) => ({
+      value: show(latest.value, 60),
+      line: latest.line,
+    }));
+});
 process.on('exit', () => writeFileSync('sentences.json', JSON.stringify(reports)));

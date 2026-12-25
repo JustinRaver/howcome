@@ -499,6 +499,83 @@ export function sentences(seed) {
       define('any', code);
   };
 
+  /** Causes that the code does not show, next to code that looks the same without them. */
+  const hidden = {
+    board: () => {
+      const name = fresh('board');
+      line(`const ${name} = ${pick(['Array(3).fill([])', 'Array.from({ length: 3 }, () => [])'])};`);
+      const [one, other] = [int(3), int(3)];
+      line(`${name}[${one}].push(${int(9)});`);
+      if (chance(0.5)) line(`${name}[${other}].push(${int(9)});`);
+      define('any', `${name}[${other}].length`);
+      define('any', `${name}[${other}]`);
+    },
+    settings: () => {
+      const [base, one, two] = [fresh('base'), fresh('user'), fresh('user')];
+      line(`const ${base} = { size: ${int(9)} };`);
+      const own = () => pick([base, base, `{ size: ${int(9)} }`]);
+      line(`const ${one} = { part: ${own()} }, ${two} = { part: ${own()}, more: ${own()} };`);
+      line(`${pick([`${one}.part`, `${two}.part`, base])}.size = ${int(9)};`);
+      line(`${pick([`${two}.more`, `${two}.part`])}.size = ${int(9)};`);
+      for (const path of [`${one}.part`, `${two}.part`, `${two}.more`]) define('any', `${path}.size`);
+    },
+    field: () => {
+      const [parent, child, made] = [fresh('Base'), fresh('Box'), fresh('box')];
+      line(`class ${parent} { constructor(p) { this.setup(p); } setup(p) {`);
+      line(`  this.size = ${int(9)};`);
+      line(`} }`);
+      line(`class ${child} extends ${parent} { ${pick(['size', 'size', 'other'])} = ${int(9)}; }`);
+      line(`const ${made} = new ${child}(1);`);
+      define('any', `${made}.size`);
+    },
+    shadow: () => {
+      const name = fresh('total');
+      line(`let ${name} = ${int(9)};`);
+      line(`for (const x of [${int(9)}, ${int(9)}]) {`);
+      line(`  ${pick([`let ${name} = 1;`, `let ${name} = 1;`, 'let own = 1;'])}`);
+      line(`  ${name} += x;`);
+      line('}');
+      define('any', name);
+    },
+    late: () => {
+      const shared = fresh('shared');
+      const isProperty = chance(0.5);
+      const name = isProperty ? `${shared}.n` : shared;
+      const wait = () => pick(['await null;', 'await null;', '']);
+      line(`let ${shared} = ${isProperty ? '{ n: 1 }' : '1'};`);
+      line(`[${int(9)}, ${int(9)}].forEach(async (p) => {`);
+      line(`  ${wait()}`);
+      line(`  ${name} += p;`);
+      line('});');
+      define('any', name);
+      if (chance(0.3)) line(`${name} = ${int(9)};`);
+    },
+    walk: () => {
+      const list = fresh('walk');
+      line(`const ${list} = [${Array.from({ length: 2 + int(4) }, () => int(9)).join(', ')}];`);
+      const step = pick([
+        `${list}.splice(${list}.indexOf(x), 1)`,
+        `${list}.pop()`,
+        `${list}.length < 8 && ${list}.push(x)`,
+        `${list}.shift()`,
+      ]);
+      const test = `if (x > ${int(9)}) ${step};`;
+      if (chance(0.5)) line(`for (const x of ${list}) { ${test} }`);
+      else line(`${list}.${pick(['forEach', 'map', 'filter'])}((x) => { ${test} });`);
+      define('any', `${list}.length`);
+      define('any', `${list}.join()`);
+    },
+    empty: () => {
+      const [make, steps] = [fresh('f'), fresh('i')];
+      line(`function* ${make}() { ${pick(['', 'yield 1;', 'yield 1; yield 2;'])} }`);
+      line(`const ${steps} = ${pick([`${make}()`, `[${int(9)}].values()`, `[${int(9)}]`, `new Set([1])`])};`);
+      const last = fresh('n');
+      line(`let ${last} = 0;`);
+      for (let i = 0; i < 2; i++) line(`for (const x of ${steps}) { ${last} = x; }`);
+      define('any', last);
+    },
+  };
+
   for (const first of [make.object, make.nested, make.list, make.number, make.map]) first();
   const groups = [make, properties, properties, change, outside, outside, calls, calls, flow, flow, waiting];
   for (let i = 0; i < 22; i++) pick(Object.values(pick(groups)))();
@@ -508,6 +585,7 @@ export function sentences(seed) {
   random = randomFrom(seed ^ 0x51ab07e3);
   for (let i = 0; i < 2; i++) pick(Object.values(engine))();
   for (let i = 0; i < 2; i++) rounds();
+  for (let i = 0; i < 4; i++) pick(Object.values(hidden))();
   const date = `new Date('2026-0${1 + int(9)}-0${1 + int(9)}T0${int(10)}:${10 + int(50)}Z')`;
   const local = ['getDate()', 'getDay()', 'getHours()', 'toString()', 'toLocaleDateString()', 'getUTCDate()'];
   define('any', `${date}.${pick(local)}`);

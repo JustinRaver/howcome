@@ -109,6 +109,12 @@ export class Formatter {
     return / Iterator$/.test(className) ? `${/^[AEIOU]/.test(className) ? 'an' : 'a'} ${className}` : null;
   }
 
+  /** Whether an object gives its elements only once. */
+  isIterator(id: number): boolean {
+    if (this.generators().has(id)) return true;
+    return / Iterator$/.test(this.graph.objects.stateAt(id, this.graph.trace.end).className);
+  }
+
   private known: Map<number, string> | null = null;
   /** What the calls of recorded generator functions gave. */
   private generators(): Map<number, string> {

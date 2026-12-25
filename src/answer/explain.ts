@@ -88,6 +88,9 @@ export function* inOrder(causes: Cause[]): Generator<Cause> {
 
 /** Selects the causes of an event that belong in a short answer. */
 export class Explainer {
+  /** Whether there is more to say about an event than the value that it hands on. */
+  isRemarkable: (id: number, file: TraceFile) => boolean = () => false;
+
   constructor(
     private readonly graph: Graph,
     private readonly notes: Notes,
@@ -162,7 +165,12 @@ export class Explainer {
       const own = declaration ? this.placeAt(declaration.file, declaration.offset) : this.place(id);
       const place = own ?? (parent && { file: parent.file, line: parent.line, column: parent.column });
       const isAdded = own === null;
-      const isPassedOn = isAdded || (edge !== null && edge.mode !== 'run' && this.isPassedOn(id));
+      const isPassedOn =
+        isAdded ||
+        (edge !== null &&
+          edge.mode !== 'run' &&
+          this.isPassedOn(id) &&
+          !(own && this.isRemarkable(id, own.file)));
       const state = { children: [], isRepeated, isPassedOn, isAdded };
       if (place) queue.add({ id, edge, parent, cost, ...state, ...place });
     };

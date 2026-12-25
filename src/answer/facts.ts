@@ -68,6 +68,16 @@ export type Fact =
   | { kind: 'deletes'; key: string; isEntry: boolean }
   /** The assignment replaces a newer value than the one that it was calculated from. */
   | { kind: 'stale'; replaced: string; place: string; older: string }
+  /** The assignment replaces what a call has stored that started later. */
+  | { kind: 'replaced'; value: string; place: string }
+  /** The change went through `name`, and the value was read through `other`. `isElsewhere`: both have the same text. */
+  | { kind: 'same object'; name: string; other: string; type: string; isElsewhere: boolean }
+  /** An array changed its length while `by` went over it: `count` elements instead of `expected`. */
+  | { kind: 'other length'; name: string; by: string; change: number; count: number; expected: number }
+  | { kind: 'used up'; place: string }
+  | { kind: 'shadowed'; name: string; place: string }
+  /** The last change, by a call that was still running or waiting when the value was used. */
+  | { kind: 'later'; name: string; value: string; place: string }
   | { kind: 'changed'; what: string; value: string; reason: ChangeCause; call: string }
   | { kind: 'caught'; value: string }
   | { kind: 'case'; a: string; b: string; value: string }
@@ -270,6 +280,20 @@ export function say(fact: Fact): string {
       return `deletes ${fact.isEntry ? fact.key : `"${fact.key}"`}`;
     case 'stale':
       return `replaces ${fact.replaced} from ${fact.place}, but was calculated from the older value ${fact.older}`;
+    case 'replaced':
+      return `replaces ${fact.value} from ${fact.place}`;
+    case 'same object':
+      return `${fact.name} is the same ${fact.type} as ${fact.other}${fact.isElsewhere ? ' of another object' : ''}`;
+    case 'other length': {
+      const change = `${fact.change < 0 ? 'lost' : 'got'} ${counted(Math.abs(fact.change), 'element')}`;
+      return `${fact.name} ${change} meanwhile, so ${fact.by} went over ${fact.count} instead of ${fact.expected}`;
+    }
+    case 'used up':
+      return `it had given all its elements in ${fact.place}`;
+    case 'shadowed':
+      return `${fact.place} sets another variable that is also called ${fact.name}`;
+    case 'later':
+      return `later: ${fact.name} becomes ${fact.value} in ${fact.place}`;
     case 'changed':
       return sayChange(fact);
     case 'caught':
