@@ -1,3 +1,4 @@
+import { types } from 'node:util';
 import { FUNCTION_MARK, type LiteralValue, type Site, SiteKind } from '../instrument/sites.js';
 import { EventKind } from '../trace/kinds.js';
 import { Heap, shadowOf, siteOfFunction } from './heap.js';
@@ -36,6 +37,8 @@ export interface EscapedError {
 
 /** Nothing is running that starts functions by itself. */
 export const NO_TRIGGER = -1;
+
+const ROUNDS = 1 << 16;
 
 const OVERFLOW_MESSAGE = 'Maximum call stack size exceeded';
 /** Nested calls that prove a recursion without end. */
@@ -81,6 +84,12 @@ export class Core {
   }
 
   /** Reserves a list in the pool and writes its first values. */
+  private rounds = 0;
+  /** Called by loops without a condition. They can run forever without any event. */
+  alive(): void {
+    if (++this.rounds % ROUNDS === 0) this.log.onProgress();
+  }
+
   protected list(head: readonly number[], tail?: readonly (number | undefined)[]): number {
     const { pool } = this.log;
     const start = pool.reserve(head.length + (tail?.length ?? 0));
@@ -137,7 +146,35 @@ export class Core {
   // Exceptions
 
   /** Notes that recorded code, or an operation in it, threw `error`. */
+  /** Set by the hooks: gives a message that quotes generated code the code of the program instead. */
+  originalText: (message: string) => string = (message) => message;
+
+  /** The engine puts the text of functions into some messages, and that text is not what the program contains. */
+  restoreMessage(error: unknown): void {
+    if (!types.isNativeError(error) && !isDOMException(error)) return;
+    const message = isDOMException(error)
+      ? error.message
+      : (getOwnPropertyDescriptor(error, 'message')?.value as unknown);
+    if (typeof message !== 'string' || !message.includes(FUNCTION_MARK)) return;
+    const original = this.originalText(message);
+    const { stack } = error;
+    const replace = (name: string, value: string): void =>
+      void Object.defineProperty(error, name, {
+        value,
+        writable: true,
+        configurable: true,
+        enumerable: false,
+      });
+    replace('message', original);
+    if (typeof stack === 'string')
+      replace(
+        'stack',
+        stack.replace(message, () => original),
+      );
+  }
+
   protected throws(site: number, decision: number, error: unknown, cause: number, call: number): number {
+    this.restoreMessage(error);
     const id = this.log.write(EventKind.Throw, site, decision, cause, call, 0, error);
     if (isObject(error)) this.heap.shadow(error).thrown = id;
     else this.thrownPrimitives.push({ id, error });
@@ -186,3 +223,8 @@ export class Core {
 }
 
 export { isObject };
+
+const { getOwnPropertyDescriptor } = Object;
+const Exception = typeof DOMException === 'undefined' ? null : DOMException;
+const isDOMException = (error: unknown): error is DOMException =>
+  Exception !== null && isObject(error) && !types.isProxy(error) && error instanceof Exception;

@@ -58,6 +58,8 @@ export class Shadow {
   isMoved = false;
   /** Recorded code made the object, which cannot be seen from its origins yet: a constructor is running. */
   isMade = false;
+  /** For functions: whether `new` works. Null when nobody has tried it. */
+  canConstruct: boolean | null = null;
   /** For arrays of bytes: the memory that they look at. */
   memory: Shadow | null = null;
   /** For memory: the first array that was made for it, and whether there are others. */

@@ -93,6 +93,16 @@ export class Investigation {
     return { question: 'why did it fail', summary, error, steps, remarks };
   }
 
+  /** For a program that a signal has ended. */
+  stopped(): Answer {
+    const { signal, event, at } = this.trace.header.stopped!;
+    const [, path = '', line] = /^(?:file:\/\/)?(.*):(\d+)$/.exec(at ?? '') ?? [];
+    const place = at ? `while it was running ${this.rows.relative(path)}:${line}` : 'while it was waiting';
+    const steps = this.trace.has(event) ? this.rows.rows([event], this.lines) : [];
+    const summary = `${signal} ended the program ${place}.`;
+    return { question: 'why did it fail', summary, steps, remarks: this.remarks() };
+  }
+
   event(id: number): Answer {
     if (!this.trace.has(id)) throw new NoAnswer(`There is no event #${id} in the last run.`);
     const steps = this.rows.rows([id], this.lines);

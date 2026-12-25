@@ -4,7 +4,7 @@ import type { Code, Generator } from './context.js';
 import { expression, quote, staticKey, withName } from './expressions.js';
 import type { Node } from './scope.js';
 import { SiteKind } from './sites.js';
-import { printLikeV8 } from './text.js';
+import { iterableText, printLikeV8 } from './text.js';
 
 /**
  * One step of a destructuring, in evaluation order: `target = value`. A null target means that the value is
@@ -15,13 +15,18 @@ export type Step = [target: string | null, value: string];
 
 type Mode = 'declare' | 'assign';
 
+/** What an error message calls the value that a pattern takes apart; `key` when it is a property of that. */
+type Source = { node: Node } | { text: string; key?: string };
+const textOf = (source: Source | null): string =>
+  source === null ? '' : 'node' in source ? printLikeV8(source.node) : source.text;
+
 /** Steps that take the value `value` apart. In mode `declare` they also create the shadow variables. */
 export function patternSteps(
   g: Generator,
   pattern: Node,
   value: Code,
   mode: Mode,
-  source: Node | null,
+  source: Source | null,
 ): Step[] {
   const { h, register: o } = g;
   value = { c: g.part(pattern, value.c), o: value.o };
@@ -79,23 +84,32 @@ function objectSteps(
   pattern: acorn.ObjectPattern,
   value: Code,
   mode: Mode,
-  source: Node | null,
+  source: Source | null,
 ): Step[] {
   const { h, register: o } = g;
   const object = g.fn.temporary();
   const origin = g.fn.temporary();
   const first = pattern.properties[0];
   const firstKey = first?.type === 'Property' ? staticKey(first) : null;
+  // The engine reads the first property, unless a check before that gives a better message.
+  const isNested = source !== null && 'key' in source;
+  const isPlainKey = first?.type === 'Property' && isPlainTarget(first.value) && firstKey !== null;
+  const isRead = isNested
+    ? firstKey !== null || first?.type === 'RestElement'
+    : firstKey !== null && !isPlainKey;
+  const key = isNested && !isRead ? source.key! : firstKey;
   const check = g.site(SiteKind.Destructure, pattern, {
-    t: source ? printLikeV8(source) : '',
-    ...(firstKey === null ? {} : { v: firstKey }),
+    t: textOf(source),
+    ...(key === null ? {} : { v: key }),
+    ...(isRead ? { r: true } : {}),
   });
   let setup = `${object}=${value.c},${origin}=${value.o},${h}.coercible(${check},${g.decision},${object},${origin})`;
   const steps: Step[] = [];
-  const add = (target: Node, part: Code): void => {
+  const add = (target: Node, part: Code, key: string | null = null): void => {
     const code = setup ? `(${setup},${part.c})` : part.c;
     setup = '';
-    steps.push(...patternSteps(g, target, { c: code, o: part.o }, mode, null));
+    const from = { text: textOf(source), key: key ?? '' };
+    steps.push(...patternSteps(g, target, { c: code, o: part.o }, mode, from));
   };
   const keys: string[] = [];
   for (const property of pattern.properties) {
@@ -109,7 +123,7 @@ function objectSteps(
     const name = staticKey(property);
     if (name !== null) {
       keys.push(quote(name));
-      add(property.value, { c: `${h}.get(${s},${g.decision},${object},${origin},${quote(name)})`, o });
+      add(property.value, { c: `${h}.get(${s},${g.decision},${object},${origin},${quote(name)})`, o }, name);
       continue;
     }
     const key = g.fn.temporary();
@@ -132,10 +146,14 @@ function arrayPattern(
   pattern: acorn.ArrayPattern,
   value: Code,
   mode: Mode,
-  source: Node | null,
+  source: Source | null,
 ): [target: string, value: string] {
   const { h } = g;
-  const s = g.site(SiteKind.Destructure, pattern, { t: source ? printLikeV8(source) : '' });
+  // The engine only names what stands in the declaration itself.
+  const isNamed = mode === 'declare' && source !== null && !('key' in source);
+  const isMember = source !== null && 'node' in source && source.node.type === 'MemberExpression';
+  const text = !isNamed || isMember ? '' : 'node' in source ? iterableText(source.node) : source.text;
+  const s = g.site(SiteKind.Destructure, pattern, { t: text });
   const elements = pattern.elements.map((element) => {
     const place = mode === 'assign' && element ? placeOf(g, element) : null;
     if (place) return place;
@@ -146,7 +164,7 @@ function arrayPattern(
     }
     if (!element) return '';
     const cell = mode === 'declare' ? g.unique() : g.fn.temporary();
-    const steps = patternSteps(g, element, { c: `${cell}.v`, o: `${cell}.o` }, mode, null);
+    const steps = patternSteps(g, element, { c: `${cell}.v`, o: `${cell}.o` }, mode, { text: '', key: '' });
     return `{c:${cell},${asPattern(g, steps, mode)}}=${h}.absent()`;
   });
   const holeAtEnd = pattern.elements.length > 0 && !pattern.elements[pattern.elements.length - 1];
@@ -200,7 +218,10 @@ export function assignPattern(g: Generator, pattern: Node, right: Node, used: bo
   const origin = g.fn.temporary();
   const code = expression(g, right);
   const setup = `${value}=${code.c},${origin}=${code.o}`;
-  const steps = patternSteps(g, pattern, { c: value, o: origin }, 'assign', right);
+  const steps = patternSteps(g, pattern, { c: value, o: origin }, 'assign', { node: right });
   const tail = used ? `,${o}=${origin},${value}` : '';
   return { c: `(${setup},${steps.map(([, step]) => step).join()}${tail})`, o };
 }
+
+const isPlainTarget = (target: Node): boolean =>
+  target.type === 'Identifier' || target.type === 'ObjectPattern' || target.type === 'ArrayPattern';

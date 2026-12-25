@@ -23,8 +23,10 @@ export function printLikeV8(node: Node): string {
         return `${object}${optional || '.'}#${node.property.name}`;
       if (!node.computed) return `${object}${optional || '.'}${(node.property as { name: string }).name}`;
       const key = node.property;
-      if (key.type === 'Literal' && typeof key.value === 'string')
-        return `${object}${optional || '.'}${key.value}`;
+      const text =
+        key.type === 'TemplateLiteral' && !key.expressions.length ? key.quasis[0]!.value.cooked : null;
+      const name = key.type === 'Literal' && typeof key.value === 'string' ? key.value : text;
+      if (name !== null) return `${object}${optional || '.'}${name}`;
       return `${object}${optional}[${printLikeV8(key)}]`;
     }
     case 'CallExpression':
@@ -34,8 +36,35 @@ export function printLikeV8(node: Node): string {
     case 'BinaryExpression':
       return `(${printLikeV8(node.left as Node)} ${node.operator} ${printLikeV8(node.right)})`;
     case 'UnaryExpression':
+      if (node.operator === '-' && node.argument.type === 'Literal') return `-${node.argument.raw}`;
       return `(${node.operator}${/^[a-z]/.test(node.operator) ? ' ' : ''}${printLikeV8(node.argument)})`;
+    case 'ObjectExpression':
+      return `{${'(intermediate value)'.repeat(node.properties.length)}}`;
+    case 'ArrayExpression':
+      return `[${node.elements
+        .map((e) =>
+          e?.type === 'Literal' || e?.type === 'Identifier' ? printLikeV8(e) : '(intermediate value)',
+        )
+        .join()}]`;
+    case 'LogicalExpression':
+      return `(${printLikeV8(node.left)} ${node.operator} ${printLikeV8(node.right)})`;
+    case 'ConditionalExpression':
+      return '(intermediate value)'.repeat(3);
+    case 'TemplateLiteral':
+      return node.expressions.length ? '(intermediate value)' : `"${node.quasis[0]!.value.cooked}"`;
+    case 'AssignmentExpression':
+      return node.left.type === 'MemberExpression' ? printLikeV8(node.left) : '(intermediate value)';
+    case 'ParenthesizedExpression':
+      return printLikeV8(node.expression);
     default:
       return '(intermediate value)';
   }
+}
+
+/** What the engine says in front of "is not iterable". It is empty where the engine only looks at the value. */
+export function iterableText(node: Node): string {
+  if (node.type === 'CallExpression' || node.type === 'NewExpression')
+    return `${printLikeV8(node.callee as Node)} is not a function or its return value`;
+  if (node.type === 'ChainExpression') return '';
+  return printLikeV8(node);
 }

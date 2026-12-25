@@ -18,11 +18,21 @@ export function hideRecorderFrames(recorderFolder: string, onRead: (error: unkno
     onRead(error);
     const own = trace.filter((frame) => !frame.getFileName()?.startsWith(recorderFolder));
     if (own.length === 0) return standard(error, trace);
-    return standard(error, Error.stackTraceLimit === RECORDED_FRAMES ? own.slice(0, FRAMES) : own);
+    const text = standard(error, Error.stackTraceLimit === RECORDED_FRAMES ? own.slice(0, FRAMES) : own);
+    return typeof text === 'string' ? text.replace(UNNAMED_COMPILE, '$1Module._compile (') : text;
   };
 }
 
+/** The engine finds the name of a method on its object, and howcome has put another function there. */
+const UNNAMED_COMPILE = /^(\s+at )Module\.<anonymous> \((?=node:internal\/modules\/cjs\/loader:)/gm;
+
 const FIRST_FRAME = /^\s+at (?:.*\()?((?:file:\/\/)?\/.*|[A-Za-z]:\\.*):(\d+):(\d+)\)?$/m;
+
+/** The first place in a stack trace, as `file:line`. */
+export function firstFrame(stack: string): string | null {
+  const frame = FIRST_FRAME.exec(stack);
+  return frame && `${frame[1]!}:${frame[2]!}`;
+}
 
 /**
  * The text that Node prints when a program dies of an error. Node takes the source line from the place that threw,

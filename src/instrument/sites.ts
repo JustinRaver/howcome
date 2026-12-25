@@ -56,6 +56,8 @@ export interface SiteExtra {
   p?: (readonly [string | null, number] | readonly [string | null])[];
   /** Array literal: static origin of each element, 0 for a dynamic one, null for a hole. */
   e?: (number | null)[];
+  /** Object pattern: the engine complains about a missing value like about a property access. */
+  r?: true;
   /** Function: the kind of construct ability. Class: whether it has its own constructor and a heritage. */
   f?: FunctionFacts;
 }

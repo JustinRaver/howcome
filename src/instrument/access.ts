@@ -188,9 +188,10 @@ export function argumentsArray(
   g: Generator,
   nodes: readonly (acorn.Expression | acorn.SpreadElement)[],
 ): string {
-  const parts = nodes.map((node) => {
+  const parts = nodes.map((node, i) => {
     if (node.type !== 'SpreadElement') return g.operands(expression(g, node));
-    const s = g.site(SiteKind.Spread, node, { t: printLikeV8(node.argument) });
+    const isOnlyOne = i === nodes.length - 1 && !nodes.slice(0, i).some((n) => n.type === 'SpreadElement');
+    const s = g.site(SiteKind.Spread, node, { t: isOnlyOne ? `...${printLikeV8(node.argument)}` : '' });
     return `${g.h}.spread(${s},${g.decision},${g.operands(expression(g, node.argument))}),0`;
   });
   return `[${parts.join()}]`;

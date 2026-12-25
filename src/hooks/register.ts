@@ -1,22 +1,22 @@
-import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
+import { appendFileSync, mkdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { setSourceMapsSupport } from 'node:module';
+import { runInThisContext } from 'node:vm';
 import { isMainThread, threadId } from 'node:worker_threads';
-import { RECORDER_KEY } from '../instrument/index.js';
+import { RECORDER_NAME } from '../instrument/index.js';
 import { CHUNK_SIZE } from '../runtime/log.js';
 import { restoreFunctionText } from '../runtime/function-text.js';
 import { Recorder } from '../runtime/recorder.js';
 import type { TraceHeader } from '../trace/format.js';
-import { RUNNING, STOP, TRACE } from '../trace/folder.js';
+import { RUNNING, TRACE } from '../trace/folder.js';
 import { writeTrace } from '../trace/write.js';
 import { reportCrashes } from './crash.js';
 import { Loader } from './loader.js';
 import { Failures } from './failures.js';
 import { type RecordSettings, SETTINGS_VARIABLE } from './settings.js';
+import { withOriginalCode } from './original.js';
 import { hideRecorderFrames } from './stack.js';
-
-const SIGNALS = ['SIGINT', 'SIGTERM'] as const;
-type Signal = (typeof SIGNALS)[number];
+import { Stop } from './stop.js';
 
 /** Records one process, or one worker thread, from its start to its end. */
 class Session {
@@ -35,17 +35,23 @@ class Session {
 
   start(): void {
     const { recorder, loader, failures } = this;
-    Object.defineProperty(globalThis, Symbol.for(RECORDER_KEY), { value: recorder, enumerable: false });
+    // A variable of the global scope is no property of `globalThis`, so the program cannot come across it.
+    runInThisContext(`let ${RECORDER_NAME}`);
+    (runInThisContext(`(value) => { ${RECORDER_NAME} = value; }`) as (value: Recorder) => void)(recorder);
     loader.onFile = (path) => appendFileSync(this.path(RUNNING), `${path}\n`);
     loader.install();
     recorder.codeAt = (site) => loader.codeAt(site);
+    recorder.originalText = (message) => withOriginalCode(message, recorder.codeAt);
     restoreFunctionText(recorder);
     hideRecorderFrames(new URL('..', import.meta.url).href, (error) => recorder.noteOverflow(error));
     setSourceMapsSupport(true, { nodeModules: false, generatedCode: false });
     reportCrashes(failures, loader);
     this.saveAtExit();
-    recorder.log.onChunk = () => this.obeyStop();
-    if (isMainThread) for (const signal of SIGNALS) process.on(signal, () => this.onSignal(signal));
+    if (isMainThread)
+      new Stop(this.settings.folder, recorder.log, (stopped) => {
+        this.stopped = stopped;
+        this.save();
+      }).watch();
   }
 
   private path(ending: string): string {
@@ -78,27 +84,6 @@ class Session {
       save();
       return Reflect.apply(reallyExit, this, [code]) as never;
     });
-  }
-
-  private onSignal(signal: Signal): void {
-    // With other listeners the program decides itself whether it ends.
-    if (process.listenerCount(signal) > 1) return;
-    this.end(signal);
-  }
-
-  /** A program in an endless loop never gets to its signal handlers, so howcome leaves a file for it. */
-  private obeyStop(): void {
-    const path = join(this.settings.folder, STOP);
-    if (!isMainThread || !existsSync(path)) return;
-    const signal = readFileSync(path, 'utf8') as Signal;
-    if (SIGNALS.includes(signal)) this.onSignal(signal);
-  }
-
-  private end(signal: Signal): void {
-    this.stopped = { signal, event: this.recorder.log.nextId - 1 };
-    this.save();
-    process.removeAllListeners(signal);
-    process.kill(process.pid, signal);
   }
 
   private isSaved = false;

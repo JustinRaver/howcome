@@ -1,6 +1,7 @@
 import { EventKind } from '../trace/kinds.js';
 import { Calls, Spread } from './calls.js';
 import { isObject, NO_TRIGGER } from './core.js';
+import { notAFunction, notAsyncIterable, notIterable } from './messages.js';
 import { type Cell, type Shadow, shadowOf } from './heap.js';
 import { types } from 'node:util';
 import { isArray, SafeMap } from './safe.js';
@@ -44,6 +45,26 @@ class Turns {
   }
 }
 
+type Method = () => object;
+
+/** Something that can be iterated, whose method for that was already looked up. */
+class Opened {
+  readonly #isOpened = true;
+  static is(value: unknown): value is Opened {
+    return isObject(value) && #isOpened in value;
+  }
+  constructor(
+    readonly source: unknown,
+    method: Method,
+    isAsync: boolean,
+  ) {
+    const open = (): object => Reflect.apply(method, source, []) as object;
+    Object.defineProperty(this, isAsync ? Symbol.asyncIterator : Symbol.iterator, { value: open });
+  }
+}
+
+const isNullish = (value: unknown): value is null | undefined => value === null || value === undefined;
+
 const item = (value: unknown, origin: number): Item => {
   const made = { v: value, o: origin } as Item;
   made.c = made;
@@ -66,10 +87,10 @@ export class Iteration extends Calls {
   isPlainArray(value: unknown): value is unknown[] {
     return (
       isArray(value) &&
+      !this.isProxy(value) &&
       value[Symbol.iterator] === arrayIterator &&
       ArrayIteratorPrototype.next === arrayIteratorNext &&
-      !shadowOf(value)?.hasAccessors &&
-      !this.isProxy(value)
+      !shadowOf(value)?.hasAccessors
     );
   }
 
@@ -111,8 +132,10 @@ export class Iteration extends Calls {
     } else {
       const iterator = this.open(s, d, value, origin, text);
       const { next: step } = iterator;
+      const isCallable = typeof step === 'function';
       const cell = shadowOf(iterator)?.cell ?? null;
       next = () => {
+        if (!isCallable) throw new TypeError(notAFunction(step));
         const { native, current } = recorder;
         recorder.trigger = d;
         recorder.native = 0;
@@ -201,9 +224,7 @@ export class Iteration extends Calls {
         ? undefined
         : ((value as { [Symbol.iterator]?: unknown })[Symbol.iterator] as () => AnyIterator);
     if (typeof method !== 'function') {
-      const error = new TypeError(`${text || (isObject(value) ? 'object' : String(value))} is not iterable`);
-      this.throws(s, d, error, origin, 0);
-      throw error;
+      return this.fails(s, d, origin, notIterable(text, value));
     }
     const { native, current } = this;
     this.trigger = d;
@@ -308,15 +329,29 @@ export class Iteration extends Calls {
     return this.log.write(EventKind.Item, s, d, origin, 0, -1, key);
   }
   eachAsync(s: number, d: number, value: unknown, origin: number, text: string): unknown {
-    if (value === null || value === undefined) {
-      const error = new TypeError(`${text} is not async iterable`);
-      this.throws(s, d, error, origin, 0);
-      throw error;
+    return this.openAsync(s, d, value, origin, text);
+  }
+
+  private fails(s: number, d: number, origin: number, message: string): never {
+    const error = new TypeError(message);
+    this.throws(s, d, error, origin, 0);
+    throw error;
+  }
+
+  /** What the engine gets instead of `value`, so that errors do not name the recorder. */
+  private openAsync(s: number, d: number, value: unknown, origin: number, text: string): unknown {
+    if (value === null || value === undefined) return this.fails(s, d, origin, notAsyncIterable(text, value));
+    const source = value as { [Symbol.asyncIterator]?: unknown; [Symbol.iterator]?: unknown };
+    const method = source[Symbol.asyncIterator];
+    if (method === undefined || method === null) {
+      if (this.isPlainArray(value)) return new Turns(value);
+      const sync = source[Symbol.iterator];
+      if (typeof sync === 'function') return new Opened(value, sync as Method, false);
+      const isWrong = sync !== undefined && sync !== null && text === '';
+      return this.fails(s, d, origin, isWrong ? notAFunction(sync) : notAsyncIterable(text, value));
     }
-    const isSync =
-      this.isPlainArray(value) &&
-      (value as { [Symbol.asyncIterator]?: unknown })[Symbol.asyncIterator] === undefined;
-    return isSync ? new Turns(value) : value;
+    if (typeof method !== 'function') return this.fails(s, d, origin, notAFunction(method));
+    return new Opened(value, method as Method, true);
   }
   asyncItem(s: number, d: number, source: unknown, origin: number, value: unknown): number {
     this.heap.epoch++;
@@ -331,7 +366,8 @@ export class Iteration extends Calls {
       } else from = this.elementOrigin(list, this.heap.shadow(list), position, element, s, d);
       if (!this.fits(from, value)) from = 0;
     } else {
-      const cell = isObject(source) ? shadowOf(source)?.cell : null;
+      const opened = Opened.is(source) ? source.source : source;
+      const cell = isObject(opened) ? shadowOf(opened)?.cell : null;
       if (cell) from = this.cellOrigin(cell);
       if (!this.fits(from, value)) from = 0;
     }
@@ -359,11 +395,27 @@ export class Iteration extends Calls {
   }
 
   delegate(s: number, d: number, value: unknown, origin: number, cell: Cell): unknown {
+    if (!this.follow(s, d, value, origin, cell) && !this.isPlainArray(value)) {
+      const method = isNullish(value) ? undefined : (value as Iterable<unknown>)[Symbol.iterator];
+      if (typeof method !== 'function')
+        return this.fails(s, d, origin, notIterable(this.sites[s]![3]?.t ?? '', value));
+      return new Opened(value, method, false);
+    }
+    return value;
+  }
+
+  delegateAsync(s: number, d: number, value: unknown, origin: number, cell: Cell): unknown {
+    if (this.follow(s, d, value, origin, cell)) return value;
+    return this.openAsync(s, d, value, origin, this.sites[s]![3]?.t ?? '');
+  }
+
+  /** From now on the values of a generator are those of another one. False when that is not recorded. */
+  private follow(s: number, d: number, value: unknown, origin: number, cell: Cell): boolean {
     const inner = isObject(value) ? shadowOf(value)?.cell : undefined;
     cell.link = inner ?? null;
     if (!inner) cell.origin = this.log.write(EventKind.Yield, s, d, origin, 0, 0, value);
     this.o = cell.origin;
-    return value;
+    return !!inner;
   }
 
   private readonly awaits = new SafeMap<number, unknown>();

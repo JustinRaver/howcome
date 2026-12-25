@@ -1,4 +1,5 @@
 import { types } from 'node:util';
+import { notDestructurable, notReadable } from './messages.js';
 import { EventKind } from '../trace/kinds.js';
 import { isObject } from './core.js';
 import { newSlots, type Slots } from './heap.js';
@@ -121,10 +122,10 @@ export class Literals extends Properties {
 
   coercible(s: number, d: number, value: unknown, origin: number): void {
     if (value !== null && value !== undefined) return;
-    const { t: text, v: key } = this.sites[s]![3]!;
-    const shown = text || (value === null ? 'object null' : 'undefined');
-    const what = key === undefined ? `'${shown}'` : `property '${String(key)}' of '${shown}'`;
-    const error = new TypeError(`Cannot destructure ${what} as it is ${String(value)}.`);
+    const { t: text = '', v, r: isRead } = this.sites[s]![3]!;
+    const key = v === undefined ? undefined : String(v);
+    const message = isRead ? notReadable(value, key) : notDestructurable(text, value, key);
+    const error = new TypeError(message);
     this.throws(s, d, error, origin, 0);
     throw error;
   }

@@ -16,6 +16,9 @@ import {
   writeResult,
 } from '../trace/folder.js';
 
+/** Milliseconds that a program gets to notice that it must end, before it gets the signal itself. */
+const GRACE = 300;
+
 export interface RunOptions {
   include: string[];
   events: number;
@@ -88,11 +91,20 @@ function run(command: string[], env: NodeJS.ProcessEnv, folder: string | null): 
     if (folder) writeFileSync(join(folder, STOP), signal);
     if (++stops > 1 && folder) killRecorded(folder);
   };
-  // The terminal sends SIGINT to the program as well; howcome has to stay to give its answer.
-  const onInterrupt = (): void => ask('SIGINT');
+  let grace: NodeJS.Timeout | undefined;
+  // A busy program ends by itself when it finds the file. The signal could end it before it has saved.
+  const forward = (signal: NodeJS.Signals): void => {
+    grace = setTimeout(() => child.kill(signal), folder ? GRACE : 0);
+  };
+  // A terminal sends SIGINT to the program as well; howcome has to stay to give its answer.
+  const isInTerminal = [process.stdin, process.stdout, process.stderr].some((stream) => stream.isTTY);
+  const onInterrupt = (): void => {
+    ask('SIGINT');
+    if (!isInTerminal) forward('SIGINT');
+  };
   const onTerminate = (): void => {
     ask('SIGTERM');
-    child.kill('SIGTERM');
+    forward('SIGTERM');
   };
   process.on('SIGINT', onInterrupt);
   process.on('SIGTERM', onTerminate);
@@ -100,6 +112,7 @@ function run(command: string[], env: NodeJS.ProcessEnv, folder: string | null): 
     child.on('error', (error) => reject(new NotStarted(codeOf(error))));
     child.on('exit', (code, signal) => resolve(code ?? 128 + (signal ? constants.signals[signal] : 0)));
   }).finally(() => {
+    clearTimeout(grace);
     process.removeListener('SIGINT', onInterrupt);
     process.removeListener('SIGTERM', onTerminate);
   });

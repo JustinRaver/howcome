@@ -1,9 +1,10 @@
 // Runs batches of test262 files, each in a new realm, first unchanged and then instrumented.
 import { readdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import * as module from 'node:module';
 import * as util from 'node:util';
 import vm from 'node:vm';
-import { instrument, NotRecordable } from '../../dist/instrument/index.js';
+import { instrument, NotRecordable, RECORDER_NAME } from '../../dist/instrument/index.js';
 
 const [suite, realmFolder] = process.argv.slice(2);
 const TIMEOUT = 10_000;
@@ -24,6 +25,7 @@ function recorderIn(context) {
   const require = (from) => (name) => {
     if (name === 'node:util') return util;
     if (name === 'node:process') return process;
+    if (name === 'node:module') return module;
     const path = join(from, name);
     if (!loaded.has(path)) {
       const exports = {};
@@ -109,14 +111,13 @@ function rewrite(realm, path, source, goal) {
     goal,
     moduleIndex: recorder.modules.length,
     siteBase: base,
-    withoutHeader: true,
   });
   if (result.leftAlone.length) realm.leftAlone = true;
   for (const site of result.sites) recorder.sites.push(site);
   recorder.addModule(path, result.links);
   recorder.resolve = (specifier, parent) => join(dirname(parent), specifier);
   texts.push({ source, base, sites: result.sites });
-  Object.defineProperty(realm.context, '$h', { value: recorder, enumerable: false, configurable: true });
+  Object.defineProperty(realm.context, RECORDER_NAME, { value: recorder, enumerable: false, configurable: true });
   return result.code;
 }
 

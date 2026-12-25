@@ -281,7 +281,7 @@ export function replacedFunction(g: Generator, binding: Binding): string[] {
   return [`${g.shadow(binding.name)}=${-g.site(SiteKind.Function, binding.value, { t: binding.name })}`];
 }
 
-export function classExpression(g: Generator, node: acorn.Class): Code {
+export function classExpression(g: Generator, node: acorn.Class): Code & { statement: string } {
   const wasStrict = g.strict;
   g.strict = true;
   try {
@@ -291,13 +291,36 @@ export function classExpression(g: Generator, node: acorn.Class): Code {
     const facts: FunctionFacts = { name, params: 0, isClass: true };
     if (!hasConstructor) facts.defaultConstructor = true;
     const s = g.site(SiteKind.Class, node, { t: name, f: facts });
-    const heritage = node.superClass ? ` extends (${expression(g, node.superClass).c})` : '';
+    const [before, heritage] = heritageOf(g, node.superClass, !!node.id);
     const body = members.map((member) => classMember(g, member, facts)).join('');
     const code = `class${FUNCTION_MARK}${s}*/${name && ` ${name}`}${heritage}{${body}}`;
-    return { c: code, o: String(-s) };
+    return {
+      c: before ? `(${before},${code})` : code,
+      o: String(-s),
+      statement: `${before && `${before};`}${code}`,
+    };
   } finally {
     g.strict = wasStrict;
   }
+}
+
+/**
+ * Code before a class and its `extends` clause. Printing a class shows the base class only when there is no `(` in
+ * front of the body, so code of the recorder for a simple base class has to stand before the class.
+ */
+function heritageOf(
+  g: Generator,
+  base: acorn.Expression | null | undefined,
+  hasName: boolean,
+): [string, string] {
+  if (!base) return ['', ''];
+  if (base.type === 'Identifier') return ['', ` extends ${g.text(base)}`];
+  const { c } = expression(g, base);
+  // Only a class expression that stands alone gets the name of a variable.
+  if (!hasName || base.type !== 'MemberExpression' || g.text(base).includes('('))
+    return ['', ` extends (${c})`];
+  const kept = g.fn.temporary();
+  return [`${kept}=${c}`, ` extends ${kept}`];
 }
 
 function classMember(g: Generator, member: acorn.ClassBody['body'][number], facts: FunctionFacts): string {

@@ -179,6 +179,10 @@ export class Run {
   failure(wanted: number): Answer {
     const failures = this.failures();
     const chosen = failures[wanted - 1];
+    if (!chosen && wanted === 1) {
+      const stopped = this.all.find(({ trace }) => trace.header.stopped);
+      if (stopped) return this.finish(stopped.stopped(), stopped);
+    }
     if (!chosen) {
       throw new NoAnswer(
         failures.length

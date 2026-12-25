@@ -14,8 +14,6 @@ export interface InstrumentOptions {
   moduleIndex: number;
   /** First site id for this file. */
   siteBase: number;
-  /** Leaves out the line that fetches the recorder, for hosts that provide the variable themselves. */
-  withoutHeader?: boolean;
   /** Line that the programmer sees for an offset, when a tool has made `source` from another text. */
   lineOf?: (offset: number) => number;
 }
@@ -55,7 +53,7 @@ export interface LeftAlone {
 /** Why a file runs without being recorded. */
 export class NotRecordable extends Error {}
 
-export const RECORDER_KEY = 'howcome.recorder';
+export const RECORDER_NAME = 'howcome$recorder';
 
 export function parse(source: string, goal: Goal): acorn.Program {
   return acorn.parse(source, {
@@ -122,8 +120,11 @@ const declaredFunction = (node: Node): Node =>
 function setUp(g: Generator, program: acorn.Program, options: InstrumentOptions, locals: string[]): string {
   const { h, counts } = g;
   const { goal, moduleIndex } = options;
-  const recorder = options.withoutHeader ? [] : [`${h}=globalThis[Symbol.for("${RECORDER_KEY}")]`];
-  const variables = [...recorder, `${counts}=${h}.counts(${moduleIndex},${g.marks.length})`, ...locals];
+  const variables = [
+    `${h}=${RECORDER_NAME}`,
+    `${counts}=${h}.counts(${moduleIndex},${g.marks.length})`,
+    ...locals,
+  ];
   if (goal !== 'module') {
     const own = goal === 'commonjs' ? `${h}.commonjs(${moduleIndex},module,require);` : '';
     return declareLocals(variables) + own;

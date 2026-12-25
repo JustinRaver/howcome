@@ -50,8 +50,8 @@ export interface TraceHeader {
   files: TraceFile[];
   notRecorded: { path: string; reason: string }[];
   failures: Failure[];
-  /** The signal that ended the program, and the last event before it. */
-  stopped?: { signal: string; event: number };
+  /** The signal that ended the program, the last event before it, and the place of a program that was busy. */
+  stopped?: { signal: string; event: number; at: string | null };
   sections: { name: SectionName; offset: number; length: number }[];
 }
 

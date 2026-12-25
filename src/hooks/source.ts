@@ -20,11 +20,23 @@ interface TypeScriptApi {
 /** JavaScript for a TypeScript file. Usually the types are only blanked out, so all positions stay the same. */
 export function toJavaScript(source: string, path: string, isModule: boolean): JavaScript {
   try {
-    return { code: stripTypeScriptTypes(source, { mode: 'strip' }) };
+    return { code: withoutTypes(source) };
   } catch (error) {
     const compiled = compileWithProject(source, path, isModule);
     if (!compiled) throw error;
     return compiled;
+  }
+}
+
+/** Node warns that this function is experimental, but the program does not call it. */
+function withoutTypes(source: string): string {
+  const own = Object.getOwnPropertyDescriptor(process, 'emitWarning');
+  Object.defineProperty(process, 'emitWarning', { value: () => {}, configurable: true, writable: true });
+  try {
+    return stripTypeScriptTypes(source, { mode: 'strip' });
+  } finally {
+    if (own) Object.defineProperty(process, 'emitWarning', own);
+    else delete (process as Partial<NodeJS.Process>).emitWarning;
   }
 }
 

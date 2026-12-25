@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import NodeModule, { type RegisterHooksOptions, syncBuiltinESMExports } from 'node:module';
 import { dirname, isAbsolute, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { instrument, NotRecordable, RECORDER_KEY } from '../instrument/index.js';
+import { instrument, NotRecordable, RECORDER_NAME } from '../instrument/index.js';
 import { LineIndex, originalPosition, sourceMap } from '../instrument/layout.js';
 import type { Recorder } from '../runtime/recorder.js';
 import type { TraceFile } from '../trace/format.js';
@@ -60,11 +60,12 @@ export class Loader {
     const compile = prototype._compile;
     const rewrite = (code: string, path: string): string => {
       const url = pathToFileURL(path).href;
-      const isKnown = code.includes(RECORDER_KEY) || this.notRecorded.some((f) => f.path === path);
+      const isKnown = code.includes(RECORDER_NAME) || this.notRecorded.some((f) => f.path === path);
       if (isKnown || !isAbsolute(path) || !this.isRecorded(url)) return code;
       return this.rewrite(url, path, code, 'commonjs') ?? code;
     };
-    prototype._compile = function (code, path, ...rest) {
+    // The name appears in stack traces.
+    prototype._compile = function _compile(code, path, ...rest) {
       const isCommonJs = typeof code === 'string' && rest[0] !== 'module';
       return compile.call(this, isCommonJs ? rewrite(code, path) : code, path, ...rest);
     };

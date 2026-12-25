@@ -5,7 +5,7 @@ import { type Code, type Generator, literalValue } from './context.js';
 import { classExpression, functionExpression } from './functions.js';
 import type { Node } from './scope.js';
 import { type LiteralValue, SiteKind } from './sites.js';
-import { printLikeV8 } from './text.js';
+import { iterableText, printLikeV8 } from './text.js';
 
 export const BINARY_METHODS: Record<string, string> = {
   '+': 'add',
@@ -183,10 +183,11 @@ function translate(g: Generator, node: Node): Code {
     case 'ClassExpression':
       return classExpression(g, node);
     case 'YieldExpression': {
-      const s = g.site(SiteKind.Yield, node);
+      const isCall = node.delegate && node.argument?.type === 'CallExpression';
+      const s = g.site(SiteKind.Yield, node, isCall ? { t: 'yield* (intermediate value)' } : undefined);
       const value = node.argument ? expression(g, node.argument) : { c: 'void 0', o: String(-s) };
       if (node.delegate) {
-        const target = `${h}.delegate(${s},${g.decision},${g.operands(value)},${g.prefix}cell)`;
+        const target = `${h}.${g.fn.isAsync ? 'delegateAsync' : 'delegate'}(${s},${g.decision},${g.operands(value)},${g.prefix}cell)`;
         return { c: `(yield* ${target})`, o };
       }
       const out = `${h}.yielding(${s},${g.decision},${g.operands(value)},${g.prefix}cell)`;
@@ -324,9 +325,11 @@ function deletion(g: Generator, node: acorn.UnaryExpression, argument: Node): Co
   const { h, register: o } = g;
   const s = g.site(SiteKind.Delete, node);
   const target = argument.type === 'ChainExpression' ? argument.expression : argument;
-  if (target.type !== 'MemberExpression' || target.object.type === 'Super') {
+  if (target.type === 'Identifier' || (target.type === 'MemberExpression' && target.object.type === 'Super'))
     return { c: `${h}.result(${s},${g.decision},delete ${g.text(argument)},0,0)`, o };
-  }
+  // Anything else is only evaluated.
+  if (target.type !== 'MemberExpression')
+    return { c: `${h}.result(${s},${g.decision},(${discard(g, argument)},true),0,0)`, o };
   const base = argument.type === 'ChainExpression' ? chain(g, target.object as Node, target.end) : null;
   let object: Code = base ?? expression(g, target.object as Node);
   let guard = base?.guard ?? '';
@@ -334,7 +337,7 @@ function deletion(g: Generator, node: acorn.UnaryExpression, argument: Node): Co
   const key = keyCode(g, target);
   const method = g.strict ? 'remove' : 'removeSloppy';
   const code = `${h}.${method}(${s},${g.decision},${g.operands(object)},${key})`;
-  return { c: guard ? `(${guard}${code})` : code, o };
+  return { c: guard ? `(${guard.replaceAll('?void 0:', '?true:')}${code})` : code, o };
 }
 
 function objectLiteral(g: Generator, node: acorn.ObjectExpression): Code {
@@ -403,7 +406,7 @@ function arrayLiteral(g: Generator, node: acorn.ArrayExpression): Code {
     if (element.type === 'SpreadElement') {
       layout.push(0);
       dynamic.push(t);
-      const site = g.site(SiteKind.Spread, element, { t: printLikeV8(element.argument) });
+      const site = g.site(SiteKind.Spread, element, { t: iterableText(element.argument) });
       return `...(${t}=${h}.spread(${site},${g.decision},${g.operands(expression(g, element.argument))})).values`;
     }
     const code = expression(g, element);

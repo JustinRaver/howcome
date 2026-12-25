@@ -74,7 +74,8 @@ export class Calls extends Literals {
     flags: number,
   ): Frame {
     const isConstruct = (flags & CallFlag.Construct) !== 0;
-    if (typeof fn !== 'function') this.notCallable(s, d, fo, isConstruct ? 'constructor' : 'function');
+    if (typeof fn !== 'function' || (isConstruct && !this.canConstruct(fn)))
+      this.notCallable(s, d, fo, isConstruct ? 'constructor' : 'function');
     this.lookAt(self, args);
     const target = isConstruct ? this.constructorSite(fn as object) : this.siteOf(fn as object);
     const kind = target > 0 ? EventKind.Call : EventKind.NativeCall;
@@ -125,6 +126,20 @@ export class Calls extends Literals {
   private lookAt(self: unknown, args: unknown[]): void {
     if (isObject(self)) this.heap.see(self);
     for (let i = 0; i < args.length; i++) if (isObject(args[i])) this.heap.see(args[i] as object);
+  }
+
+  private canConstruct(fn: object): boolean {
+    const shadow = this.heap.shadow(fn);
+    if (shadow.canConstruct === null) {
+      try {
+        // Only a function that can be used with `new` runs this trap, and the function itself never runs.
+        new new Proxy(fn as new () => object, { construct: () => ({}) })();
+        shadow.canConstruct = true;
+      } catch {
+        shadow.canConstruct = false;
+      }
+    }
+    return shadow.canConstruct;
   }
 
   private notCallable(s: number, d: number, fo: number, what: 'function' | 'constructor'): never {
@@ -518,6 +533,7 @@ export class Calls extends Literals {
 
   caught(s: number, d: number, error: unknown, native: number, entry: number): number {
     this.noteOverflow(error);
+    this.restoreMessage(error);
     this.native = native;
     this.leave(entry, false);
     this.current = entry;

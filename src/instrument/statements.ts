@@ -6,7 +6,7 @@ import { classExpression, functionExpression, replacedFunction, returned, verbat
 import { asDeclarators, patternSteps } from './patterns.js';
 import { type Node, patternNames, type Scope } from './scope.js';
 import { MarkKind, SiteKind } from './sites.js';
-import { printLikeV8 } from './text.js';
+import { iterableText, printLikeV8 } from './text.js';
 
 /** A statement list. `scope` is the scope whose functions may need a shadow at the start of the list. */
 export function statements(g: Generator, body: readonly Node[], scope?: Scope): string {
@@ -122,7 +122,7 @@ function classDeclaration(
   g: Generator,
   node: acorn.ClassDeclaration | acorn.AnonymousClassDeclaration,
 ): string {
-  const code = classExpression(g, node as acorn.Class).c;
+  const code = classExpression(g, node as acorn.Class).statement;
   const binding = node.id ? g.analysis.scopes.get(node as Node)?.parent?.lookup(node.id.name) : null;
   if (!binding || g.staticOrigin(binding)) return code;
   const s = g.site(SiteKind.Class, node, { t: binding.name });
@@ -154,7 +154,7 @@ function variables(g: Generator, node: acorn.VariableDeclaration, terminated = t
   const parts: string[] = [];
   for (const { id, init } of node.declarations) {
     if (id.type !== 'Identifier') {
-      parts.push(asDeclarators(g, patternSteps(g, id, expression(g, init!), 'declare', init!)));
+      parts.push(asDeclarators(g, patternSteps(g, id, expression(g, init!), 'declare', { node: init! })));
       continue;
     }
     const binding = g.binding(id)!;
@@ -213,15 +213,17 @@ function loop(
     const code = () => `(${d}=${h}.test(${s},${d},${g.operands(expression(g, test))}),${h}.t)`;
     return node.type === 'DoWhileStatement' ? counted(g, test, code) : code();
   };
+  const isEndless = !node.test || node.test.type === 'Literal';
+  const alive = isEndless ? `${h}.alive();` : '';
   const code = g.under(d, () => {
     if (node.type === 'DoWhileStatement') {
-      const body = statement(g, node.body);
+      const body = alive + statement(g, node.body);
       return `do{${body}}while(${condition(node.test)});`;
     }
     const test = node.test ? condition(node.test) : '';
-    if (node.type === 'WhileStatement') return `while(${test}){${statement(g, node.body)}}`;
+    if (node.type === 'WhileStatement') return `while(${test}){${alive}${statement(g, node.body)}}`;
     const update = node.update ? counted(g, node.update, () => discard(g, node.update!)) : '';
-    return `for(${init};${test};${update}){${statement(g, node.body)}}`;
+    return `for(${init};${test};${update}){${alive}${statement(g, node.body)}}`;
   });
   return `{${usingShadows(g, node.type === 'ForStatement' ? node.init : null)}${d}=${g.decision};${labels}${code}${rejoin(g, node, d)}}`;
 }
@@ -244,8 +246,12 @@ function iteration(g: Generator, node: acorn.ForInStatement | acorn.ForOfStateme
     round = `${h}.eachKey(${s},${g.decision},${item},${origin})`;
     value = { c: item, o: d };
   } else {
-    const text = JSON.stringify(printLikeV8(node.right));
     if (isAwait) {
+      const { right: from } = node;
+      const isCall = from.type === 'CallExpression';
+      const text = JSON.stringify(
+        printLikeV8(from) + (isCall ? ' is not a function or its return value' : ''),
+      );
       const list = g.fn.temporary();
       const origin = g.fn.temporary();
       const items = `${list}=${h}.eachAsync(${s},${g.decision},${right.c},${origin}=${right.o},${text})`;
@@ -253,6 +259,7 @@ function iteration(g: Generator, node: acorn.ForInStatement | acorn.ForOfStateme
       round = `${h}.asyncItem(${s},${g.decision},${list},${origin},${item})`;
       value = { c: item, o: d };
     } else {
+      const text = JSON.stringify(iterableText(node.right));
       head = `const ${item} of ${h}.each(${s},${g.decision},${g.operands(right)},${text})`;
       round = `${item}.o`;
       value = { c: `${item}.v`, o: d };
@@ -274,7 +281,7 @@ function iteration(g: Generator, node: acorn.ForInStatement | acorn.ForOfStateme
       }
       return `${left.kind} ${g.at(id)}${id.name}=${value.c},${shadow};`;
     }
-    return `${left.kind} ${asDeclarators(g, patternSteps(g, id, value, 'declare', null))};`;
+    return `${left.kind} ${asDeclarators(g, patternSteps(g, id, value, 'declare', { text: '.for' }))};`;
   });
   // The next round only starts because this one did not end the loop.
   const start = `${d}=${g.canEndLoop(node.body) ? `${h}.roundAfter(${round},${d})` : round};`;
@@ -329,7 +336,14 @@ function tryStatement(g: Generator, node: acorn.TryStatement): string {
       let start = `${caught};`;
       if (clause.param?.type === 'Identifier') start = `let ${g.shadow(error)}=(${caught});`;
       else if (clause.param) {
-        const steps = patternSteps(g, clause.param, { c: error, o: d }, 'declare', null);
+        const isArray = clause.param.type === 'ArrayPattern';
+        const steps = patternSteps(
+          g,
+          clause.param,
+          { c: error, o: d },
+          'declare',
+          isArray ? null : { text: '.catch' },
+        );
         start += `let ${asDeclarators(g, steps)};`;
       }
       return `catch(${error}){${start}${statement(g, clause.body)}}`;
