@@ -119,7 +119,7 @@ export class Properties extends Operations {
     const isShared = shadow.memory !== null && shadow.memory.isShared;
     const reason =
       this.changedBy !== 0 ? ChangeReason.Builtin : isShared ? ChangeReason.Memory : ChangeReason.Unknown;
-    const by = this.changedBy || shadow.handedTo;
+    const by = this.changedBy || this.heap.giverOf(object, shadow);
     const site = by > 0 ? this.log.siteOf(by) : 0;
     const { entries } = shadow;
     if (entries !== null && (types.isMap(object) || types.isSet(object))) {
@@ -202,7 +202,7 @@ export class Properties extends Operations {
     const list = this.list([shadow.id, this.log.key(key), 0, 0]);
     const isChanged = own !== 0 && shadow.isReleased && !this.fits(own, value);
     const part = isChanged
-      ? this.log.write(EventKind.Foreign, s, d, shadow.handedTo, own, list, value)
+      ? this.log.write(EventKind.Foreign, s, d, this.heap.giverOf(object, shadow), own, list, value)
       : this.log.write(EventKind.Part, s, d, from, 0, list, value);
     if (!isArray(object) || shadow.elements !== null || !isIndex(position)) {
       this.replaceSlot(shadow, position, part);

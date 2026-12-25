@@ -499,7 +499,7 @@ export class Notes {
       return `${name} is ${value}: it was changed through another array for the same memory`;
     if (hasCall && trace.extra(call).t === 'Proxy')
       return `${name} is ${value}: it was changed through the Proxy`;
-    const last = hasCall ? `; the last such code that got the object is ${text}` : '';
-    return `${name} is ${value}: it was changed by code that is not recorded${last}`;
+    const way = hasCall ? `; such code can reach the object through ${text}` : '';
+    return `${name} is ${value}: it was changed by code that is not recorded${way}`;
   }
 }

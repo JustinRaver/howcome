@@ -1,5 +1,5 @@
 import { EventKind, ObjectKind, Tag } from '../trace/kinds.js';
-import { DESCRIBED_PROPERTIES, dateTime, type Heap, sizeOf } from './heap.js';
+import { DESCRIBED_PROPERTIES, dateTime, type Heap, isReference, sizeOf } from './heap.js';
 import { eachEntry, SafeMap } from './safe.js';
 import type { Shadow } from './shadow.js';
 
@@ -14,10 +14,17 @@ export class Comparison {
   /** Set by the recorder: whether an origin is certain to have given a value. */
   recalls: (origin: number, value: unknown) => boolean = () => false;
 
+  /** Collects the objects in the object that is compared, so that they need not be looked up again. */
+  private inside: object[] = [];
+
   constructor(private readonly heap: Heap) {}
 
-  /** Null when nothing has changed, otherwise the keys of what is new or different. */
-  changes(object: object, shadow: Shadow, kind: ObjectKind): unknown[] | null {
+  /**
+   * Null when nothing has changed, otherwise the keys of what is new or different. The objects in its elements or
+   * named properties are added to `inside`.
+   */
+  changes(object: object, shadow: Shadow, kind: ObjectKind, inside: object[]): unknown[] | null {
+    this.inside = inside;
     const start = this.heap.starts.data[shadow.description]!;
     const end = start + this.heap.counts.data[shadow.description]!;
     const changed: unknown[] = [];
@@ -87,20 +94,22 @@ export class Comparison {
       const name = names[i]!;
       if (!this.isKnown(shadow, name, getOwnPropertyDescriptor(object, name)!, row)) changed.push(name);
     }
-    const rows = new SafeMap<number, number>();
-    for (; row < end; row++) rows.set(keys.data[row]!, row);
-    for (; i < shown; i++) {
-      const name = names[i]!;
-      const key = log.key(name);
-      if (!this.isKnown(shadow, name, getOwnPropertyDescriptor(object, name)!, rows.get(key) ?? -1))
-        changed.push(name);
-      rows.delete(key);
+    let isAnyGone = false;
+    if (row < end || i < shown) {
+      const rows = new SafeMap<number, number>();
+      for (; row < end; row++) rows.set(keys.data[row]!, row);
+      for (; i < shown; i++) {
+        const name = names[i]!;
+        const key = log.key(name);
+        if (!this.isKnown(shadow, name, getOwnPropertyDescriptor(object, name)!, rows.get(key) ?? -1))
+          changed.push(name);
+        rows.delete(key);
+      }
+      rows.forEach((row, key) => {
+        if (this.wasThere(shadow, key < 0 ? -key - 1 : log.textOf(key), row)) isAnyGone = true;
+      });
     }
     if (names.length > DESCRIBED_PROPERTIES) return false;
-    let isAnyGone = false;
-    rows.forEach((row, key) => {
-      if (this.wasThere(shadow, key < 0 ? -key - 1 : log.textOf(key), row)) isAnyGone = true;
-    });
     // Properties that were stored after the description and are gone.
     const { named } = shadow;
     for (const name in named)
@@ -148,6 +157,7 @@ export class Comparison {
 
   private isKnown(shadow: Shadow, name: PropertyKey, now: PropertyDescriptor, row: number): boolean {
     if (!('value' in now)) return row >= 0 && this.heap.tags.data[row] === Tag.Getter;
+    if (isReference(now.value)) this.inside.push(now.value);
     const origin = this.originOf(shadow, name);
     // What was stored after the description, or came from somewhere else in an array, must fit its origin.
     if (origin >= this.momentOf(shadow) || shadow.isMoved) return this.recalls(origin, now.value);

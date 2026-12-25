@@ -362,11 +362,12 @@ export class Calls extends Literals {
     frame.trust = trust;
     if (trust !== Trust.Keeps) return;
     const { args, self, id } = frame;
-    if (isObject(self)) this.heap.release(self, id, true);
+    const objects: object[] = isObject(self) ? [self] : [];
     for (let i = 0; i < args.length; i++) {
       const arg = args[i];
-      if (isObject(arg)) this.heap.release(arg, id, true);
+      if (isObject(arg)) objects.push(arg);
     }
+    this.heap.handOver(objects, id);
   }
 
   // `super(...)`

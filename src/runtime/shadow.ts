@@ -40,6 +40,8 @@ export class Shadow {
   base = 0;
   /** The last call of unrecorded code that got the object. */
   handedTo = 0;
+  /** How many of the calls that `Heap.giverOf` looks at are known not to have given the object. */
+  searched = 0;
   /** For arrays: some element is a getter, so reading it would run code. */
   hasAccessors = false;
   /** The throw event, for errors. */

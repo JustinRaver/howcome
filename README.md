@@ -96,6 +96,8 @@ each), and its own tests fail. Is the line with the fault in the answer to `howc
 A median of 329 lines had run. When the printed answer does not show the fault, `howcome why '#123'` goes on from any
 step. In 50 faults a whole statement was removed; such a line did not run, so it can only be found through a condition
 in front of it. The search was tuned with other faults (`--seed 1` and `2`).
+Two more faults in js-yaml were left out, because their tests took longer than 30 seconds when recorded: they make the
+parser read the same place again until its list of documents is full. Without howcome that takes 15 seconds.
 `node bench/faults/run.mjs --count 40 --seed 3`
 
 **Is what it says true?** 2,500 generated programs report all their variables themselves. howcome gives 532,132 answers

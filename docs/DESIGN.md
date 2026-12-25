@@ -52,7 +52,13 @@ operands, strings and object ids live in pools next to them. When the limit (`--
 reached, the oldest events are overwritten, and answers say so.
 
 **Unrecorded changes.** When a property has another value than the recorder knows, unrecorded code changed it. The
-read then says "changed by code that is not recorded" and names the last such call that got the object.
+read then says "changed by code that is not recorded" and names the last known call that gave such code the object, or
+something that holds it.
+
+Looking for such changes is what makes a program slow that calls packages with large objects, such as a web server with
+its requests: after each call, the objects that it got are compared with what is recorded, two levels deep. Leaving out
+the second level, or the objects in the properties of functions, makes this 10 to 20 % cheaper, but then a change is
+noticed after a later call and blamed on that one.
 
 ## Answering
 

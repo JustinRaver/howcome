@@ -2,7 +2,7 @@ import { Module } from 'node:module';
 import { types } from 'node:util';
 import { ObjectKind, Tag } from '../trace/kinds.js';
 import { Log } from './log.js';
-import { eachEntry, isArray, SafeWeakMap } from './safe.js';
+import { eachEntry, isArray, SafeMap, SafeWeakMap } from './safe.js';
 import { Comparison } from './compare.js';
 import { attach, Shadow, shadowOf } from './shadow.js';
 
@@ -40,10 +40,13 @@ const MOST_DESCRIBED_VALUES = 24_000_000;
 const DESCRIBED_LEVELS = 2;
 /** Objects inside of an object that are compared again with it. An answer has no room for more of them. */
 const MOST_REFRESHED = 24;
+/** Calls of unrecorded code whose objects are searched for one that has changed, and how many objects at most. */
+const REMEMBERED_CALLS = 8;
+const MOST_SEARCHED = 300;
 const { getPrototypeOf, getOwnPropertyDescriptor, keys: ownKeys } = Object;
 const toStringOfFunction = Function.prototype.toString;
 
-const isReference = (value: unknown): value is object =>
+export const isReference = (value: unknown): value is object =>
   (typeof value === 'object' && value !== null) || typeof value === 'function';
 
 /**
@@ -153,21 +156,24 @@ export class Heap {
         this.describe(object, shadow, level);
       return;
     }
-    const changed = this.canHaveChanged(shadow) ? this.compare.changes(object, shadow, kind) : null;
+    const inside: object[] = [];
+    const isCompared = this.canHaveChanged(shadow);
+    const changed = isCompared ? this.compare.changes(object, shadow, kind, inside) : null;
     if (changed !== null) {
       this.describe(object, shadow, level);
       for (let i = 0; i < changed.length; i++) this.onChange(object, shadow, changed[i]);
     }
-    if (level === DESCRIBED_LEVELS) return;
-    let count = 0;
-    forEachContent(object, DESCRIBED_PROPERTIES, (part) => {
-      if (count++ >= MOST_REFRESHED) return;
+    if (level === DESCRIBED_LEVELS || (kind === ObjectKind.Object && isModule(object))) return;
+    if (!isCompared || !isComparedCompletely(kind))
+      forEachContent(object, DESCRIBED_PROPERTIES, (part) => inside.push(part));
+    for (let i = 0; i < inside.length && i < MOST_REFRESHED; i++) {
+      const part = inside[i]!;
       const known = this.shadow(part);
       if (known.description === 0 || (known.isBrief && level + 1 < DESCRIBED_LEVELS)) {
         if (shadow.isReleased && !known.isReleased) this.release(part, shadow.handedTo, shadow.isKept);
         this.describe(part, known, level + 1);
       } else if (known.epoch !== this.epoch) this.refresh(part, known, level + 1);
-    });
+    }
   }
 
   kindOf(shadow: Shadow): ObjectKind | undefined {
@@ -193,6 +199,28 @@ export class Heap {
         else if (by && (isKept || !known.isKept)) known.handedTo = by;
       });
     }
+  }
+
+  /** The last calls that gave objects to code which may keep them, in the order of `handovers % REMEMBERED_CALLS`. */
+  private readonly given: { by: number; objects: object[] }[] = [];
+  private handovers = 0;
+
+  /** `release` stops at objects that such code already has, so what is inside them is only looked for on demand. */
+  handOver(objects: object[], by: number): void {
+    for (let i = 0; i < objects.length; i++) this.release(objects[i]!, by, true);
+    if (objects.length) this.given[this.handovers++ % REMEMBERED_CALLS] = { by, objects };
+  }
+
+  /** The last call known to have given an object, or one that holds it, to unrecorded code. */
+  giverOf(object: object, shadow: Shadow): number {
+    const known = shadow.searched;
+    shadow.searched = this.handovers;
+    for (let i = this.handovers; i > known && i > this.handovers - REMEMBERED_CALLS; i--) {
+      const { by, objects } = this.given[(i - 1) % REMEMBERED_CALLS]!;
+      if (by <= shadow.handedTo) break;
+      if (holds(objects, object)) return (shadow.handedTo = by);
+    }
+    return shadow.handedTo;
   }
 
   // Descriptions
@@ -343,6 +371,13 @@ export class Heap {
   }
 }
 
+/** Node keeps the exports of every file, and no package looks for the objects in them. */
+const isModule = (object: object): boolean => getPrototypeOf(object) === Module.prototype;
+
+/** The comparison of such an object has come across everything inside. */
+const isComparedCompletely = (kind: ObjectKind): boolean =>
+  kind === ObjectKind.Object || kind === ObjectKind.Array || kind === ObjectKind.Error;
+
 const isMadeByProgram = (shadow: Shadow): boolean =>
   shadow.isMade ||
   shadow.base !== 0 ||
@@ -354,22 +389,22 @@ const isMadeByProgram = (shadow: Shadow): boolean =>
 
 /** Calls `visit` with the objects in the first `most` places of another one, without running code of the program. */
 function forEachContent(object: object, most: number, visit: (value: object) => void): void {
-  if (types.isProxy(object) || object === env || types.isModuleNamespaceObject(object)) return;
-  // Node keeps the exports of every file, and no package looks for the objects in them.
-  if (getPrototypeOf(object) === Module.prototype) return;
-  if (types.isMap(object) || types.isSet(object))
-    eachEntry(object, types.isMap(object), most, (key, value) => {
-      if (isReference(key)) visit(key);
-      if (isReference(value) && value !== key) visit(value);
-    });
-  if (isView(object)) return;
-  if (isArray(object)) {
-    const shown = min(object.length, most);
-    for (let i = 0; i < shown; i++) {
-      const value = getOwnPropertyDescriptor(object, i)?.value as unknown;
-      if (isReference(value)) visit(value);
+  if (types.isProxy(object)) return;
+  if (typeof object !== 'function') {
+    if (isArray(object)) {
+      const shown = min(object.length, most);
+      for (let i = 0; i < shown; i++) {
+        const value = getOwnPropertyDescriptor(object, i)?.value as unknown;
+        if (isReference(value)) visit(value);
+      }
+      return;
     }
-    return;
+    if (isView(object) || object === env || types.isModuleNamespaceObject(object) || isModule(object)) return;
+    if (types.isMap(object) || types.isSet(object))
+      eachEntry(object, types.isMap(object), most, (key, value) => {
+        if (isReference(key)) visit(key);
+        if (isReference(value) && value !== key) visit(value);
+      });
   }
   const names = ownKeys(object);
   const shown = min(names.length, most);
@@ -377,6 +412,22 @@ function forEachContent(object: object, most: number, visit: (value: object) => 
     const value = getOwnPropertyDescriptor(object, names[i]!)?.value as unknown;
     if (isReference(value)) visit(value);
   }
+}
+
+/** Whether `wanted` is one of the objects or inside of one. */
+function holds(objects: object[], wanted: object): boolean {
+  const seen = new SafeMap<object, true>();
+  const list: object[] = [];
+  const add = (object: object): void => {
+    if (seen.size >= MOST_SEARCHED || seen.has(object)) return;
+    seen.set(object, true);
+    list.push(object);
+  };
+  for (let i = 0; i < objects.length; i++) add(objects[i]!);
+  // From the outside to the inside, because near objects are the likely ones.
+  for (let i = 0; i < list.length && !seen.has(wanted); i++)
+    forEachContent(list[i]!, DESCRIBED_PROPERTIES, add);
+  return seen.has(wanted);
 }
 
 export function sizeOf(object: object, kind: ObjectKind): number {
