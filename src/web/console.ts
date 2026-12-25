@@ -124,7 +124,10 @@ function table(data: object, columns?: string[]): string {
 }
 
 function drawn(heads: string[], rows: string[][]): string {
-  const widths = heads.map((head, i) => Math.max(widthOf(head), ...rows.map((row) => widthOf(row[i]!))));
+  // A table can have more rows than a call can have arguments.
+  const widths = heads.map((head, i) =>
+    rows.reduce((most, row) => Math.max(most, widthOf(row[i]!)), widthOf(head)),
+  );
   const line = (cells: string[]): string =>
     `│ ${cells.map((cell, i) => cell + ' '.repeat(ceil(widths[i]! - widthOf(cell)))).join(' │ ')} │`;
   const rule = (left: string, middle: string, right: string): string =>

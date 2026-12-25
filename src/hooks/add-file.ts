@@ -25,7 +25,7 @@ export function addFile(
     siteBase,
     ...(lineOf ? { lineOf } : {}),
   });
-  for (const site of sites) recorder.sites.push(site);
+  recorder.addSites(sites);
   recorder.addModule(url, links);
   if (leftAlone.length) recorder.heap.isMistrusted = true;
   const file: TraceFile = {
