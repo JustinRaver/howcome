@@ -6,6 +6,7 @@ import { engineOffset, type EngineReasons } from './engine.js';
 import { difference, type Focus, partsOf } from './focus.js';
 import { hasNear } from './format.js';
 import type { Edge, Graph } from './graph.js';
+import { addAll } from './lists.js';
 import type { Notes } from './notes.js';
 import { Queue } from './queue.js';
 
@@ -242,7 +243,7 @@ export class Explainer {
     const { graph } = this;
     const { id } = cause;
     const edges = this.edges(id, cause.edge?.mode ?? 'value', cause.edge?.focus);
-    if (!cause.edge) edges.push(...graph.changesFor(id));
+    if (!cause.edge) addAll(edges, graph.changesFor(id));
     const carrier = this.carrier(id);
     const isFixed = !edges.some(({ to, kind }) => to > 0 && kind !== 'decision' && kind !== 'omission');
     return edges.map((edge) => {
@@ -276,13 +277,13 @@ export class Explainer {
     const { declaration } = this.engineReasons.of(id);
     if (declaration) edges.push({ to: declaration.site, kind: 'operand', mode: 'value' });
     const omitted = (from: number, use: number): void => {
-      edges.push(...this.graph.omissions.ofVariable(from, use));
+      addAll(edges, this.graph.omissions.ofVariable(from, use));
     };
     const kind = trace.kind(id);
     if (kind === EventKind.Read || kind === EventKind.ReadComputed) {
       const key = this.notes.keyOf(id);
       const since = Math.max(trace.b(id), 0);
-      edges.push(...this.graph.omissions.ofProperty(key, this.notes.objectOf(id), since, id));
+      addAll(edges, this.graph.omissions.ofProperty(key, this.notes.objectOf(id), since, id));
       for (const to of graph.objects.attemptsOn(this.notes.objectOf(id), key))
         if (to > since && to < id) edges.push({ to, kind: 'content', mode: 'value' });
     }
@@ -419,10 +420,10 @@ export class Explainer {
       const [creation = 0] = objects.changesOf(object);
       for (const key of missing) {
         if (state.named.has(key)) continue;
-        found.push(...this.graph.omissions.ofProperty(key, object, creation, moment));
+        addAll(found, this.graph.omissions.ofProperty(key, object, creation, moment));
       }
       if (missing.length || left.elements.length !== right.elements.length)
-        found.push(...this.graph.omissions.ofContents(object, moment));
+        addAll(found, this.graph.omissions.ofContents(object, moment));
     }
     for (const [one, other] of pairs) {
       if (one && other) {

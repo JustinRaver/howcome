@@ -4,6 +4,7 @@ import { EventKind, ObjectKind, Tag } from '../trace/kinds.js';
 import type { Cause } from './explain.js';
 import type { Fact } from './facts.js';
 import { type Graph, lastBefore } from './graph.js';
+import { addAll } from './lists.js';
 import type { Notes } from './notes.js';
 import type { Updates } from './updates.js';
 
@@ -93,7 +94,7 @@ export class Overlooked {
     const change = trace.kind(id) === EventKind.Write ? trace.a(id) : this.receiverOf(trace.decision(id));
     const isCall = trace.kind(parent.id) === EventKind.NativeCall;
     const uses = [parent.id, trace.a(parent.id)];
-    if (isCall) uses.push(this.graph.receiver(parent.id), ...this.graph.arguments(parent.id));
+    if (isCall) addAll(uses, [this.graph.receiver(parent.id), ...this.graph.arguments(parent.id)]);
     const changed = this.pathOf(change, object);
     if (!changed) return null;
     const paths = uses.map((use) => this.pathOf(use, object)).filter((path) => path !== null);
@@ -160,7 +161,7 @@ export class Overlooked {
       if (isMethod ? isAsync || trace.value(at)?.tag === Tag.Open : !round) return null;
       const before = objects.stateAt(array, (round?.first ?? at) - 1);
       const after = objects.stateAt(array, round?.end ?? this.graph.doneAt(callbacks.at(-1)!));
-      const isKnown = [before, after].every(({ size, elements }) => size >= 0 && !elements.includes(null));
+      const isKnown = [before, after].every(({ size, elements }) => size >= 0 && !elements.hasHoles());
       const count = round ? trace.c(round.end) : callbacks.length;
       const change = after.size - before.size;
       const isAffected = change < 0 ? count < before.size : change > 0 && count > before.size;

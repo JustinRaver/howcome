@@ -67,15 +67,17 @@ test('replaced, added and deleted properties are away meanwhile and come back as
 
 test('a replaced global variable comes back, and the others keep their order', () => {
   const own = globalThis.parseInt;
+  // Not the descriptors of all variables: looking at them makes Node load parts of itself.
+  const pictured = () => [ownKeys(globalThis), Object.getOwnPropertyDescriptor(globalThis, 'parseInt')];
   const builtins = new Builtins(USED_WHILE_RUNNING);
   try {
     globalThis.parseInt = 'mine';
-    const made = picture(globalThis);
+    const made = pictured();
     assert.equal(
       builtins.during(() => globalThis.parseInt),
       own,
     );
-    assert.deepEqual(picture(globalThis), made);
+    assert.deepEqual(pictured(), made);
   } finally {
     globalThis.parseInt = own;
   }

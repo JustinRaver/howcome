@@ -59,9 +59,12 @@ export class Printer {
     const { steps } = answer;
     const places = steps.map(({ file, line }) => shortenStart(`${file}:${line}`, PLACE_COLUMN));
     const layout: Layout = {
-      id: Math.max(0, ...steps.map((step) => String(step.event).length)) + 1,
-      place: Math.max(0, ...places.map((place) => place.length)),
-      code: Math.min(CODE_COLUMN, Math.max(0, ...steps.map((step) => step.code.length))),
+      id: longest(steps, (step) => String(step.event)) + 1,
+      place: longest(places, (place) => place),
+      code: Math.min(
+        CODE_COLUMN,
+        longest(steps, (step) => step.code),
+      ),
     };
     const output = ['', this.style('bold', limitLines(answer.summary)), ''];
     steps.forEach((step, i) => output.push(...this.step(step, places[i]!, layout)));

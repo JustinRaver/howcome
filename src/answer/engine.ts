@@ -14,6 +14,7 @@ import type { Trace } from '../trace/read.js';
 import type { BindingRole, Fact } from './facts.js';
 import { areNearlySame } from './format.js';
 import type { Graph } from './graph.js';
+import { addAll } from './lists.js';
 
 /** What errors that the language itself throws say in V8, and then in Firefox and Safari. */
 const NOT_DEFINED = /^(\S+) is not defined$|^Can't find variable: (\S+)$/;
@@ -140,7 +141,7 @@ export class EngineReasons {
       const isHidden = inner !== undefined && inner !== scope && inner.names.has(name);
       const found = namesDeclaredBy(node, isHidden).find((id) => id.name === name);
       if (found) return found;
-      if (!isHidden) open.push(...[...children(node)].reverse());
+      if (!isHidden) addAll(open, [...children(node)].reverse());
     }
     return null;
   }

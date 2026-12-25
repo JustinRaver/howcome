@@ -55,6 +55,12 @@ export class Elements {
     for (const { places } of this.stretches) if (places) for (const place of places) if (place) yield place;
   }
 
+  hasHoles(): boolean {
+    return this.stretches.some(({ places, ...gap }) =>
+      places ? places.includes(null) : 'all' in gap && gap.all === null,
+    );
+  }
+
   /** What is between the end and the position becomes holes. */
   set(position: number, place: Place): void {
     if (position >= this.length) {

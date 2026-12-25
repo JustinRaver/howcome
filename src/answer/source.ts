@@ -3,6 +3,7 @@ import { parse } from '../instrument/index.js';
 import { analyze, type Binding, children, isFunction, type Node, patternNames } from '../instrument/scope.js';
 import { SiteKind } from '../instrument/sites.js';
 import type { TraceFile } from '../trace/format.js';
+import { addAll } from './lists.js';
 
 /** What a two-way decision controls: the code that runs when it is true, and when it is false. */
 export interface Arms {
@@ -187,8 +188,8 @@ export class SourceFile {
           if (!alwaysJumps(arm)) for (const part of skipped) unsure.add(part);
           return skipped;
         };
-        no.push(...skippedBy(node.consequent));
-        if (node.alternate) yes.push(...skippedBy(node.alternate));
+        addAll(no, skippedBy(node.consequent));
+        if (node.alternate) addAll(yes, skippedBy(node.alternate));
         return { yes, no, unsure };
       }
       case 'WhileStatement':
@@ -245,7 +246,7 @@ export class SourceFile {
       const parent = this.parents.get(at);
       if (!parent || at === end) return result;
       const list = this.listOf(parent);
-      if (list) result.push(...list.slice(list.indexOf(at) + 1));
+      if (list) addAll(result, list.slice(list.indexOf(at) + 1));
       at = parent;
     }
   }
