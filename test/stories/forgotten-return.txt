@@ -9,4 +9,4 @@ TypeError: Cannot read properties of undefined (reading 'toFixed')
                               undefined]
 #8   forgotten-return.js:4  });                              ← the function ends here without returning a value
 
-Ask about one step: howcome why '#16'
+Ask about one step: howcome why '#15'

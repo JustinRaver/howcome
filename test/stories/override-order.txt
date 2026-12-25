@@ -10,4 +10,4 @@ Error: Theme is light
 #6   override-order.js:2  const saved = Object.fromEntries([['theme', 'dark']]);
                             Object.fromEntries([["theme", … 1 more]]) gave { theme: "dark" }
 
-Ask about one step: howcome why '#19'
+Ask about one step: howcome why '#10'

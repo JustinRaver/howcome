@@ -9,4 +9,4 @@ TypeError: Cannot read properties of undefined (reading 'toUpperCase')
 #2  off-by-one.js:1  function lastWord(text) {                    ← text is "the long way home"
     off-by-one.js:6  const title = 'the long way home';           ← title is "the long way home"
 
-Ask about one step: howcome why '#8'
+Ask about one step: howcome why '#3'

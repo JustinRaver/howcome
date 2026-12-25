@@ -24,6 +24,10 @@ export interface Changes {
 const MUTATORS = new Set(
   'push unshift pop shift splice sort reverse fill set add delete clear append'.split(' '),
 );
+const LOOPS = new Set([
+  ...['WhileStatement', 'DoWhileStatement', 'ForStatement'],
+  ...['ForOfStatement', 'ForInStatement'],
+]);
 const FUNCTIONS = ['FunctionDeclaration', 'FunctionExpression', 'ArrowFunctionExpression'];
 /** The syntax that a site of each kind stands for, used to find the node again. */
 const NODE_TYPES: Partial<Record<SiteKind, string[]>> = {
@@ -70,6 +74,38 @@ export class SourceFile {
     const same = this.nodes.get(`${start}:${end}`);
     const wanted = NODE_TYPES[kind];
     return (wanted && same?.find((n) => wanted.includes(n.type))) ?? same?.[same.length - 1];
+  }
+
+  /** The outermost node with exactly this range. */
+  nodeAt(start: number, end: number): Node | undefined {
+    return this.nodes.get(`${start}:${end}`)?.find((node) => node.type !== 'Program');
+  }
+
+  /** The statements that run one after the other in a node. */
+  listOf(node: Node): Node[] | null {
+    if (node.type === 'SwitchCase') return node.consequent;
+    if (node.type === 'BlockStatement' || node.type === 'Program' || node.type === 'StaticBlock')
+      return node.body as Node[];
+    return null;
+  }
+
+  /** The function in which the code of a range runs; for a function, that is the one around it. */
+  functionAt(range: { start: number; end: number }): Node {
+    const node = this.nodeAt(range.start, range.end);
+    return node ? this.enclosingFunction(node) : this.program;
+  }
+
+  /** Whether a jump inside `outer` leads out of it. */
+  leaves(jump: Node, outer: { start: number; end: number }): boolean {
+    if (jump.type === 'ReturnStatement' || jump.type === 'ThrowStatement') return true;
+    if (jump.type !== 'BreakStatement' && jump.type !== 'ContinueStatement') return false;
+    for (let at = this.parents.get(jump); at; at = this.parents.get(at)) {
+      const isTarget = jump.label
+        ? at.type === 'LabeledStatement' && at.label.name === jump.label.name
+        : LOOPS.has(at.type) || (jump.type === 'BreakStatement' && at.type === 'SwitchStatement');
+      if (isTarget) return at.start < outer.start || at.end > outer.end;
+    }
+    return false;
   }
 
   parent(node: Node): Node | undefined {
@@ -160,13 +196,8 @@ export class SourceFile {
     for (let at = node; ;) {
       const parent = this.parents.get(at);
       if (!parent || isFunction(at) || at.type === 'Program') return result;
-      const list =
-        parent.type === 'BlockStatement' || parent.type === 'Program' || parent.type === 'StaticBlock'
-          ? (parent.body as Node[])
-          : parent.type === 'SwitchCase'
-            ? parent.consequent
-            : null;
-      if (list) result.push(...list.slice(list.indexOf(at as acorn.Statement) + 1));
+      const list = this.listOf(parent);
+      if (list) result.push(...list.slice(list.indexOf(at) + 1));
       at = parent;
     }
   }

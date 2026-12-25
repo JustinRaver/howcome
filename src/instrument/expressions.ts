@@ -73,8 +73,13 @@ export function discard(g: Generator, node: Node): string {
 export function expression(g: Generator, node: Node): Code {
   const code = translate(g, node);
   const position = errorPosition(node);
-  return { c: g.at(node) + (position === node.start ? '' : g.mapTo(position)) + code.c, o: code.o };
+  const text = g.at(node) + (position === node.start ? '' : g.mapTo(position)) + code.c;
+  return { c: isFunctionOrClass(node) ? text : g.part(node, text), o: code.o };
 }
+
+/** These have no code of their own that runs, and an anonymous one takes its name from what is directly around it. */
+const isFunctionOrClass = (node: Node): boolean =>
+  /^(ArrowFunction|Function|Class)Expression$/.test(node.type);
 
 /** Where V8 says that an exception in this expression happened. */
 export function errorPosition(node: Node): number {
@@ -125,17 +130,19 @@ function translate(g: Generator, node: Node): Code {
       const left = expression(g, node.left);
       const d = g.fn.temporary();
       const test = `${d}=${h}.${LOGICAL_METHODS[node.operator]!}(${s},${g.decision},${g.operands(left)})`;
-      const right = g.under(d, () => expression(g, node.right));
-      return { c: `(${test},${h}.t?${h}.pick(${s},${d},${g.operands(right)}):${h}.v)`, o };
+      const [count, right] = g.under(d, () => g.arm(node.right, s, () => expression(g, node.right)));
+      return { c: `(${test},${h}.t?(${count},${h}.pick(${s},${d},${g.operands(right)})):${h}.v)`, o };
     }
     case 'ConditionalExpression': {
       const s = g.site(SiteKind.Conditional, node);
       const test = expression(g, node.test);
       const d = g.fn.temporary();
-      const [yes, no] = g.under(d, () => [expression(g, node.consequent), expression(g, node.alternate)]);
-      const pick = (code: Code) => `${h}.pick(${s},${d},${g.operands(code)})`;
+      const pick = (arm: Node): string => {
+        const [count, code] = g.under(d, () => g.arm(arm, s, () => expression(g, arm)));
+        return `(${count},${h}.pick(${s},${d},${g.operands(code)}))`;
+      };
       return {
-        c: `(${d}=${h}.test(${s},${g.decision},${g.operands(test)}),${h}.t?${pick(yes)}:${pick(no)})`,
+        c: `(${d}=${h}.test(${s},${g.decision},${g.operands(test)}),${h}.t?${pick(node.consequent)}:${pick(node.alternate)})`,
         o,
       };
     }
@@ -148,7 +155,7 @@ function translate(g: Generator, node: Node): Code {
     case 'MemberExpression':
       return member(g, node);
     case 'ChainExpression': {
-      const link = chain(g, node.expression);
+      const link = chain(g, node.expression, node.end);
       return { c: `(${link.guard}${g.registered(link)})`, o };
     }
     case 'CallExpression':
@@ -320,10 +327,10 @@ function deletion(g: Generator, node: acorn.UnaryExpression, argument: Node): Co
   if (target.type !== 'MemberExpression' || target.object.type === 'Super') {
     return { c: `${h}.result(${s},${g.decision},delete ${g.text(argument)},0,0)`, o };
   }
-  const base = argument.type === 'ChainExpression' ? chain(g, target.object as Node) : null;
+  const base = argument.type === 'ChainExpression' ? chain(g, target.object as Node, target.end) : null;
   let object: Code = base ?? expression(g, target.object as Node);
   let guard = base?.guard ?? '';
-  if (target.optional) ({ guard, object } = shortCircuit(g, target, { ...object, guard }));
+  if (target.optional) ({ guard, object } = shortCircuit(g, target, { ...object, guard }, target.end));
   const key = keyCode(g, target);
   const method = g.strict ? 'remove' : 'removeSloppy';
   const code = `${h}.${method}(${s},${g.decision},${g.operands(object)},${key})`;

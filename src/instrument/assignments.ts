@@ -175,8 +175,8 @@ function logicalAssignment(
   const s = g.site(SiteKind.Logical, node, { t: node.operator });
   const d = g.fn.temporary();
   const test = `${d}=${g.h}.${LOGICAL_METHODS[node.operator.slice(0, 2)]!}(${s},${g.decision},${g.operands(current)})`;
-  const stored = g.under(d, () => write(expression(g, node.right)));
-  return { c: `(${test},${g.h}.t?${g.registered(stored)}:${g.h}.v)`, o: g.register };
+  const [count, stored] = g.under(d, () => g.arm(node.right, s, () => write(expression(g, node.right))));
+  return { c: `(${test},${g.h}.t?(${count},${g.registered(stored)}):${g.h}.v)`, o: g.register };
 }
 
 /** Stores the result of an operation whose own event also stands for the new value of the variable. */

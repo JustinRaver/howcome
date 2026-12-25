@@ -62,8 +62,12 @@ export class RowBuilder {
   }
 
   path(file: TraceFile): string {
-    const path = relative(this.root, file.path);
-    return path.startsWith('..') ? file.path : path;
+    return this.relative(file.path);
+  }
+
+  relative(full: string): string {
+    const path = relative(this.root, full);
+    return path.startsWith('..') ? full : path;
   }
 
   private draft(cause: Cause): Draft {

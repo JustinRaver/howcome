@@ -50,8 +50,9 @@ export class Formatter {
     const file = trace.fileOfSite(-id);
     const site = trace.site(-id);
     if (!file || !site) return '?';
-    return trace.extra(id).t && site[0] !== SiteKind.Global
-      ? `function ${trace.extra(id).t}`
+    const name = trace.extra(id).t;
+    return name && site[0] !== SiteKind.Global
+      ? `${site[0] === SiteKind.Class ? 'class' : 'function'} ${name}`
       : shorten(oneLine(file.source.slice(site[1], site[2])), Math.min(most, 24));
   }
 

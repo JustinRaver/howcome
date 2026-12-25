@@ -1,4 +1,4 @@
-import { SafeMap } from './safe.js';
+import { Numbers, SafeMap } from './safe.js';
 import type { ImportRecord, ModuleLinks } from '../instrument/index.js';
 import type { Slots } from './heap.js';
 import { shadowOf } from './heap.js';
@@ -18,6 +18,8 @@ export interface RecordedModule {
   exports: Record<string, () => number>;
   defaultOrigin: number;
   commonjs: CommonJsModule | null;
+  /** How often each mark of the file was reached. */
+  counts: Float64Array | null;
   /** Import source → module it leads to, filled when first needed. */
   resolved: Map<string, RecordedModule | null>;
 }
@@ -37,10 +39,16 @@ export class Modules extends Iteration {
       exports: {},
       defaultOrigin: 0,
       commonjs: null,
+      counts: null,
       resolved: new SafeMap(),
     };
     this.byUrl.set(url, module);
     return this.modules.push(module) - 1;
+  }
+
+  /** The counters of a file, which its code increases itself. */
+  counts(index: number, length: number): Float64Array {
+    return (this.modules[index]!.counts = new Numbers(length));
   }
 
   module(index: number, exports: Record<string, () => number>): void {

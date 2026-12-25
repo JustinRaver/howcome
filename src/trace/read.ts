@@ -1,10 +1,12 @@
 import { closeSync, fstatSync, openSync, readSync } from 'node:fs';
+import { basename } from 'node:path';
 import type { LiteralValue, Site, SiteExtra, SiteKind } from '../instrument/sites.js';
-import { LineIndex } from '../instrument/layout.js';
+import { LineIndex, originalPosition } from '../instrument/layout.js';
 import {
   type SectionName,
   type StoredString,
   TRACE_MAGIC,
+  TRACE_VERSION,
   type TraceFile,
   type TraceHeader,
 } from './format.js';
@@ -48,9 +50,7 @@ export class Trace {
   constructor(readonly path: string) {
     const data = readWhole(path);
     const text = (start: number, end: number): string => Buffer.from(data, start, end - start).toString();
-    if (text(0, 8) !== TRACE_MAGIC) throw new Error(`${path} is not a howcome trace`);
-    const headerStart = new DataView(data).getFloat64(data.byteLength - 8, true);
-    this.header = JSON.parse(text(headerStart, data.byteLength - 8)) as TraceHeader;
+    this.header = readHeader(path, data);
     const section = (name: SectionName) => this.header.sections.find((s) => s.name === name)!;
     const int32 = (name: SectionName) => new Int32Array(data, section(name).offset, section(name).length / 4);
     const uint8 = (name: SectionName) => new Uint8Array(data, section(name).offset, section(name).length);
@@ -75,7 +75,7 @@ export class Trace {
     };
     const { offset, length } = section('strings');
     this.strings = ['… (not stored: too many texts)'];
-    for (const stored of (JSON.parse(text(offset, offset + length)) as StoredString[]).slice(1))
+    for (const stored of parsed<StoredString[]>(path, text(offset, offset + length)).slice(1))
       this.strings.push(
         typeof stored === 'string' ? stored : `${this.strings[stored[0]]!}… (${stored[1]} characters)`,
       );
@@ -183,12 +183,9 @@ export class Trace {
 
   /** Position of an offset in the file as the programmer wrote it. */
   placeAt(file: TraceFile, offset: number): Place {
-    let { line, column } = this.lineIndex(file).position(offset);
-    if (file.original) {
-      const { lines } = file.original;
-      const mapping = lines.findLast(([l, c]) => l < line || (l === line && c <= column)) ?? lines[0];
-      if (mapping) [, , line, column] = mapping;
-    }
+    let position = this.lineIndex(file).position(offset);
+    if (file.original) position = originalPosition(file.original.lines, position);
+    const { line, column } = position;
     return { file, line: line + 1, column: column + 1 };
   }
 
@@ -198,6 +195,33 @@ export class Trace {
   }
 }
 
+/** A trace that is damaged, or that another version of howcome has written. */
+export class UnreadableTrace extends Error {}
+
+const damaged = (path: string): UnreadableTrace =>
+  new UnreadableTrace(`${basename(path)} is damaged or was cut off`);
+
+function parsed<T>(path: string, text: string): T {
+  try {
+    return JSON.parse(text) as T;
+  } catch {
+    throw damaged(path);
+  }
+}
+
+function readHeader(path: string, data: ArrayBuffer): TraceHeader {
+  const { byteLength } = data;
+  const isTrace = byteLength > 24 && Buffer.from(data, 0, 8).toString() === TRACE_MAGIC;
+  const start = isTrace ? new DataView(data).getFloat64(byteLength - 8, true) : -1;
+  if (!Number.isInteger(start) || start < 8 || start > byteLength - 8) throw damaged(path);
+  const header = parsed<TraceHeader>(path, Buffer.from(data, start, byteLength - 8 - start).toString());
+  if (header.version !== TRACE_VERSION)
+    throw new UnreadableTrace(`${basename(path)} was written by another version of howcome`);
+  const isInside = header.sections?.every(({ offset, length }) => offset >= 8 && offset + length <= start);
+  if (!isInside) throw damaged(path);
+  return header;
+}
+
 function readWhole(path: string): ArrayBuffer {
   const file = openSync(path, 'r');
   try {
@@ -205,7 +229,7 @@ function readWhole(path: string): ArrayBuffer {
     const bytes = new Uint8Array(data);
     for (let done = 0; done < bytes.length;) {
       const count = readSync(file, bytes, done, Math.min(bytes.length - done, 1 << 30), done);
-      if (count === 0) throw new Error(`${path} ended early`);
+      if (count === 0) throw damaged(path);
       done += count;
     }
     return data;

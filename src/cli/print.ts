@@ -3,7 +3,10 @@ import type { Answer, ValueList } from '../answer/questions.js';
 import type { Row } from '../answer/rows.js';
 import { shorten } from '../answer/format.js';
 
-const WIDTH = 118;
+/** Longer lines are hard to read, also in a wide terminal. */
+const MOST_WIDTH = 118;
+const LEAST_WIDTH = 60;
+const UNKNOWN_WIDTH = 80;
 const PLACE_COLUMN = 40;
 const CODE_COLUMN = 48;
 
@@ -27,8 +30,17 @@ interface Layout {
 export class Printer {
   constructor(
     private readonly stream: NodeJS.WriteStream,
+    /** The command that starts howcome, as the user has to write it. */
+    private readonly self: string,
     private readonly colors = stream.isTTY && stream.hasColors(),
   ) {}
+
+  private get width(): number {
+    return Math.min(
+      MOST_WIDTH,
+      Math.max(LEAST_WIDTH, this.stream.columns || Number(process.env.COLUMNS) || UNKNOWN_WIDTH),
+    );
+  }
 
   private style(style: Style, text: string): string {
     return this.colors ? styleText(style, text, { validateStream: false }) : text;
@@ -44,8 +56,13 @@ export class Printer {
     };
     const output = ['', this.style('bold', limitLines(answer.summary)), ''];
     steps.forEach((step, i) => output.push(...this.step(step, places[i]!, layout)));
-    const asked = steps.find((step) => step.event);
-    if (asked) output.push('', this.style('dim', `Ask about one step: howcome why '#${asked.event}'`));
+    const next = steps
+      .filter((step) => step.event && step.relation !== 'start')
+      .sort((x, y) => x.rank - y.rank)[0];
+    if (next) {
+      const process = answer.process && answer.process > 1 ? ` --process ${answer.process}` : '';
+      output.push('', this.style('dim', `Ask about one step: ${this.self} why '#${next.event}'${process}`));
+    }
     for (const remark of answer.remarks) output.push(this.style('dim', remark));
     this.stream.write(`${output.join('\n')}\n`);
   }
@@ -55,19 +72,19 @@ export class Printer {
     const id = (step.event ? `#${step.event}` : '').padEnd(layout.id);
     const start = `${this.style('dim', id)}  ${this.style('cyan', place.padEnd(layout.place))}  `;
     const left = layout.id + layout.place + 4;
-    const beside = WIDTH - left - layout.code - 4;
+    const beside = this.width - left - layout.code - 4;
     const notes = step.notes.join('; ');
-    if (!notes) return [start + shorten(step.code, WIDTH - left)];
+    if (!notes) return [start + shorten(step.code, this.width - left)];
     const isDetailed = step.rank <= MOST_DETAILED;
     if (!isDetailed || (notes.length <= beside && step.code.length <= layout.code)) {
       const note = notes.length <= beside ? notes : shorten(step.notes[0]!, Math.max(beside, 20));
       const code = shorten(step.code, layout.code).padEnd(layout.code);
       return [`${start}${code}  ${this.style('yellow', `← ${note}`)}`];
     }
-    const lines = wrap(notes, WIDTH - left - 2);
+    const lines = wrap(notes, this.width - left - 2);
     if (lines.length > NOTE_LINES) lines.splice(NOTE_LINES - 1, Infinity, `${lines[NOTE_LINES - 1]!} …`);
     return [
-      start + shorten(step.code, WIDTH - left),
+      start + shorten(step.code, this.width - left),
       ...lines.map((line) => `${' '.repeat(left + 2)}${this.style('yellow', line)}`),
     ];
   }

@@ -3,7 +3,7 @@ import { FunctionContext, Generator, MARK } from './context.js';
 import { declareLocals, shadowDeclarations } from './functions.js';
 import { LineIndex, layOut, type Mapping } from './layout.js';
 import { analyze, hasUseStrict, type Node, patternNames } from './scope.js';
-import { type Site, SiteTable } from './sites.js';
+import { type Mark, type Site, SiteTable } from './sites.js';
 import { statements } from './statements.js';
 
 export type Goal = 'module' | 'commonjs' | 'script';
@@ -16,6 +16,8 @@ export interface InstrumentOptions {
   siteBase: number;
   /** Leaves out the line that fetches the recorder, for hosts that provide the variable themselves. */
   withoutHeader?: boolean;
+  /** Line that the programmer sees for an offset, when a tool has made `source` from another text. */
+  lineOf?: (offset: number) => number;
 }
 
 export interface ImportRecord {
@@ -36,10 +38,18 @@ export interface ModuleLinks {
 export interface Instrumented {
   code: string;
   sites: Site[];
+  marks: Mark[];
   mappings: Mapping[];
   links: ModuleLinks;
   /** Functions that run without being recorded. */
-  leftAlone: { line: number; reason: string }[];
+  leftAlone: LeftAlone[];
+}
+
+/** A part of a file that runs without being recorded. */
+export interface LeftAlone {
+  start: number;
+  end: number;
+  reason: string;
 }
 
 /** Why a file runs without being recorded. */
@@ -65,7 +75,19 @@ export function instrument(source: string, options: InstrumentOptions): Instrume
   let prefix = '$h';
   while (source.includes(prefix)) prefix += '_';
   const table = new SiteTable(options.siteBase);
-  const g = new Generator(source, analysis, table, options.moduleIndex, options.goal, prefix);
+  const lines = new LineIndex(source);
+  const lineOf = options.lineOf ?? ((offset: number) => lines.position(offset).line);
+  const hoisted = new Set(options.goal === 'module' ? program.body.map(declaredFunction) : []);
+  const g = new Generator(
+    source,
+    analysis,
+    table,
+    options.moduleIndex,
+    options.goal,
+    prefix,
+    lineOf,
+    hoisted,
+  );
   if (hasUseStrict(program.body)) g.strict = true;
   const fn = new FunctionContext('program', prefix);
   const scope = analysis.scopes.get(program)!;
@@ -77,18 +99,40 @@ export function instrument(source: string, options: InstrumentOptions): Instrume
     const main = statements(g, (program.body as Node[]).slice(directives.length), scope);
     return { head: start, body: main, links: moduleLinks(program) };
   });
-  const locals = [`${prefix}d0=0`, ...fn.names.slice(1), ...shadowDeclarations(g, scope)];
-  let prologue = options.withoutHeader ? '' : `var ${prefix}=globalThis[Symbol.for("${RECORDER_KEY}")];`;
-  prologue += declareLocals(locals);
-  if (options.goal === 'commonjs') prologue += `${prefix}.commonjs(${options.moduleIndex},module,require);`;
-  if (options.goal === 'module') prologue += moduleExports(g, program, options.moduleIndex);
-  const lines = new LineIndex(source);
+  const prologue = setUp(g, program, options, [
+    `${prefix}d0=0`,
+    ...fn.names.slice(1),
+    ...shadowDeclarations(g, scope),
+  ]);
   const { code, mappings } = layOut(head + prologue + body, lines);
   const leftAlone = [...analysis.leftAlone].map(([node, why]) => ({
-    line: lines.position(node.start).line + 1,
+    start: node.start,
+    end: node.end,
     reason: `the ${/Function/.test(node.type) ? 'function' : 'statement'} contains ${why}`,
   }));
-  return { code, sites: table.sites, mappings, links, leftAlone };
+  return { code, sites: table.sites, marks: g.marks, mappings, links, leftAlone };
+}
+
+const declaredFunction = (node: Node): Node =>
+  (node.type === 'ExportNamedDeclaration' || node.type === 'ExportDefaultDeclaration') && node.declaration
+    ? node.declaration
+    : node;
+
+/** Code that connects a file with the recorder before anything in it runs. */
+function setUp(g: Generator, program: acorn.Program, options: InstrumentOptions, locals: string[]): string {
+  const { h, counts } = g;
+  const { goal, moduleIndex } = options;
+  const recorder = options.withoutHeader ? [] : [`${h}=globalThis[Symbol.for("${RECORDER_KEY}")]`];
+  const variables = [...recorder, `${counts}=${h}.counts(${moduleIndex},${g.marks.length})`, ...locals];
+  if (goal !== 'module') {
+    const own = goal === 'commonjs' ? `${h}.commonjs(${moduleIndex},module,require);` : '';
+    return declareLocals(variables) + own;
+  }
+  // When modules import each other, a function of this one can be called before the module itself has started.
+  const names = variables.map((variable) => variable.replace(/=[^]*/, ''));
+  const values = variables.filter((variable) => variable.includes('='));
+  const setup = `${values.join()};${moduleExports(g, program, moduleIndex)}`;
+  return `${declareLocals(names)}function ${h}init(){${setup}}${h}||${h}init();`;
 }
 
 const exportedName = (node: acorn.Identifier | acorn.Literal): string =>

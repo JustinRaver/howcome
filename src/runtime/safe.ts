@@ -19,3 +19,4 @@ export const SafeMap = protect(Map);
 export type SafeMap<K, V> = Map<K, V>;
 export const SafeWeakMap = protect(WeakMap);
 export const { isArray } = Array;
+export const Numbers = Float64Array;

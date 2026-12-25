@@ -1,20 +1,18 @@
 #!/usr/bin/env node
-import { readFileSync } from 'node:fs';
-import {
-  type Answer,
-  byFailure,
-  failuresOf,
-  Investigation,
-  loadTraces,
-  type Location,
-  NoAnswer,
-  type ValueList,
-} from '../answer/questions.js';
+import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { nearest } from '../answer/format.js';
+import { type Answer, type Location, NoAnswer, type ValueList } from '../answer/questions.js';
+import { Run } from '../answer/run.js';
+import { lastRun, readSkipped } from '../trace/folder.js';
 import { Printer } from './print.js';
-import { lastRun, lastRunFailed, record } from './run.js';
+import { NotStarted, type Outcome, record } from './run.js';
 
 /** Exit codes of questions; see docs/JSON.md. A recorded command passes on its own exit code. */
-const EXIT = { answered: 0, usage: 2, noAnswer: 3 } as const;
+const EXIT = { answered: 0, usage: 2, noAnswer: 3, notFound: 127 } as const;
+const QUESTIONS = ['why', 'why-not', 'values'];
+
+/** How the user can call this program again: after a local installation it is not on the PATH. */
+const SELF = process.env.npm_command ? 'npx howcome' : 'howcome';
 
 const HELP = `howcome: ask a program why a value is what it is
 
@@ -23,28 +21,32 @@ Record a run (the exit code is the one of the command):
 Ask about the last run:
   howcome why                           why did it fail
   howcome why file:line[:col] [expr]    why did this have that value
-  howcome why --print "text"            why was this printed
+  howcome why --print "text"            why was this printed (by console.log and the like)
   howcome why '#123'                    more about one step of an answer
   howcome why-not file:line             why did this line not run
-  howcome values file:line [expr]       every value that this had
+  howcome values file:line [expr]       every value that was assigned or computed there
 
 Options for recording:
   --include <package>   record a package in node_modules too (can be repeated)
   --events <number>     events to keep in memory, in millions (default 16)
   --quiet               do not explain a failure at the end
+  --json=<file>         write the explanation of a failure to a file as JSON
 Options for questions:
   --json                print JSON for programs (docs/JSON.md)
   --lines <number>      source lines in an answer (default 16)
   --failure <number>    which failure, when there are several (default 1)
-  --all                 list all values`;
+  --all                 list all values
+  --process <number>    which process a '#123' belongs to, when there are several`;
 
 interface Options {
   json: boolean;
+  jsonFile: string | null;
   quiet: boolean;
   all: boolean;
   print: string | null;
   lines: number | null;
   failure: number;
+  process: number | null;
   include: string[];
   events: number;
   help: boolean;
@@ -56,7 +58,16 @@ class UsageError extends Error {}
 /** Reads options up to the first word that is none. With `everywhere` options may also follow other words. */
 function parseOptions(args: string[], everywhere: boolean): { options: Options; rest: string[] } {
   const options: Options = {
-    ...{ json: false, quiet: false, all: false, print: null, lines: null, failure: 1 },
+    ...{
+      json: false,
+      jsonFile: null,
+      process: null,
+      quiet: false,
+      all: false,
+      print: null,
+      lines: null,
+      failure: 1,
+    },
     ...{ include: [], events: 16, help: false, version: false },
   };
   const rest: string[] = [];
@@ -73,6 +84,8 @@ function parseOptions(args: string[], everywhere: boolean): { options: Options; 
       return parsed;
     };
     if (arg === '--json') options.json = true;
+    else if (arg.startsWith('--json=')) options.jsonFile = arg.slice('--json='.length);
+    else if (arg === '--process') options.process = number();
     else if (arg === '--quiet') options.quiet = true;
     else if (arg === '--all') options.all = true;
     else if (arg === '--print') options.print = value();
@@ -97,56 +110,18 @@ function parseLocation(text: string | undefined): Location {
   return { path: match[1]!, line: Number(match[2]), column: match[3] ? Number(match[3]) : null };
 }
 
-/** The recorded processes, those that failed first. */
-function investigations(options: Options): Investigation[] {
-  const traces = loadTraces(lastRun(process.cwd()));
-  if (traces.length === 0) {
-    throw new NoAnswer('Nothing is recorded here yet. Run your program with: howcome <command>');
-  }
-  return byFailure(traces).map((trace) => {
-    const investigation = new Investigation(trace);
-    if (options.lines) investigation.lines = options.lines;
-    return investigation;
-  });
-}
-
-function explainFailure(all: Investigation[], wanted: number): Answer {
-  const failures = failuresOf(all, lastRunFailed(process.cwd()));
-  const chosen = failures[wanted - 1];
-  if (!chosen) {
-    throw new NoAnswer(
-      failures.length
-        ? `The last run had only ${failures.length} failures.`
-        : 'The last run has no recorded failure. Ask about a line: howcome why file:line',
-    );
-  }
-  const answer = chosen.investigation.failure(chosen.failure);
-  if (failures.length > 1 && wanted === 1) {
-    answer.remarks.unshift(
-      `There were ${failures.length} failures; this is the first. See others with --failure 2.`,
-    );
-  }
-  return answer;
-}
-
-/** The first process that knows the answer gives it. */
-function ask<T>(all: Investigation[], question: (one: Investigation) => T): T {
-  let reason: unknown;
-  for (const one of all) {
-    try {
-      return question(one);
-    } catch (error) {
-      if (!(error instanceof NoAnswer)) throw error;
-      reason ??= error;
-    }
-  }
-  throw reason;
+function openRun(options: Options, isJustRecorded = false): Run {
+  const root = process.cwd();
+  const run = new Run(lastRun(root), isJustRecorded ? null : readSkipped(root));
+  if (options.lines) for (const investigation of run.all) investigation.lines = options.lines;
+  return run;
 }
 
 function answerQuestion(command: string, args: string[]): number {
   const { options, rest } = parseOptions(args, true);
-  const printer = new Printer(process.stdout);
-  const all = investigations(options);
+  if (options.jsonFile !== null) throw new UsageError('--json=<file> is for recording; use --json here');
+  const printer = new Printer(process.stdout, SELF);
+  const run = openRun(options);
   const show = (answer: Answer | ValueList): void => {
     if (options.json) process.stdout.write(`${JSON.stringify(answer, null, 2)}\n`);
     else if ('steps' in answer) printer.answer(answer);
@@ -156,25 +131,16 @@ function answerQuestion(command: string, args: string[]): number {
   const expression = more.length ? more.join(' ') : null;
   if (command === 'values') {
     const location = parseLocation(first);
-    show(ask(all, (one) => one.values(location, expression, options.all ? Infinity : 50)));
+    show(run.values(location, expression, options.all ? Infinity : 50));
   } else if (command === 'why-not') {
-    const location = parseLocation(first);
-    show(ask(all, (one) => one.whyNot(location)));
+    show(run.whyNot(parseLocation(first)));
   } else if (options.print !== null) {
-    const text = options.print;
-    show(
-      ask(all, (one) => {
-        const answer = one.printed(text);
-        if (!answer)
-          throw new NoAnswer(`Nothing that contains ${JSON.stringify(text)} was printed by recorded code.`);
-        return answer;
-      }),
-    );
-  } else if (first === undefined) show(explainFailure(all, options.failure));
-  else if (/^#?\d+$/.test(first)) show(ask(all, (one) => one.event(Number(first.replace('#', '')))));
+    show(run.printed(options.print));
+  } else if (first === undefined) show(run.failure(options.failure));
+  else if (/^#?\d+$/.test(first)) show(run.event(Number(first.replace('#', '')), options.process));
   else {
     const location = parseLocation(first);
-    show(ask(all, (one) => one.at(location, expression)));
+    show(run.at(location, expression));
   }
   return EXIT.answered;
 }
@@ -193,29 +159,57 @@ async function main(args: string[]): Promise<number> {
     process.stdout.write(`${HELP}\n`);
     return options.help ? EXIT.answered : EXIT.usage;
   }
-  if (command === 'why' || command === 'why-not' || command === 'values') {
+  if (QUESTIONS.includes(command)) {
     return answerQuestion(command, [...args.slice(0, args.indexOf(command)), ...others]);
   }
-  const code = await record(rest, process.cwd(), { include: options.include, events: options.events * 1e6 });
-  if (code !== 0 && !options.quiet) explainAfterRun(options);
-  return code;
+  if (options.json) throw new UsageError('--json needs a file when a command is recorded: --json=<file>');
+  let outcome: Outcome;
+  try {
+    outcome = await record(rest, process.cwd(), { include: options.include, events: options.events * 1e6 });
+  } catch (error) {
+    if (!(error instanceof NotStarted)) throw error;
+    process.stderr.write(`howcome: ${notStartedText(rest, error.code)}\n`);
+    return EXIT.notFound;
+  }
+  explainAfterRun(outcome, options);
+  return outcome.exitCode;
 }
 
-function explainAfterRun(options: Options): void {
-  if (loadTraces(lastRun(process.cwd())).length === 0) {
-    process.stderr.write(
-      '\nhowcome: no file of this project was recorded. ' +
-        'Jest and Vitest load files through their own module system, which is not supported.\n',
-    );
+/** One sentence about a command that cannot be started. */
+function notStartedText([command = '', ...args]: string[], code: string): string {
+  if (code !== 'ENOENT') return `${command} cannot be started (${code}).`;
+  const question = nearest(command, QUESTIONS);
+  if (question) return `There is no command ${command}. Did you mean: ${[SELF, question, ...args].join(' ')}`;
+  if (existsSync(command) && statSync(command).isFile())
+    return `${command} is a file. Did you mean: ${[SELF, 'node', command, ...args].join(' ')}`;
+  return `There is no command ${command}.`;
+}
+
+function explainAfterRun({ exitCode, recorded, problem }: Outcome, options: Options): void {
+  const say = (text: string): boolean => process.stderr.write(`\nhowcome: ${text}\n`);
+  if (options.quiet) return;
+  if (problem) say(`Nothing was recorded, because ${problem}.`);
+  else if (!recorded) {
+    if (exitCode !== 0) say('Nothing was recorded, because no JavaScript file of this project ran.');
     return;
   }
+  if (!recorded) return;
   try {
-    const answer = explainFailure(investigations(options), 1);
-    if (options.json) process.stderr.write(`${JSON.stringify(answer, null, 2)}\n`);
-    else new Printer(process.stderr).answer(answer);
+    const run = openRun(options, true);
+    if (exitCode === 0) {
+      // Errors that the program itself dealt with, for example an error handler of a web server.
+      const count = run.failures().length;
+      const what =
+        count === 1 ? 'an error was thrown and handled' : `${count} errors were thrown and handled`;
+      if (count > 0) say(`The program ended well, but ${what}. To see why: ${SELF} why`);
+      return;
+    }
+    const answer = run.failure(1);
+    if (options.jsonFile !== null) writeFileSync(options.jsonFile, `${JSON.stringify(answer, null, 2)}\n`);
+    else new Printer(process.stderr, SELF).answer(answer);
   } catch (error) {
     if (!(error instanceof NoAnswer)) throw error;
-    process.stderr.write(`\nhowcome: ${error.message}\n`);
+    say(error.message);
   }
 }
 

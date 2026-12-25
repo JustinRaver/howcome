@@ -24,6 +24,7 @@ export function patternSteps(
   source: Node | null,
 ): Step[] {
   const { h, register: o } = g;
+  value = { c: g.part(pattern, value.c), o: value.o };
   switch (pattern.type) {
     case 'Identifier': {
       if (mode === 'assign') return [[null, writeVariable(g, pattern, value, pattern, false).c]];
@@ -66,11 +67,11 @@ function withDefault(g: Generator, pattern: acorn.AssignmentPattern, value: Code
   const origin = g.fn.temporary();
   const d = g.fn.temporary();
   const test = `${kept}=${value.c},${origin}=${value.o},${d}=${h}.missing(${s},${g.decision},${kept},${origin})`;
-  const fallback = g.under(d, () => expression(g, pattern.right));
+  const [count, fallback] = g.under(d, () => g.arm(pattern.right, s, () => expression(g, pattern.right)));
   const code =
     pattern.left.type === 'Identifier' ? withName(pattern.left.name, pattern.right, fallback.c) : fallback.c;
   const pick = `${h}.pick(${s},${d},${code},${fallback.o})`;
-  return { c: `(${test},${h}.t?${pick}:(${o}=${origin},${kept}))`, o };
+  return { c: `(${test},${h}.t?(${count},${pick}):(${o}=${origin},${kept}))`, o };
 }
 
 function objectSteps(

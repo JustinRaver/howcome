@@ -1,7 +1,14 @@
 import { closeSync, openSync, renameSync, writeSync } from 'node:fs';
 import { CHUNK_SIZE, type IntegerPool, type Log } from '../runtime/log.js';
 import type { Heap } from '../runtime/heap.js';
-import { EVENT_COLUMNS, HEAP_COLUMNS, type SectionName, TRACE_MAGIC, type TraceHeader } from './format.js';
+import {
+  EVENT_COLUMNS,
+  HEAP_COLUMNS,
+  type SectionName,
+  TRACE_MAGIC,
+  TRACE_VERSION,
+  type TraceHeader,
+} from './format.js';
 
 type Column = Uint8Array | Int32Array | Float64Array;
 const bytes = (column: Column): Uint8Array =>
@@ -58,7 +65,7 @@ export function writeTrace(
   section('strings', [Buffer.from(JSON.stringify(log.strings))]);
   const firstKept = log.pool.blocks.findIndex((block) => block !== null);
   const complete: TraceHeader = {
-    version: 1,
+    version: TRACE_VERSION,
     ...header,
     firstEvent: log.firstId,
     nextEvent: log.nextId,

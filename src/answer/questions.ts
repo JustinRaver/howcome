@@ -1,13 +1,15 @@
-import { readdirSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { resolve } from 'node:path';
 import type { Node } from '../instrument/scope.js';
 import type { Failure, TraceFile } from '../trace/format.js';
-import { EventKind, Tag } from '../trace/kinds.js';
-import { Trace } from '../trace/read.js';
+import { SiteKind } from '../instrument/sites.js';
+import type { LeftAlone } from '../instrument/index.js';
+import { EventKind } from '../trace/kinds.js';
+import type { Trace } from '../trace/read.js';
 import { Explainer } from './explain.js';
 import { oneLine, shorten } from './format.js';
 import { Graph } from './graph.js';
 import { Notes } from './notes.js';
+import { Reach } from './reach.js';
 import { type Row, RowBuilder } from './rows.js';
 
 /** An answer in the form that `--json` prints. */
@@ -17,6 +19,8 @@ export interface Answer {
   summary: string;
   error?: { name: string; message: string };
   steps: Row[];
+  /** When several processes were recorded: which one the answer is about, from 1. */
+  process?: number;
   /** Further facts that the reader should know, for example that old events were dropped. */
   remarks: string[];
 }
@@ -27,6 +31,7 @@ export interface ValueList {
   values: { event: number; line: number; code: string; value: string }[];
   /** Number of values, also of those that are not listed. */
   count: number;
+  process?: number;
   remarks: string[];
 }
 
@@ -65,7 +70,10 @@ export class Investigation {
           'Record with --events and a larger number to keep more.',
       );
     }
-    for (const { path, reason } of header.notRecorded) remarks.push(`${path} was not recorded: ${reason}.`);
+    for (const { path, reason } of header.notRecorded)
+      remarks.push(`${this.rows.relative(path)} was not recorded: ${reason}.`);
+    for (const file of header.files)
+      for (const part of file.leftAlone) remarks.push(`${this.leftAloneText(file, part)}.`);
     return remarks;
   }
 
@@ -110,10 +118,12 @@ export class Investigation {
     return null;
   }
 
-  findFile(path: string): TraceFile | undefined {
+  /** Everything that was loaded from a path. A file can be loaded several times, with separate variables. */
+  files(path: string): TraceFile[] {
     const { files } = this.trace.header;
     const full = resolve(path);
-    return files.find((f) => f.path === full) ?? files.find((f) => f.path.endsWith(`/${path}`));
+    const same = files.filter((f) => f.path === full);
+    return same.length ? same : files.filter((f) => f.path.endsWith(`/${path}`));
   }
 
   /** Events on a line, with the code that they stand for. */
@@ -231,25 +241,35 @@ export class Investigation {
     return origins.filter((origin, i) => origin !== origins[i - 1] && !moved.has(origin));
   }
 
-  at(location: Location, expression: string | null): Answer {
-    const file = this.requireFile(location.path);
+  at(file: TraceFile, location: Location, expression: string | null): Answer {
     const origins = this.occurrences(file, location, expression);
-    const what = expression ?? 'this line';
     const question = `why ${location.path}:${location.line}${expression ? ` ${expression}` : ''}`;
     if (origins.length === 0) {
-      if (this.eventsOn(file, location).length > 0)
-        throw new NoAnswer(`Nothing on line ${location.line} matches ${what}.`);
-      return this.whyNot(location);
+      const ran = this.reach(file).at(location.line).kind === 'ran';
+      const fixed = this.fixedNames(file, location.line).find(({ name }) => name === expression);
+      if (ran && fixed) {
+        const summary = `${fixed.name} is ${this.notes.format.origin(fixed.origin, 0)}`;
+        return {
+          question,
+          summary,
+          steps: this.rows.rows([fixed.origin], this.lines),
+          remarks: this.remarks(),
+        };
+      }
+      if (ran && expression) throw new NoAnswer(`Nothing on line ${location.line} matches ${expression}.`);
+      return this.whyNot(file, location, 'why');
     }
     const last = origins[origins.length - 1]!;
     const value = this.notes.format.origin(last, this.trace.end);
     const times = origins.length > 1 ? ` (the last of ${origins.length} values)` : '';
-    const summary = `${expression ?? shorten(this.notes.code(last), 50)} is ${value}${times}`;
+    const isReturn = !expression && last > 0 && this.trace.kind(last) === EventKind.Return;
+    const summary = isReturn
+      ? `the function returns ${value}${times}`
+      : `${expression ?? shorten(this.notes.code(last), 50)} is ${value}${times}`;
     return { question, summary, steps: this.rows.rows([last], this.lines), remarks: this.remarks() };
   }
 
-  values(location: Location, expression: string | null, most: number): ValueList {
-    const file = this.requireFile(location.path);
+  values(file: TraceFile, location: Location, expression: string | null, most: number): ValueList {
     const origins = this.occurrences(file, location, expression);
     const question = `values ${location.path}:${location.line}${expression ? ` ${expression}` : ''}`;
     if (origins.length === 0)
@@ -267,118 +287,95 @@ export class Investigation {
     return { question, summary, values, count: origins.length, remarks: this.remarks() };
   }
 
-  private requireFile(path: string): TraceFile {
-    const file = this.findFile(path);
-    if (file) return file;
-    const skipped = this.trace.header.notRecorded.find((f) => f.path === resolve(path));
-    throw new NoAnswer(
-      skipped ? `${path} was not recorded: ${skipped.reason}.` : `${path} did not run in the last recording.`,
-    );
+  private readonly reaches = new Map<TraceFile, Reach>();
+  reach(file: TraceFile): Reach {
+    let reach = this.reaches.get(file);
+    if (!reach) {
+      reach = new Reach(this.graph, this.notes, this.explainer, file);
+      this.reaches.set(file, reach);
+    }
+    return reach;
   }
 
-  whyNot(location: Location): Answer {
-    const { trace, graph } = this;
-    const file = this.requireFile(location.path);
-    const source = graph.source(file);
-    const question = `why-not ${location.path}:${location.line}`;
+  hasEvents(file: TraceFile, location: Location): boolean {
+    return this.eventsOn(file, location).some(({ id }) => this.trace.kind(id) !== EventKind.Entry);
+  }
+
+  /** How near a file came to a line that it did not run: 0 when not even the function around it was called. */
+  closeness(file: TraceFile, { line }: Location): number {
+    const reached = this.reach(file).at(line);
+    if (reached.kind !== 'missed') return reached.kind === 'empty' ? 0 : 3;
+    if (file.counts.length === 0) return 0;
+    return /never called/.test(this.reach(file).whyMissed(reached.mark).text) ? 1 : 2;
+  }
+
+  /** What a line did that has no recorded value, or that did not run. */
+  whyNot(file: TraceFile, location: Location, question = 'why-not', times?: number): Answer {
+    const { line } = location;
     const answer = (summary: string, roots: number[]): Answer => ({
-      question,
+      question: `${question} ${location.path}:${line}`,
       summary,
       steps: this.rows.rows(roots, this.lines),
       remarks: this.remarks(),
     });
-    const ran = this.eventsOn(file, location).filter(({ id }) => trace.kind(id) !== EventKind.Entry);
-    if (ran.length > 0) {
-      const most = Math.max(
-        ...[...Map.groupBy(ran, ({ id }) => trace.siteId(id)).values()].map((l) => l.length),
-      );
-      return answer(`Line ${location.line} did run${most > 1 ? ` (${most} times)` : ''}.`, [
-        ran[ran.length - 1]!.id,
-      ]);
-    }
-    const target = this.nodeOnLine(file, location.line);
-    if (!target) throw new NoAnswer(`Line ${location.line} has no code that could run.`);
-    // The answer is the innermost decision that went the other way.
-    const deciding: { id: number; node: Node; size: number }[] = [];
-    file.sites.forEach((_site, i) => {
-      const siteId = file.siteBase + i;
-      const events = graph.eventsAt(siteId).filter((id) => DECISION_KINDS.has(trace.kind(id)));
-      const node = events.length ? source.node(siteId) : undefined;
-      const owner = node && (source.parent(node)?.type === 'SwitchCase' ? source.parent(node)! : node);
-      const arms = owner && source.arms(owner);
-      if (!arms || !node) return;
-      const inYes = arms.yes.find((part) => contains(part, target));
-      const inNo = arms.no.find((part) => contains(part, target));
-      const part = inYes ?? inNo;
-      if (!part || (inYes && inNo)) return;
-      const away = events.findLast((id) => graph.isTrue(id) !== Boolean(inYes));
-      if (away) deciding.push({ id: away, node, size: node.end - node.start });
-    });
-    const outer = source.enclosingFunction(target);
-    const last = deciding
-      .filter(({ node }) => source.enclosingFunction(node) === outer)
-      .toSorted((x, y) => x.size - y.size)[0]?.id;
-    if (last) {
-      const place = this.explainer.place(last)!;
-      return answer(
-        `Line ${location.line} did not run because of the decision on line ${place.line}: ${this.decisionText(last)}.`,
-        [last],
-      );
-    }
-    return this.functionNeverReached(file, outer, location, answer);
-  }
-
-  private decisionText(id: number): string {
-    const test = this.trace.a(id);
-    const isOperation = test > 0 && this.trace.has(test) && this.trace.kind(test) === EventKind.Operation;
-    return this.notes.note(isOperation ? test : id);
-  }
-
-  private functionNeverReached(
-    file: TraceFile,
-    fn: Node,
-    location: Location,
-    answer: (summary: string, roots: number[]) => Answer,
-  ): Answer {
-    const { trace } = this;
-    if (fn.type === 'Program') {
-      const thrown = trace.header.failures.find((f) => f.event !== 0 && f.kind !== 'swallowed');
-      if (thrown)
-        return answer(`Line ${location.line} did not run because the program stopped before it.`, [
-          thrown.event,
-        ]);
-      return answer(`Line ${location.line} did not run, and no recorded decision led away from it.`, []);
-    }
-    const inside = file.sites.flatMap(([, start, end], i) =>
-      start >= fn.start && end <= fn.end ? this.graph.eventsAt(file.siteBase + i) : [],
-    );
-    const line = trace.placeAt(file, fn.start).line;
-    if (inside.length === 0)
-      return answer(`Line ${location.line} did not run: the function on line ${line} was never called.`, []);
-    const thrown = inside
-      .filter((id) => trace.kind(id) === EventKind.Throw || trace.value(id)?.tag === Tag.Open)
-      .sort((x, y) => x - y)
-      .pop();
-    if (thrown)
-      return answer(`Line ${location.line} did not run because an exception left the function first.`, [
-        thrown,
-      ]);
-    return answer(`Line ${location.line} did not run, and no recorded decision led away from it.`, []);
-  }
-
-  private nodeOnLine(file: TraceFile, line: number): Node | null {
-    const source = this.graph.source(file);
-    let found: Node | null = null;
-    for (const [, start, end] of file.sites) {
-      if (this.trace.placeAt(file, start).line !== line) continue;
-      if (!found || end - start > found.end - found.start) {
-        found =
-          source.node(file.siteBase + file.sites.findIndex((s) => s[1] === start && s[2] === end)) ?? found;
+    const reached = this.reach(file).at(line);
+    switch (reached.kind) {
+      case 'empty':
+        throw new NoAnswer(`Line ${line} has no code of its own that runs.`);
+      case 'unrecorded':
+        throw new NoAnswer(`Nothing is known about line ${line}: ${this.leftAloneText(file, reached.part)}.`);
+      case 'function':
+        if (reached.times === 0) return answer(`The function on line ${line} was never called.`, []);
+        return answer(`The function on line ${line} was called${timesText(times ?? reached.times)}.`, []);
+      case 'missed': {
+        const { text, roots } = this.reach(file).whyMissed(reached.mark);
+        const space = text && !text.startsWith(':') ? ' ' : '';
+        return answer(`Line ${line} did not run${space}${text}.`, roots);
+      }
+      case 'ran': {
+        const last = this.eventsOn(file, location)
+          .filter(({ id }) => this.trace.kind(id) !== EventKind.Entry)
+          .at(-1);
+        const fixed = last ? '' : this.fixedValues(file, line);
+        if (fixed && question === 'why') return answer(fixed, []);
+        const what = fixed ? `: ${fixed}` : '';
+        return answer(
+          `Line ${line} did run${timesText(times ?? reached.times)}${what}.`,
+          last ? [last.id] : [],
+        );
       }
     }
-    return found;
+  }
+
+  private leftAloneText(file: TraceFile, { start, reason }: LeftAlone): string {
+    return `${this.rows.path(file)}:${this.trace.placeAt(file, start).line} was not recorded: ${reason}`;
+  }
+
+  /** Names on a line that always have the same value, which therefore has no event. */
+  private fixedNames(file: TraceFile, line: number): { name: string; origin: number }[] {
+    const found = new Map<string, number>();
+    file.sites.forEach(([kind, start, , extra], i) => {
+      if (!FIXED_KINDS.has(kind) || !extra?.t || this.trace.placeAt(file, start).line !== line) return;
+      if (kind === SiteKind.Function && extra.f && !extra.f.name) return;
+      if (!found.has(extra.t)) found.set(extra.t, -(file.siteBase + i));
+    });
+    return [...found].map(([name, origin]) => ({ name, origin }));
+  }
+
+  private fixedValues(file: TraceFile, line: number): string {
+    return this.fixedNames(file, line)
+      .map(({ name, origin }) => `${name} is ${this.notes.format.origin(origin, 0)}`)
+      .join(', ');
   }
 }
+
+const FIXED_KINDS = new Set<SiteKind>([
+  SiteKind.Constant,
+  SiteKind.Function,
+  SiteKind.Class,
+  SiteKind.Declaration,
+]);
+const timesText = (times: number): string => (times > 1 ? ` (${times} times)` : '');
 
 const VALUE_KINDS = new Set<EventKind>([
   ...[EventKind.Assign, EventKind.Operation, EventKind.Read, EventKind.ReadComputed, EventKind.Write],
@@ -386,59 +383,3 @@ const VALUE_KINDS = new Set<EventKind>([
   ...[EventKind.Pick, EventKind.Create, EventKind.Text, EventKind.Item, EventKind.Await, EventKind.Yield],
   ...[EventKind.Branch, EventKind.Catch],
 ]);
-const DECISION_KINDS = new Set<EventKind>([
-  EventKind.Branch,
-  EventKind.Case,
-  EventKind.Item,
-  EventKind.ItemsEnd,
-]);
-
-const contains = (outer: Node, inner: Node): boolean => outer.start <= inner.start && outer.end >= inner.end;
-
-/** The traces of the last run, one per process, in the order in which the processes started. */
-export function loadTraces(folder: string): Trace[] {
-  let names: string[];
-  try {
-    names = readdirSync(folder).filter((name) => name.endsWith('.trace'));
-  } catch {
-    names = [];
-  }
-  return names
-    .map((name) => new Trace(join(folder, name)))
-    .sort((x, y) => x.header.startedAt - y.header.startedAt || x.header.pid - y.header.pid);
-}
-
-/**
- * Processes that failed come first. When a process and another one that it started both failed, the inner one
- * goes before: its failure is usually the cause of the outer one.
- */
-export function byFailure(traces: Trace[]): Trace[] {
-  const failed = new Map(traces.filter((t) => t.header.failures.length > 0).map((t) => [t.header.pid, t]));
-  const depth = (trace: Trace): number => {
-    let count = 0;
-    for (let at = failed.get(trace.header.parent); at && count < 10; at = failed.get(at.header.parent))
-      count++;
-    return count;
-  };
-  const rank = (trace: Trace): number => {
-    if (trace.header.failures.some(isCertain)) return -depth(trace);
-    return failed.has(trace.header.pid) ? 1 : 2;
-  };
-  return traces.toSorted((x, y) => rank(x) - rank(y));
-}
-
-const isCertain = (failure: Failure): boolean => failure.kind !== 'swallowed';
-
-/** The failures of a run in the order in which they are explained: those with a known place first. */
-export function failuresOf(
-  all: Investigation[],
-  runFailed: boolean,
-): { investigation: Investigation; failure: Failure }[] {
-  const failures = all.flatMap((investigation) =>
-    investigation.trace.header.failures.map((failure) => ({ investigation, failure })),
-  );
-  const certain = all.flatMap((one) => one.trace.header.failures).some(isCertain);
-  // Without any other explanation of a failed run, an assertion that a test runner caught is the reason.
-  const chosen = failures.filter(({ failure }) => isCertain(failure) || (runFailed && !certain));
-  return chosen.toSorted((x, y) => Number(x.failure.event === 0) - Number(y.failure.event === 0));
-}

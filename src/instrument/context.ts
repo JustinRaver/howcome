@@ -1,6 +1,6 @@
 import type * as acorn from 'acorn';
 import { type Analysis, type Binding, type Node, children, isFunction } from './scope.js';
-import { type LiteralValue, type SiteExtra, SiteKind, type SiteTable } from './sites.js';
+import { type LiteralValue, type Mark, MarkKind, type SiteExtra, SiteKind, type SiteTable } from './sites.js';
 
 /**
  * Generated code of an expression. `c` is the code that yields the value. `o` is the code that yields the origin
@@ -68,6 +68,10 @@ export class Generator {
   private counter = 0;
   /** Name of the recorder in the generated code. */
   readonly h: string;
+  /** Places whose executions are counted; `$hn` in the generated code holds the counts. */
+  readonly marks: Mark[] = [];
+  /** Line of the last mark around the code that is generated now. */
+  private markedLine = -1;
 
   constructor(
     readonly source: string,
@@ -76,6 +80,10 @@ export class Generator {
     readonly moduleIndex: number,
     readonly goal: 'module' | 'commonjs' | 'script',
     readonly prefix: string,
+    /** Line that the programmer sees for an offset. */
+    private readonly lineOf: (offset: number) => number,
+    /** Functions that can run before the file does. */
+    readonly hoisted: ReadonlySet<Node>,
   ) {
     this.h = prefix;
     this.strict = goal === 'module';
@@ -109,6 +117,43 @@ export class Generator {
 
   site(kind: SiteKind, node: { start: number; end: number }, extra?: SiteExtra): number {
     return this.table.add(kind, node, extra);
+  }
+
+  get counts(): string {
+    return `${this.prefix}n`;
+  }
+
+  /** Code that counts an execution of `node`. */
+  mark(kind: MarkKind, node: { start: number; end: number }, decision?: number): string {
+    this.markedLine = this.lineOf(node.start);
+    const mark: Mark = [kind, node.start, node.end];
+    if (decision !== undefined) mark.push(decision);
+    return `${this.counts}[${this.marks.push(mark) - 1}]++`;
+  }
+
+  /** Counts `code` when it starts on another line than the code around it, because that may not get there. */
+  part(node: { start: number; end: number }, code: string): string {
+    if (this.lineOf(node.start) === this.markedLine) return code;
+    return `(${this.mark(MarkKind.Part, node)},${code})`;
+  }
+
+  /** Generates code that only runs sometimes, together with the code that counts it. */
+  arm<T>(
+    node: { start: number; end: number },
+    decision: number | undefined,
+    generate: () => T,
+  ): [count: string, T] {
+    return this.nested(() => [this.mark(MarkKind.Arm, node, decision), generate()]);
+  }
+
+  /** What comes after nested code on the same line does not run together with it. */
+  nested<T>(generate: () => T): T {
+    const before = this.markedLine;
+    try {
+      return generate();
+    } finally {
+      this.markedLine = before;
+    }
   }
 
   text(node: { start: number; end: number }): string {

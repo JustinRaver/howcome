@@ -3,7 +3,7 @@ import NodeModule, { type RegisterHooksOptions, syncBuiltinESMExports } from 'no
 import { dirname, isAbsolute, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { instrument, NotRecordable, RECORDER_KEY } from '../instrument/index.js';
-import { sourceMap } from '../instrument/layout.js';
+import { LineIndex, originalPosition, sourceMap } from '../instrument/layout.js';
 import type { Recorder } from '../runtime/recorder.js';
 import type { TraceFile } from '../trace/format.js';
 import { exportHints } from './exports.js';
@@ -21,6 +21,8 @@ type Compile = (this: NodeModule, code: string, path: string, ...rest: unknown[]
 export class Loader {
   readonly files: TraceFile[] = [];
   readonly notRecorded: { path: string; reason: string }[] = [];
+  /** Called with the path of every file that is going to run. */
+  onFile: (path: string) => void = () => {};
   private readonly resolutions = new Map<string, string>();
   private readonly ownFolder = dirname(dirname(fileURLToPath(import.meta.url))) + sep;
 
@@ -106,10 +108,14 @@ export class Loader {
       if (text !== onDisk) js = fromTool(text);
       else if (isTypeScript(path)) js = toJavaScript(text, path, goal === 'module');
       const siteBase = recorder.sites.length;
-      const result = instrument(js.code, { goal, moduleIndex: recorder.modules.length, siteBase });
+      const { code, lines } = js;
+      const index = new LineIndex(code);
+      const lineOf = (offset: number): number => {
+        const position = index.position(offset);
+        return (lines ? originalPosition(lines, position) : position).line;
+      };
+      const result = instrument(code, { goal, moduleIndex: recorder.modules.length, siteBase, lineOf });
       for (const site of result.sites) recorder.sites.push(site);
-      for (const { line, reason } of result.leftAlone)
-        this.notRecorded.push({ path: `${path}:${line}`, reason });
       recorder.addModule(url, result.links);
       const original = js.lines ? { path, lines: js.lines, source: onDisk } : undefined;
       this.files.push({
@@ -117,9 +123,13 @@ export class Loader {
         source: js.code,
         siteBase,
         sites: result.sites,
+        marks: result.marks,
+        counts: [],
+        leftAlone: result.leftAlone,
         goal,
         ...(original ? { original } : {}),
       });
+      this.onFile(path);
       const map = Buffer.from(sourceMap(url, js.code, result.mappings)).toString('base64');
       const hints = goal === 'commonjs' ? exportHints(js.code) : '';
       return `${result.code}${hints}\n//# sourceMappingURL=data:application/json;base64,${map}`;

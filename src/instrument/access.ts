@@ -2,13 +2,17 @@ import type * as acorn from 'acorn';
 import type { Code, Generator } from './context.js';
 import { errorPosition, expression, inPlace, quote } from './expressions.js';
 import type { Node } from './scope.js';
-import { SiteKind } from './sites.js';
+import { MarkKind, SiteKind } from './sites.js';
 import { printLikeV8 } from './text.js';
+
+/** The name of a property. In a chain of calls every name may be on a line of its own. */
+const nameCode = (g: Generator, node: acorn.MemberExpression): string =>
+  g.part(node.property, quote(propertyName(node)));
 
 /** Code for the key of a member access as two operands: the key and its origin. */
 export function keyCode(g: Generator, node: acorn.MemberExpression): string {
   if (node.computed) return g.operands(expression(g, node.property as Node));
-  return `${quote((node.property as acorn.Identifier).name)},0`;
+  return `${nameCode(g, node)},0`;
 }
 
 export function member(g: Generator, node: acorn.MemberExpression): Code {
@@ -26,22 +30,20 @@ export function read(
   const s = g.site(SiteKind.Member, node, node.computed ? undefined : { t: propertyName(node) });
   if (!object) {
     const t = g.fn.temporary();
-    const key = node.computed
-      ? g.registered(expression(g, node.property as Node))
-      : quote(propertyName(node));
+    const key = node.computed ? g.registered(expression(g, node.property as Node)) : nameCode(g, node);
     const value = `super[${t}=${key}]`;
     return { c: `${h}.superRead(${s},${g.decision},this,${g.thisOrigin()},${h}.entered,${value},${t})`, o };
   }
   if (node.property.type === 'PrivateIdentifier') {
     const t = g.fn.temporary();
     const target = `${s},${g.decision},${t}=${object.c},${object.o}`;
-    return { c: `${h}.privateRead(${target},${quote(propertyName(node))},${t}.#${node.property.name})`, o };
+    return { c: `${h}.privateRead(${target},${nameCode(g, node)},${t}.#${node.property.name})`, o };
   }
   if (node.computed) {
     return { c: `${h}.at(${s},${g.decision},${g.operands(object)},${keyCode(g, node)})`, o };
   }
   const method = asMethod ? 'method' : 'get';
-  return { c: `${h}.${method}(${s},${g.decision},${g.operands(object)},${quote(propertyName(node))})`, o };
+  return { c: `${h}.${method}(${s},${g.decision},${g.operands(object)},${nameCode(g, node)})`, o };
 }
 
 export function propertyName(node: acorn.MemberExpression): string {
@@ -55,28 +57,48 @@ interface Link extends Code {
   guard: string;
 }
 
-export function shortCircuit(g: Generator, node: Node, base: Link): { guard: string; object: Code } {
-  const s = g.site(SiteKind.Optional, node);
+/** `end` is where the chain ends: everything up to there is skipped. */
+export function shortCircuit(
+  g: Generator,
+  node: acorn.MemberExpression | acorn.CallExpression,
+  base: Link,
+  end: number,
+): { guard: string; object: Code } {
   const value = g.fn.temporary();
   const origin = g.fn.temporary();
-  const test = `${g.h}.nullish(${s},${g.decision},${value}=${base.c},${origin}=${base.o})`;
+  const test = nullish(g, node, base, value, origin, end);
   return { guard: `${base.guard}${test}?void 0:`, object: { c: value, o: origin } };
 }
 
+/** Code that is true when a chain stops at the `?.` of `node`. */
+function nullish(
+  g: Generator,
+  node: acorn.MemberExpression | acorn.CallExpression,
+  base: Code,
+  value: string,
+  origin: string,
+  end: number,
+): string {
+  const s = g.site(SiteKind.Optional, node);
+  const start = node.type === 'MemberExpression' ? node.property.start : node.callee.end;
+  const count = g.mark(MarkKind.Arm, { start, end }, s);
+  return `(${g.h}.nullish(${s},${g.decision},${value}=${base.c},${origin}=${base.o})||(${count},false))`;
+}
+
 /** An optional chain. Everything after a `?.` is skipped when the value before it is null or undefined. */
-export function chain(g: Generator, node: Node): Link {
+export function chain(g: Generator, node: Node, end: number): Link {
   if (node.type === 'MemberExpression' && node.object.type !== 'Super') {
-    const base = chain(g, node.object);
+    const base = chain(g, node.object, end);
     if (!node.optional) return { guard: base.guard, ...read(g, node, base) };
-    const { guard, object } = shortCircuit(g, node, base);
+    const { guard, object } = shortCircuit(g, node, base, end);
     return { guard, ...read(g, node, object) };
   }
   if (node.type === 'CallExpression' && node.callee.type !== 'Super') {
     const s = g.site(SiteKind.Call, node, { t: printLikeV8(node.callee) });
-    const callee = chainCallee(g, node.callee);
+    const callee = chainCallee(g, node.callee, end);
     let { guard } = callee;
     let fn: Code = callee.fn;
-    if (node.optional) ({ guard, object: fn } = shortCircuit(g, node, { ...fn, guard }));
+    if (node.optional) ({ guard, object: fn } = shortCircuit(g, node, { ...fn, guard }, end));
     const args = argumentsArray(g, node.arguments);
     const code = invoke(g, node, `${s},${g.decision},${callee.receiver},${g.operands(fn)},${args}`);
     return { guard, ...code };
@@ -85,9 +107,9 @@ export function chain(g: Generator, node: Node): Link {
 }
 
 /** The function and the receiver of a call inside an optional chain. */
-function chainCallee(g: Generator, callee: Node): { guard: string; receiver: string; fn: Code } {
+function chainCallee(g: Generator, callee: Node, end: number): { guard: string; receiver: string; fn: Code } {
   if (callee.type === 'ChainExpression') {
-    const inner = chainCallee(g, callee.expression);
+    const inner = chainCallee(g, callee.expression, callee.end);
     if (!inner.guard) return inner;
     // `(a?.b)()` ends the chain at the parenthesis: the call itself always happens.
     const value = `(${inner.guard}${g.registered(inner.fn)})`;
@@ -97,17 +119,16 @@ function chainCallee(g: Generator, callee: Node): { guard: string; receiver: str
     if (callee.type === 'MemberExpression') {
       return { guard: '', receiver: `this,${g.thisOrigin()}`, fn: expression(g, callee) };
     }
-    const link = chain(g, callee);
+    const link = chain(g, callee, end);
     return { guard: link.guard, receiver: 'void 0,0', fn: link };
   }
-  const base = chain(g, callee.object);
+  const base = chain(g, callee.object, end);
   const value = g.fn.temporary();
   const origin = g.fn.temporary();
   let guard = `${base.guard}(${value}=${base.c},${origin}=${base.o},false)?0:`;
   const object: Code = { c: value, o: origin };
   if (callee.optional) {
-    const s = g.site(SiteKind.Optional, callee);
-    guard = `${base.guard}${g.h}.nullish(${s},${g.decision},${value}=${base.c},${origin}=${base.o})?void 0:`;
+    guard = `${base.guard}${nullish(g, callee, base, value, origin, end)}?void 0:`;
   }
   return { guard, receiver: `${value},${origin}`, fn: read(g, callee, object, true) };
 }
@@ -115,7 +136,7 @@ function chainCallee(g: Generator, callee: Node): { guard: string; receiver: str
 /** Receiver and function of an ordinary call as four operands. */
 export function calleeCode(g: Generator, callee: Node): string {
   if (callee.type === 'ChainExpression') {
-    const { receiver, fn } = chainCallee(g, callee);
+    const { receiver, fn } = chainCallee(g, callee, callee.end);
     const t = g.fn.temporary();
     const origin = g.fn.temporary();
     // The function has to be evaluated before the receiver can be read from its temporaries.

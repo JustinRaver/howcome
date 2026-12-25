@@ -11,7 +11,7 @@ import {
   type Node,
   type Scope,
 } from './scope.js';
-import { FUNCTION_MARK, type FunctionFacts, SiteKind } from './sites.js';
+import { FUNCTION_MARK, type FunctionFacts, MarkKind, SiteKind } from './sites.js';
 import { statements } from './statements.js';
 
 interface MethodHead {
@@ -40,7 +40,7 @@ export function functionExpression(g: Generator, node: FunctionNode, method?: Me
     return { c: node.type === 'FunctionDeclaration' ? code : `(${code})`, o: String(-s) };
   }
   const mark = `${FUNCTION_MARK}${s}*/`;
-  const { params, body } = functionParts(g, node, s, !!method?.head.endsWith('set '));
+  const { params, body } = g.nested(() => functionParts(g, node, s, method));
   const async = node.async ? 'async ' : '';
   const star = node.generator ? '*' : '';
   let c: string;
@@ -97,8 +97,9 @@ function functionParts(
   g: Generator,
   node: FunctionNode,
   s: number,
-  isSetter: boolean,
+  method: MethodHead | undefined,
 ): { params: string; body: string } {
+  const isSetter = !!method?.head.endsWith('set ');
   const wasStrict = g.strict;
   const statementsOfBody = node.body.type === 'BlockStatement' ? node.body.body : null;
   const ownStrict = !!statementsOfBody && hasUseStrict(statementsOfBody);
@@ -106,12 +107,14 @@ function functionParts(
   const isArrow = node.type === 'ArrowFunctionExpression';
   const fn = new FunctionContext('function', g.prefix, node.async, node.generator, isArrow ? g.fn : null);
   try {
+    const isEarly = g.hoisted.has(node);
     return g.inFunction(fn, fn.decision(), () => {
       const bodyScope = g.analysis.scopes.get(node)!;
       const paramScope = hasSimpleParams(node) ? null : bodyScope.parent;
       // A function with its own "use strict" may only have plain parameters, so its generator starts late.
       const mode = parameterMode(node, paramScope, bodyScope, ownStrict && !wasStrict);
-      const entry = `${g.decision}=${g.h}.enter(${s})`;
+      const start = isEarly ? `${g.h}||${g.prefix}init(),` : '';
+      const entry = `${g.decision}=(${start}${g.mark(MarkKind.Function, node)},${g.h}.enter(${s}))`;
       const cell = fn.isAsync || fn.isGenerator ? [`${g.prefix}cell=${g.h}.cell()`] : [];
       if (g.analysis.usesArguments.has(node)) cell.push(`${g.prefix}args=${g.h}.argumentsObject(arguments)`);
       const parameters = bindParameters(g, node, mode);
@@ -180,7 +183,8 @@ function functionEnd(g: Generator, node: FunctionNode): string {
 function arrowResult(g: Generator, body: acorn.Expression): string {
   return g.fn.scoped(() => {
     const s = g.site(SiteKind.Return, body);
-    return `return ${returned(g, s, expression(g, body))}`;
+    const [count, value] = g.arm(body, undefined, () => expression(g, body));
+    return `return ${returned(g, s, { ...value, c: `(${count},${value.c})` })}`;
   });
 }
 
@@ -198,14 +202,15 @@ interface Parameters {
 
 function bindParameters(g: Generator, node: FunctionNode, mode: ParameterMode): Parameters {
   const { h } = g;
-  const site = (param: Node, name: string) => g.site(SiteKind.Param, param, { t: name });
+  const noted = (param: Node, name: string, method: string, value: string): string =>
+    g.part(param, `${h}.${method}(${g.site(SiteKind.Param, param, { t: name })},${value})`);
   if (mode === 'simple') {
     const raw = node.params.map((param, i) => {
       if (param.type === 'Identifier') {
-        return `${g.shadow(param.name)}=${h}.param(${site(param, param.name)},${i},${param.name})`;
+        return `${g.shadow(param.name)}=${noted(param, param.name, 'param', `${i},${param.name}`)}`;
       }
       const { name } = (param as acorn.RestElement).argument as acorn.Identifier;
-      return `${g.shadow(name)}=${h}.restParam(${site(param, name)},${i},${name})`;
+      return `${g.shadow(name)}=${noted(param, name, 'restParam', `${i},${name}`)}`;
     });
     return { placeholders: node.params.map((p) => g.at(p) + g.text(p)), raw, code: '' };
   }
@@ -232,7 +237,7 @@ function bindParameters(g: Generator, node: FunctionNode, mode: ParameterMode): 
           ? `${h}.tail(arguments,${i})`
           : `${h}.tail(${extra},${i - length})`;
       pre.push([value, list]);
-      pre.push([origin, `${h}.restParam(${site(param, g.text(param.argument))},${i},${value})`]);
+      pre.push([origin, noted(param, g.text(param.argument), 'restParam', `${i},${value}`)]);
     } else {
       if (value === undefined) {
         // In mode `head` the pattern itself declares the name.
@@ -241,7 +246,7 @@ function bindParameters(g: Generator, node: FunctionNode, mode: ParameterMode): 
         else raw.push(`${i - length}:${value}`);
       }
       const name = param.type === 'AssignmentPattern' ? g.text(param.left) : g.text(param);
-      pre.push([origin, `${h}.param(${site(param, name.slice(0, 80))},${i},${value})`]);
+      pre.push([origin, noted(param, name.slice(0, 80), 'param', `${i},${value}`)]);
     }
     steps.push(...patternSteps(g, inner, { c: value, o: origin }, 'declare', null));
   });
@@ -350,11 +355,12 @@ const callStateFor = (g: Generator, fn: FunctionContext): string =>
 function initializer(g: Generator, value: Node, field: { name: string; site: number } | null): string {
   const fn = new FunctionContext('initializer', g.prefix);
   return g.inFunction(fn, `${g.h}.current`, () => {
-    const code = expression(g, value);
+    const [count, code] = g.arm(value, undefined, () => expression(g, value));
     const result = field
       ? `${g.h}.field(${field.site},${g.decision},this,${quote(field.name)},${g.operands(code)})`
       : code.c;
-    if (fn.names.length === 0) return result;
-    return `(()=>{${declareLocals(fn.names)}return ${result}})()`;
+    if (isAnonymousFunction(value)) return result;
+    if (fn.names.length === 0) return `(${count},${result})`;
+    return `(()=>{${declareLocals(fn.names)}return ${count},${result}})()`;
   });
 }

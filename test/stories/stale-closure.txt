@@ -11,4 +11,4 @@ Error: Label is "count: 0"
 #6   stale-closure.js:4   return {
                             returns { increment: function increment, label: function label }
 
-Ask about one step: howcome why '#26'
+Ask about one step: howcome why '#2'

@@ -16,4 +16,4 @@ Error: Total is NaN
                         prices is { small: 4, medium: 6, large: 9 }
 #3   wrong-key.js:8   { size: 'small', count: 2 },
 
-Ask about one step: howcome why '#37'
+Ask about one step: howcome why '#32'

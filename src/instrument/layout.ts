@@ -49,6 +49,20 @@ function vlq(value: number): string {
 /** One entry per mapped place: [output line, output column, source line, source column]. */
 export type Mapping = [number, number, number, number];
 
+/** Where a place of the output comes from: the last mapping at or in front of it. `mappings` are in order. */
+export function originalPosition(mappings: readonly Mapping[], { line, column }: Position): Position {
+  let low = 0;
+  let high = mappings.length - 1;
+  while (low < high) {
+    const middle = (low + high + 1) >> 1;
+    const [l, c] = mappings[middle]!;
+    if (l < line || (l === line && c <= column)) low = middle;
+    else high = middle - 1;
+  }
+  const found = mappings[low];
+  return found ? { line: found[2], column: found[3] } : { line, column };
+}
+
 /**
  * Turns generated code with position marks into the final text. Every mark moves the output down to the line it
  * names, so that line numbers in stack traces, coverage and debuggers stay those of the original file.

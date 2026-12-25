@@ -1,8 +1,10 @@
-import type { Site } from '../instrument/sites.js';
+import type { LeftAlone } from '../instrument/index.js';
+import type { Mark, Site } from '../instrument/sites.js';
 import type { Mapping } from '../instrument/layout.js';
 
 export const TRACE_MAGIC = 'HOWCOME1';
-export const TRACE_FOLDER = '.howcome';
+/** Goes up with every change of the format. */
+export const TRACE_VERSION = 2;
 
 /** A text, or for a long one the number of the text that it starts with and its length. */
 export type StoredString = string | [start: number, length: number];
@@ -15,6 +17,10 @@ export interface TraceFile {
   original?: { path: string; lines: Mapping[]; source: string };
   siteBase: number;
   sites: Site[];
+  marks: Mark[];
+  /** How often each mark was reached. Empty when the file was loaded and never started. */
+  counts: number[];
+  leftAlone: LeftAlone[];
   goal: 'module' | 'commonjs';
 }
 
@@ -30,7 +36,7 @@ export interface Failure {
 }
 
 export interface TraceHeader {
-  version: 1;
+  version: typeof TRACE_VERSION;
   argv: string[];
   cwd: string;
   pid: number;
@@ -44,6 +50,8 @@ export interface TraceHeader {
   files: TraceFile[];
   notRecorded: { path: string; reason: string }[];
   failures: Failure[];
+  /** The signal that ended the program, and the last event before it. */
+  stopped?: { signal: string; event: number };
   sections: { name: SectionName; offset: number; length: number }[];
 }
 

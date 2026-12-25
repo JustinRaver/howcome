@@ -75,6 +75,20 @@ export interface FunctionFacts {
 
 export type Site = [kind: SiteKind, start: number, end: number, extra?: SiteExtra];
 
+export const MarkKind = {
+  Statement: 0,
+  /** A call of a function. */
+  Function: 1,
+  /** An expression that only runs when the decision at a site allows it. */
+  Arm: 2,
+  /** The first part of a longer expression on a further line. */
+  Part: 3,
+} as const;
+export type MarkKind = (typeof MarkKind)[keyof typeof MarkKind];
+
+/** A place whose executions are counted. Unlike events, the counts are complete however long a program runs. */
+export type Mark = [kind: MarkKind, start: number, end: number, decision?: number];
+
 /** Collects the sites of one file. Ids are global for the process, so every file gets its own range. */
 export class SiteTable {
   readonly sites: Site[] = [];

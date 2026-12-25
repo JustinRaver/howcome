@@ -1,26 +1,50 @@
 import { spawn } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { constants } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { type RecordSettings, SETTINGS_VARIABLE } from '../hooks/settings.js';
-import { TRACE_FOLDER } from '../trace/format.js';
+import {
+  hasRecording,
+  noteSkipped,
+  publishRun,
+  recordings,
+  runFolder,
+  runId,
+  RUNNING,
+  STOP,
+  writeResult,
+} from '../trace/folder.js';
 
 export interface RunOptions {
   include: string[];
   events: number;
 }
 
-export const lastRun = (root: string): string => join(root, TRACE_FOLDER, 'last');
+/** The program could not be started at all. */
+export class NotStarted extends Error {
+  constructor(readonly code: string) {
+    super(code);
+  }
+}
 
-const RESULT = 'result.json';
+export interface Outcome {
+  exitCode: number;
+  recorded: boolean;
+  /** Why nothing could be recorded, although the program ran. */
+  problem?: string;
+}
 
-/** Clears the traces of the last run and gives the environment in which Node processes record themselves. */
-export function recordingEnvironment(root: string, options: RunOptions): NodeJS.ProcessEnv {
-  const folder = lastRun(root);
-  rmSync(folder, { recursive: true, force: true });
-  mkdirSync(folder, { recursive: true });
-  writeFileSync(join(root, TRACE_FOLDER, '.gitignore'), '*\n');
+/** Makes the folder for one run. It becomes the last run when the program has recorded something. */
+export function createRun(root: string): string {
+  const id = runId();
+  mkdirSync(runFolder(root, id), { recursive: true });
+  writeFileSync(join(recordings(root), '.gitignore'), '*\n');
+  return id;
+}
+
+/** The environment in which Node processes record themselves. */
+export function recordingEnvironment(root: string, folder: string, options: RunOptions): NodeJS.ProcessEnv {
   const settings: RecordSettings = { root, folder, ...options };
   const preload = fileURLToPath(new URL('../hooks/preload.cjs', import.meta.url));
   const flag = `--require ${JSON.stringify(preload)}`;
@@ -31,30 +55,64 @@ export function recordingEnvironment(root: string, options: RunOptions): NodeJS.
   };
 }
 
-/** Whether the command of the last recorded run failed. A process cannot always tell this about itself. */
-export function lastRunFailed(root: string): boolean {
-  const file = join(lastRun(root), RESULT);
-  // Without the file howcome itself was stopped before the command ended.
-  if (!existsSync(file)) return true;
-  const { exitCode } = JSON.parse(readFileSync(file, 'utf8')) as { exitCode: number };
-  return exitCode !== 0;
+/** Runs a command so that every Node process in it records itself. */
+export async function record(command: string[], root: string, options: RunOptions): Promise<Outcome> {
+  let id: string;
+  try {
+    id = createRun(root);
+  } catch (error) {
+    const exitCode = await run(command, process.env, null);
+    return { exitCode, recorded: false, problem: `${root} cannot be written (${codeOf(error)})` };
+  }
+  const folder = runFolder(root, id);
+  try {
+    const exitCode = await run(command, recordingEnvironment(root, folder, options), folder);
+    const recorded = hasRecording(folder);
+    if (recorded) {
+      writeResult(folder, { command, exitCode });
+      publishRun(root, id);
+    } else noteSkipped(root, { command, exitCode });
+    return { exitCode, recorded };
+  } finally {
+    if (!hasRecording(folder)) rmSync(folder, { recursive: true, force: true });
+  }
 }
 
-/** Runs a command so that every Node process in it records itself. Resolves to the exit code of the command. */
-export function record(command: string[], root: string, options: RunOptions): Promise<number> {
-  const env = recordingEnvironment(root, options);
+const codeOf = (error: unknown): string => (error as NodeJS.ErrnoException).code ?? String(error);
+
+function run(command: string[], env: NodeJS.ProcessEnv, folder: string | null): Promise<number> {
   const child = spawn(command[0]!, command.slice(1), { stdio: 'inherit', env });
-  // The terminal sends these to the program as well; howcome has to stay to give its answer.
-  const ignore = (): void => {};
-  process.on('SIGINT', ignore);
-  process.on('SIGTERM', () => child.kill('SIGTERM'));
-  return new Promise((resolve, reject) => {
-    child.on('error', reject);
-    child.on('exit', (code, signal) => {
-      process.removeListener('SIGINT', ignore);
-      const exitCode = code ?? 128 + (signal ? constants.signals[signal] : 0);
-      writeFileSync(join(lastRun(root), RESULT), JSON.stringify({ exitCode }));
-      resolve(exitCode);
-    });
+  let stops = 0;
+  // A program that is busy in a loop never runs its signal handlers, but its recorder looks for this file.
+  const ask = (signal: NodeJS.Signals): void => {
+    if (folder) writeFileSync(join(folder, STOP), signal);
+    if (++stops > 1 && folder) killRecorded(folder);
+  };
+  // The terminal sends SIGINT to the program as well; howcome has to stay to give its answer.
+  const onInterrupt = (): void => ask('SIGINT');
+  const onTerminate = (): void => {
+    ask('SIGTERM');
+    child.kill('SIGTERM');
+  };
+  process.on('SIGINT', onInterrupt);
+  process.on('SIGTERM', onTerminate);
+  return new Promise<number>((resolve, reject) => {
+    child.on('error', (error) => reject(new NotStarted(codeOf(error))));
+    child.on('exit', (code, signal) => resolve(code ?? 128 + (signal ? constants.signals[signal] : 0)));
+  }).finally(() => {
+    process.removeListener('SIGINT', onInterrupt);
+    process.removeListener('SIGTERM', onTerminate);
   });
+}
+
+/** For the second Ctrl+C: ends processes that are stuck in code without any recorded step. */
+function killRecorded(folder: string): void {
+  for (const name of readdirSync(folder)) {
+    if (!name.endsWith(RUNNING)) continue;
+    try {
+      process.kill(parseInt(name, 10), 'SIGKILL');
+    } catch {
+      // It has ended in the meantime.
+    }
+  }
 }

@@ -1,7 +1,7 @@
 // Asks howcome about the last recorded run and checks whether the faulty line is in the answer.
 // usage: node judge.mjs <folder of the traces> <file> <line,line…>   prints JSON
 import { realpathSync } from 'node:fs';
-import { byFailure, failuresOf, Investigation, loadTraces } from '../../dist/answer/questions.js';
+import { Run } from '../../dist/answer/run.js';
 import { SiteKind } from '../../dist/instrument/sites.js';
 
 const [traces, faultyFile, faultyLines] = process.argv.slice(2);
@@ -10,8 +10,7 @@ const lines = new Set(faultyLines.split(',').map(Number));
 const isFaulty = (place) => !!place && place.file.path === file && lines.has(place.line);
 
 const result = { failure: false, known: false, full: false, short: false, rows: 0, executed: 0, slice: 0 };
-const investigations = byFailure(loadTraces(traces)).map((trace) => new Investigation(trace));
-const [first] = failuresOf(investigations, true);
+const [first] = new Run(traces).failures(true);
 if (first) {
   const { investigation, failure } = first;
   const { trace } = investigation;
@@ -42,7 +41,7 @@ if (first) {
     const position = lineKeys.findIndex((key) => [...lines].some((line) => key === `${file}:${line}`));
     if (position >= 0) result.rank = position + 1;
     result.short = answer.steps.some(
-      (s) => investigation.findFile(s.file)?.path === file && lines.has(s.line),
+      (s) => investigation.files(s.file)[0]?.path === file && lines.has(s.line),
     );
     const { events, complete } = explainer.slice([failure.event]);
     result.complete = complete;

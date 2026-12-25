@@ -13,4 +13,4 @@ Error: Found 2 numbers
                          word is "56" (element 3); word is "12" (element 0); word is "34" (element 1)
 #6   last-index.js:4   let count = 0;                                    ← count is 0
 
-Ask about one step: howcome why '#31'
+Ask about one step: howcome why '#23'

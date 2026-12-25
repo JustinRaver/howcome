@@ -86,6 +86,8 @@ export class Explainer {
     if (node?.type === 'CallExpression' && node.callee.type === 'MemberExpression')
       offset = node.callee.property.start;
     else if (node?.type === 'MemberExpression') offset = node.property.start;
+    else if (node?.type === 'LogicalExpression' && id > 0 && trace.kind(id) === EventKind.Branch)
+      offset = node.left.type === 'LogicalExpression' ? node.left.right.start : node.left.start;
     else if (node?.type === 'BinaryExpression' || node?.type === 'LogicalExpression')
       offset = node.right.start;
     return trace.placeAt(file, offset);

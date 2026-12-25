@@ -9,4 +9,4 @@ Error: Bad label: Ada, [object Object]
 #1   object-in-text.js:7  const customer = { name: 'Ada', address: new Address('Main Street 1', 'London') };
                             new Address("Main Street 1", "London"); customer is { name: "Ada", … 1 more }
 
-Ask about one step: howcome why '#19'
+Ask about one step: howcome why '#14'

@@ -9,4 +9,4 @@ Error: The price is 50
 #8   skipped-branch.js:3   if (customer.orders > 10) {                       ← 10 > 10 is false; customer.orders is 10
 #2   skipped-branch.js:9   const customer = { name: 'Ada', orders: 10 };     ← customer is { name: "Ada", orders: 10 }
 
-Ask about one step: howcome why '#17'
+Ask about one step: howcome why '#12'

@@ -13,4 +13,4 @@ TypeError: Cannot read properties of undefined (reading 'name')
 #1   deleted-property.js:1   const session = { user: { name: 'Ada' }, token: 'abc' };
                                session is { user: { name: "Ada" }, token: "abc" }
 
-Ask about one step: howcome why '#19'
+Ask about one step: howcome why '#11'

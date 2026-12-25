@@ -138,7 +138,11 @@ export class Log {
     return this.base + i;
   }
 
+  /** Called regularly while the program makes events, also when it never returns to the event loop. */
+  onChunk: () => void = () => {};
+
   private advance(): void {
+    this.onChunk();
     this.base += CHUNK_SIZE;
     this.fill = 0;
     const number = this.base >> CHUNK_BITS;

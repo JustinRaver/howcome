@@ -5,7 +5,7 @@ import { discard, expression, withName } from './expressions.js';
 import { classExpression, functionExpression, replacedFunction, returned, verbatim } from './functions.js';
 import { asDeclarators, patternSteps } from './patterns.js';
 import { type Node, patternNames, type Scope } from './scope.js';
-import { SiteKind } from './sites.js';
+import { MarkKind, SiteKind } from './sites.js';
 import { printLikeV8 } from './text.js';
 
 /** A statement list. `scope` is the scope whose functions may need a shadow at the start of the list. */
@@ -20,8 +20,31 @@ export function statements(g: Generator, body: readonly Node[], scope?: Scope): 
 }
 
 export function statement(g: Generator, node: Node, labels = ''): string {
-  if (g.analysis.leftAlone.has(node) && node.type !== 'FunctionDeclaration') return `${verbatim(g, node)};`;
-  return g.fn.scoped(() => g.at(node) + translate(g, node, labels));
+  const count = isCounted(node) ? `${g.mark(MarkKind.Statement, node)};` : '';
+  if (g.analysis.leftAlone.has(node) && node.type !== 'FunctionDeclaration')
+    return `${count}${verbatim(g, node)};`;
+  return g.fn.scoped(() => count + g.at(node) + translate(g, node, labels));
+}
+
+/** Blocks and labels run exactly when what is in them does; functions and imports are there from the start. */
+function isCounted(node: Node): boolean {
+  switch (node.type) {
+    case 'BlockStatement':
+    case 'LabeledStatement':
+    case 'EmptyStatement':
+    case 'FunctionDeclaration':
+    case 'ImportDeclaration':
+    case 'ExportAllDeclaration':
+      return false;
+    case 'ExpressionStatement':
+      return node.directive === undefined;
+    case 'ExportNamedDeclaration':
+      return !!node.declaration && node.declaration.type !== 'FunctionDeclaration';
+    case 'ExportDefaultDeclaration':
+      return node.declaration.type !== 'FunctionDeclaration';
+    default:
+      return true;
+  }
 }
 
 /** Code that makes the statements after `node` depend on the decision `inner`, when `node` can jump away. */
@@ -168,6 +191,10 @@ function returnStatement(g: Generator, node: acorn.ReturnStatement): string {
   return `return (${t}=${result},${g.prefix}ret=${g.register},${t});`;
 }
 
+/** Code that a jump in front of it can skip. */
+const counted = (g: Generator, node: Node, generate: () => string): string =>
+  g.nested(() => `(${g.mark(MarkKind.Part, node)},${generate()})`);
+
 function loop(
   g: Generator,
   node: acorn.WhileStatement | acorn.DoWhileStatement | acorn.ForStatement,
@@ -183,7 +210,8 @@ function loop(
       : '';
   const condition = (test: Node): string => {
     const s = g.site(SiteKind.Loop, node);
-    return `(${d}=${h}.test(${s},${d},${g.operands(expression(g, test))}),${h}.t)`;
+    const code = () => `(${d}=${h}.test(${s},${d},${g.operands(expression(g, test))}),${h}.t)`;
+    return node.type === 'DoWhileStatement' ? counted(g, test, code) : code();
   };
   const code = g.under(d, () => {
     if (node.type === 'DoWhileStatement') {
@@ -192,7 +220,7 @@ function loop(
     }
     const test = node.test ? condition(node.test) : '';
     if (node.type === 'WhileStatement') return `while(${test}){${statement(g, node.body)}}`;
-    const update = node.update ? discard(g, node.update) : '';
+    const update = node.update ? counted(g, node.update, () => discard(g, node.update!)) : '';
     return `for(${init};${test};${update}){${statement(g, node.body)}}`;
   });
   return `{${usingShadows(g, node.type === 'ForStatement' ? node.init : null)}${d}=${g.decision};${labels}${code}${rejoin(g, node, d)}}`;
@@ -269,8 +297,9 @@ function switchStatement(g: Generator, node: acorn.SwitchStatement, labels: stri
         let head = 'default:';
         if (c.test) {
           const site = g.site(SiteKind.Case, c.test);
-          const test = expression(g, c.test);
-          head = `case (${d}=${h}.matches(${site},${d},${value},${origin},${g.operands(test)}),${h}.v):`;
+          const test = () => g.operands(expression(g, c.test!));
+          const matches = () => `${d}=${h}.matches(${site},${d},${value},${origin},${test()}),${h}.v`;
+          head = `case ${counted(g, c.test, matches)}:`;
         }
         return head + statements(g, c.consequent);
       })
@@ -315,7 +344,8 @@ function tryStatement(g: Generator, node: acorn.TryStatement): string {
 function exportNamed(g: Generator, node: acorn.ExportNamedDeclaration): string {
   const { declaration } = node;
   if (!declaration) return `${g.text(node)};`;
-  if (declaration.type !== 'VariableDeclaration') return `export ${statement(g, declaration)}`;
+  if (declaration.type === 'ClassDeclaration') return `export ${classDeclaration(g, declaration)}`;
+  if (declaration.type !== 'VariableDeclaration') return `export ${functionExpression(g, declaration).c}`;
   // Exporting the declaration itself would export the shadow variables too.
   const names = declaration.declarations.flatMap(({ id }) => [...patternNames(id)].map((n) => n.name));
   return `${variables(g, declaration)}export{${names.join()}};`;

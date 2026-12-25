@@ -13,4 +13,4 @@ Error: Due on 2024-03-15
                          1710460800000 (months count from 0: 2 is March)
 #2   month-index.js:1  function dueDate(year, month, day) {              ← year is 2024; month is 2; day is 15
 
-Ask about one step: howcome why '#16'
+Ask about one step: howcome why '#11'
