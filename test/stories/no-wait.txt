@@ -1,0 +1,15 @@
+
+AssertionError: Expected values to be strictly deep-equal:
++ actual - expected
+
++ []
+- [
+-   'user 1',
+…
+
+#23  no-wait.js:10  assert.deepEqual(names, ['user 1', 'user 2']);
+                      only the second list has "user 1" (element 0), "user 2" (element 1)
+#2   no-wait.js:5   const names = [];
+                      names is []; later: names becomes ["user 1", "user 2"] in line 8
+
+Ask about one step: howcome why '#2'

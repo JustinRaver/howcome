@@ -1,0 +1,20 @@
+
+Error: Ada has 50 left
+
+#46  lost-update.js:12  if (accounts.ada !== 20) throw new Error(`Ada has ${accounts.ada} left`);
+                          accounts.ada is 50; 50 !== 20 is true
+#35  lost-update.js:4   const store = async (name, balance) => (accounts[name] = balance);
+                          replaces 70 from line 4, but was calculated from the older value 100; accounts[name] (key
+                          "ada") becomes 50; balance is 50
+#31  lost-update.js:8   await store(name, balance - amount);
+                          100 - 50 = 50; called here: store("ada", 50)
+#30  lost-update.js:7   const balance = await load(name);
+                          the promise gave 100; load("ada") returned a Promise
+#17  lost-update.js:3   const load = async (name) => accounts[name];
+                          accounts[name] is 100 (the key is "ada"); name is "ada"
+#2   lost-update.js:1   const accounts = { ada: 100 };                    ← accounts is { ada: 100 }
+#13  lost-update.js:6   async function withdraw(name, amount) {           ← amount is 50; name is "ada"
+#11  lost-update.js:11  await Promise.all([withdraw('ada', 30), withdraw('ada', 50)]);
+                          called here: withdraw("ada", 50)
+
+Ask about one step: howcome why '#11'

@@ -1,0 +1,15 @@
+
+Error: The port is 80
+
+#24  frozen.js:8  if (port !== 8080) throw new Error(`The port is ${port}`);
+                    80 !== 8080 is true
+#19  frozen.js:7  const { port } = configure(defaults, { port: 8080 });
+                    port is 80; configure({ port: 80, host: "localhost" }, { port: 8080 }) returned { port: 80, host:
+                    "localhost" }
+#3   frozen.js:1  const defaults = Object.freeze({ port: 80, host: 'localhost' });
+                    Object.freeze({ port: 80, host: "localhost" }) gave { port: 80, host: "localhost" }
+#17  frozen.js:4  return Object.keys(own).reduce((result, key) => ((result[key] = own[key]), result), settings);
+                    the assignment of 8080 to result[key] (key "port") has no effect: the property cannot be changed;
+                    …
+
+Ask about one step: howcome why '#17'

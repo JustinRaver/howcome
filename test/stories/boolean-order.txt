@@ -1,0 +1,26 @@
+
+AssertionError: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
++   'Eve',
+    'Bob',
+…
+
+#40  boolean-order.js:9   assert.deepEqual(
+                            the same elements in another order: element 0 is "Eve" in the first list and "Bob" in the
+                            second
+#7   boolean-order.js:8   const byAge = people.toSorted((a, b) => a.age > b.age);
+                            the function gave false for { name: "Bob", age: 9 }, { name: "Eve", age: 40 }; it counts
+                            as 0, and only a number below 0 means that the first one comes first; 9 > 40 is false; …
+#2   boolean-order.js:5   { name: 'Bob', age: 9 },
+#1   boolean-order.js:4   { name: 'Eve', age: 40 },
+#5   boolean-order.js:3   const people = [
+                            people is [{ name: "Eve", age: 40 }, { name: "Bob", age: 9 }, … 1 more]
+#22  boolean-order.js:10  byAge.map(({ name }) => name),
+                            [{ name: "Eve", … 1 more }, … 2 more].map(({ name }) => name) gave ["Eve", "Bob", "Ann"];
+                            name is "Eve"; the argument is { name: "Eve", age: 40 }
+#3   boolean-order.js:6   { name: 'Ann', age: 31 },
+#38  boolean-order.js:11  ['Bob', 'Ann', 'Eve'],
+
+Ask about one step: howcome why '#7'

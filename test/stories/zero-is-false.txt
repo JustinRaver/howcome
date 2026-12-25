@@ -1,0 +1,15 @@
+
+Error: There are 3 retries
+
+#24  zero-is-false.js:10  if (settings.retries !== 0) throw new Error(`There are ${settings.retries} retries`);
+                            settings.retries is 3; 3 !== 0 is true
+#17  zero-is-false.js:9   const settings = merge({ retries: 3, timeout: 1000 }, { retries: 0, timeout: 50 });
+                            merge({ retries: 3, timeout: 1000 }, { retries: 0, timeout: 50 }) returned { retries: 3,
+                            timeout: 50 }
+#7   zero-is-false.js:2   const result = { ...defaults };                   ← result is { retries: 3, timeout: 1000 }
+#10  zero-is-false.js:4   if (own[key]) result[key] = own[key];
+                            the condition is 0, which counts as false, so retries was not changed here; own[key] is 0
+                            (the key is "retries")
+#8   zero-is-false.js:3   for (const key in own) {                          ← the key is "retries"
+
+Ask about one step: howcome why '#17'

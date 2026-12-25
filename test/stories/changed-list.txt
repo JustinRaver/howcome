@@ -1,0 +1,20 @@
+
+AssertionError: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
++   'done: b',
+    'open: c'
+…
+
+#20  changed-list.js:7  assert.deepEqual(tasks, ['open: c']);
+                          only the first list has "done: b" (element 0)
+#2   changed-list.js:3  const tasks = ['done: a', 'done: b', 'open: c'];  ← tasks is ["done: a", "done: b", "open: c"]
+#16  changed-list.js:5  if (task.startsWith('done')) tasks.splice(i, 1);
+                          the condition is false, so tasks was not changed here; "open: c".startsWith("done") gave
+                          false; tasks lost 1 element meanwhile, so forEach went over 2 instead of 3
+#13  changed-list.js:4  tasks.forEach((task, i) => {
+                          task is "open: c"; called by tasks.forEach for "open: c"; ["done: a", "done: b", … 1
+                          more].forEach((task, i) => { if (task…) gave undefined
+
+Ask about one step: howcome why '#16'

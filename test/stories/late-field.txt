@@ -1,0 +1,10 @@
+
+Error: The title is untitled
+
+#19  late-field.js:15  if (panel.title !== 'Orders') throw new Error(`The title is ${panel.title}`);
+                         panel.title is "untitled"; "untitled" !== "Orders" is true
+#11  late-field.js:8   title = 'untitled';
+                         replaces "Orders" from line 10; title becomes "untitled"
+#2   late-field.js:14  const panel = new Panel({ title: 'Orders' });     ← new Panel({ title: "Orders" })
+
+Ask about one step: howcome why '#11'

@@ -1,0 +1,28 @@
+
+AssertionError: Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    1,
+-   2
+…
+
+#52  boundary.js:12  assert.deepEqual(numbers, [1, 2]);                ← only the second list has 2 (element 1)
+#26  boundary.js:4   const overdue = (invoices, today) => invoices.filter(({ sent }) => today - sent > 30 * DAY);
+                       filter() left out { number: 2, sent: 1769731200000 } (element 1); 2592000000 > 2592000000 is
+                       false; 1772323200000 - 1769731200000 = 2592000000
+#13  boundary.js:11  const numbers = overdue(invoices, Date.UTC(2026, 2, 1)).map(({ number }) => number);
+                       Date.UTC(2026, 2, 1) gave 1772323200000 (months count from 0: 2 is March); [{ number: 1, … 1
+                       more }].map(({ number }) => number) gave [1]; …
+#7   boundary.js:8   { number: 2, sent: Date.UTC(2026, 0, 30) },
+                       Date.UTC(2026, 0, 30) gave 1769731200000 (months count from 0: 0 is January)
+#4   boundary.js:3   const DAY = 24 * 60 * 60 * 1000;
+                       86400 * 1000 = 86400000; 1440 * 60 = 86400; 24 * 60 = 1440
+#12  boundary.js:6   const invoices = [
+                       invoices is [{ number: 1, sent: 1767225600000 }, … 2 more]
+#10  boundary.js:9   { number: 3, sent: Date.UTC(2026, 1, 20) },
+                       Date.UTC(2026, 1, 20) gave 1771545600000 (months count from 0: 1 is February)
+#6   boundary.js:7   { number: 1, sent: Date.UTC(2026, 0, 1) },
+                       Date.UTC(2026, 0, 1) gave 1767225600000 (months count from 0: 0 is January)
+
+Ask about one step: howcome why '#26'

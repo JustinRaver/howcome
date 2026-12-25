@@ -1,0 +1,20 @@
+
+Error: The highest price is 4, and the sum is 0
+
+#18  used-iterator.js:9  if (sum !== 7) throw new Error(`The highest price is ${most}, and the sum is ${sum}`);
+                           0 !== 7 is true
+#11  used-iterator.js:6  const most = Math.max(...prices);
+                           Math.max(3, 4) gave 4; element 0 is 3; element 1 is 4
+#1   used-iterator.js:2  ['apple', 3],
+#6   used-iterator.js:1  const prices = new Map([
+                           prices is a Map Iterator; new Map([["apple", 3], ["pear", 4]]) gave Map { "apple" → 3,
+                           "pear" → 4 }
+#5   used-iterator.js:4  ]).values();
+                           new Map([ ['apple', 3], ['pear', 4]…() gave a Map Iterator
+#2   used-iterator.js:3  ['pear', 4],
+#12  used-iterator.js:7  let sum = 0;                                      ← sum is 0
+#13  used-iterator.js:8  for (const price of prices) sum += price;
+                           it had given all its elements in line 6; the loop ends after 0 elements, so sum was not
+                           changed here
+
+Ask about one step: howcome why '#11'

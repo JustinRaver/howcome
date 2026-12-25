@@ -1,0 +1,11 @@
+
+Error: A guest is allowed
+
+#11  index-as-condition.js:4  if (isAllowed('guest')) throw new Error('A guest is allowed');
+                                the condition is true; isAllowed("guest") returned true
+#8   index-as-condition.js:2  const isAllowed = (role) => (roles.indexOf(role) ? true : false);
+                                the condition is -1, which counts as true; ["admin", "editor"].indexOf("guest") gave
+                                -1; role is "guest"
+#2   index-as-condition.js:1  const roles = ['admin', 'editor'];                ← roles is ["admin", "editor"]
+
+Ask about one step: howcome why '#8'

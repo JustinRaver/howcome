@@ -418,6 +418,10 @@ export class Notes {
         return fact.isNullKept;
       case 'native call':
         return fact.hint !== null && fact.hint.about !== 'text order';
+      case 'attempt':
+        return fact.effect === 'none';
+      case 'write':
+        return fact.given !== undefined;
       default:
         return false;
     }

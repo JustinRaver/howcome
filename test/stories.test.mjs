@@ -10,12 +10,20 @@ const folder = fileURLToPath(new URL('stories/', import.meta.url));
 
 /** The line with the bug in each story. */
 const BUGS = {
+  'boolean-order': 8,
+  boundary: 4,
+  'changed-list': 5,
   'deleted-property': 5,
   'float-sum': 3,
   'forgotten-return': 2,
+  frozen: 4,
+  'index-as-condition': 2,
   'last-index': 6,
+  'late-field': 8,
+  'lost-update': 4,
   'missing-await': 7,
   'month-index': 5,
+  'no-wait': 5,
   'null-default': 1,
   'object-in-text': 8,
   'off-by-one': 3,
@@ -25,7 +33,9 @@ const BUGS = {
   'sort-numbers': 2,
   'stale-closure': 3,
   'string-number': 8,
+  'used-iterator': 8,
   'wrong-key': 9,
+  'zero-is-false': 4,
 };
 
 test('every story is tested', () => {
