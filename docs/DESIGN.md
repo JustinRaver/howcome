@@ -159,6 +159,33 @@ Where a program can notice the recorder:
   call in the program instead of a place inside Node. `bench/behaviour` compares random programs in these points.
 - The cases of test262 below.
 
+## In the browser
+
+`npm run web` writes `dist/howcome-web.mjs`, one file that records and answers in a module worker. The recorder, the trace
+and the answers are the same code as in Node. Replaced are the parts that need something of Node (`src/web`):
+
+| In Node                                 | In the browser                                                                            |
+| --------------------------------------- | ----------------------------------------------------------------------------------------- |
+| Hooks load and instrument the files     | One program, given as text, is instrumented and run as a module.                          |
+| `util.inspect` and `util.format`        | `src/web/inspect.ts` with the rules of Node 26. `test/inspect.test.mjs` compares the two. |
+| `util.types`                            | The builtins themselves are asked, for example the getter of `Map.prototype.size`.        |
+| The engine tells the state of a promise | `Promise.prototype.then` notes it once the promise is used.                               |
+| `prepareStackTrace` and the source maps | The text of the stack is read, and the places are written as `program.js:line:column`.    |
+| The trace is a file                     | The trace stays in memory.                                                                |
+
+What a program can notice there that is not so in Node:
+
+- There is no `process`, `require`, `Buffer` or `setImmediate`, and it cannot import packages. Timers are numbers.
+- Stack traces have no frames of Node. Firefox and Safari write some messages of the engine in their own words, and only
+  in Chrome does an answer say that a recursion was too deep.
+- `log`, `info`, `debug`, `warn` and `error` are recorded. `console.table`, `dir`, `group`, `count`, `assert` and `trace`
+  are not.
+- Printed values differ in a few cases: a promise of an `async` function that threw is shown as pending until something
+  uses it, the iterators of maps and sets show no entries, a `SharedArrayBuffer` shows no bytes, a map whose prototype
+  was set to `null` is shown as an object, and `%o` prints like `%O`, without the hidden properties. The options
+  `colors`, `sorted` and `showHidden` are ignored.
+- A top-level `await` that never settles never ends. Node notices that nothing is left to do, and stops with exit code 13.
+
 ## What changes in test262
 
 `node bench/test262/run.mjs --verbose` lists every run whose result is not the same with howcome. Some of them fail
