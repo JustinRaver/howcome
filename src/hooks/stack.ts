@@ -90,7 +90,12 @@ export function addEmitter(error: unknown): void {
   if (!(error instanceof Error)) return;
   const symbol = Object.getOwnPropertySymbols(error).find((s) => s.description === ADDS_EMITTER);
   const add = symbol && (error as unknown as Record<symbol, unknown>)[symbol];
-  if (typeof add === 'function') error.stack = String(add());
+  if (typeof add !== 'function') return;
+  try {
+    error.stack = String(add());
+  } catch {
+    // The error of a worker has a fixed stack, for example. Node prints such an error without the addition, too.
+  }
 }
 const ADDS_EMITTER = 'kEnhanceStackBeforeInspector';
 
@@ -105,11 +110,10 @@ export function firstPlace(error: unknown): Place | null {
  * The text that Node prints when a program dies of an error. Node takes the source line from the place that threw,
  * which would be the recorder for errors like reading a property of undefined.
  */
-export function crashReport(error: unknown, { name, line, column }: Place, text: string): string | null {
+export function crashReport(error: unknown, { name, line, column }: Place, text: string): string {
   const head = `${name}:${line}\n${text}\n${' '.repeat(column - 1)}^\n`;
   const end = `\nNode.js ${process.version}\n`;
-  if (error instanceof Error)
-    return typeof error.stack === 'string' ? `${head}\n${inspect(error)}\n${end}` : null;
+  if (error instanceof Error) return `${head}\n${inspect(error)}\n${end}`;
   if (Object(error) === error) return `\n${head}${inspect(error)}\n${end}`;
   // Node prints nothing for a symbol.
   const value = typeof error === 'symbol' ? '' : String(error);
