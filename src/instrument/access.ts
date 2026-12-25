@@ -104,7 +104,7 @@ export function chain(g: Generator, node: Node, end: number): Link {
     if (node.optional) ({ guard, object: fn } = shortCircuit(g, node, { ...fn, guard }, end));
     const args = argumentsArray(g, node.arguments);
     const code = invoke(g, node, `${s},${g.decision},${callee.receiver},${g.operands(fn)},${args}`);
-    return { guard, ...code };
+    return { guard, c: g.mapTo(errorPosition(g, node)) + code.c, o: code.o };
   }
   return { guard: '', ...expression(g, node) };
 }

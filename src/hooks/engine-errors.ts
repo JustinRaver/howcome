@@ -152,13 +152,21 @@ export class EngineErrors {
     } finally {
       this.isAsking = false;
     }
-    this.onStack(error, this.framesOf(error));
+    this.note(error, this.framesOf(error));
     this.isFresh = false;
   }
 
-  /** `places`: all frames of the stack, the innermost one first, also those of the recorder and of the engine. */
+  /**
+   * Called while the engine makes the text of a stack. `places`: all its frames, the innermost one first, also those
+   * of the recorder and of the engine.
+   */
   onStack(error: unknown, places: EnginePlace[]): void {
-    this.note(error, places);
+    this.recorder.isMakingStack = true;
+    try {
+      this.note(error, places);
+    } finally {
+      this.recorder.isMakingStack = false;
+    }
     if (this.isAsking) throw NO_TEXT;
   }
 
