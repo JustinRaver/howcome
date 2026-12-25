@@ -83,8 +83,8 @@
           <h2>How it knows</h2>
           <p>
             Before the program starts, every operation in it gets a call that notes one event: which value was
-            made, and from which others. An answer follows these events backwards. Everything it says was
-            observed in this run. No language model is involved.
+            made, and from which others. An answer follows these events backwards, so its values are those of
+            this run. No language model is involved.
           </p>
           <p>
             <a href="https://github.com/JustinRaver/howcome#how-well-it-works">The measurements</a> show how
@@ -94,8 +94,8 @@
         <div>
           <h2>On the command line</h2>
           <p>
-            It records Node programs of any size with all their files, TypeScript too, and explains why a run
-            or a test failed.
+            It records Node programs with all their files, TypeScript too, and explains why a run or a test
+            failed. Of a long run it keeps the last 16 million events.
           </p>
           <pre class="command">
 npx howcome node app.js
