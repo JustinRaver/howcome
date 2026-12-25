@@ -4,9 +4,10 @@ import { spawnSync } from 'node:child_process';
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import * as acorn from 'acorn';
 import { Run } from '../../../dist/answer/run.js';
 import { lastRun, readRecording } from '../../../dist/trace/folder.js';
-import { EventKind } from '../../../dist/trace/kinds.js';
+import { EventKind, ThrowWay } from '../../../dist/trace/kinds.js';
 import { OTHER, sentences } from './generate.mjs';
 import { instrument } from './instrument.mjs';
 
@@ -55,7 +56,8 @@ class Matcher {
       const all = this.records.at[`${start}:${end} ${what}`];
       if (!all) continue;
       const position = this.positionOf(id, kind);
-      return position === null ? undefined : all.at(position);
+      const record = position === null ? undefined : all.at(position);
+      return record && { ...record, count: record.count ?? all.length };
     }
     return undefined;
   }
@@ -140,6 +142,18 @@ function claims(fact, id, matcher, stated) {
     case 'declared':
     case 'loads':
       return null;
+    case 'headline': {
+      if (!isThere || !('value' in record)) return null;
+      // A name can have more values on its line than this place gave.
+      const isName = /^[\w.]+ (is|returns)$/.test(fact.text);
+      return [
+        [fact.value, record.value],
+        [
+          fact.count,
+          trace.first > 1 ? fact.count : isName ? Math.max(fact.count, record.count) : record.count,
+        ],
+      ];
+    }
     case 'value':
       if (!isThere || kind === EventKind.Throw) return null;
       return [
@@ -291,7 +305,8 @@ function claims(fact, id, matcher, stated) {
         ];
       return [
         textOfCall(fact.text, record, 60),
-        [fact.outcome, record.outcome],
+        // It did not return, but the recording does not tell which of several calls an error of the language ended.
+        [fact.outcome === 'open' && isUncertain(id, matcher) ? 'threw' : fact.outcome, record.outcome],
         [fact.outcome === 'returned' && fact.value, fact.outcome === 'returned' && record.value],
         ...hintClaims(fact.hint, record, trace),
       ];
@@ -334,8 +349,17 @@ function claims(fact, id, matcher, stated) {
     case 'skipped': {
       const own = claims(fact.decision, id, matcher, stated) ?? [];
       if (fact.what === null) return own;
-      const branch = trace.kind(id) === EventKind.Branch ? record : matcher.recordOf(trace.b(id));
+      const isOwn = kind === EventKind.Branch || kind === EventKind.ItemsEnd;
+      const branch = isOwn ? record : matcher.recordOf(trace.b(id));
       const parent = matcher.trace.has(stated.parent) ? matcher.recordOf(stated.parent) : undefined;
+      if (branch?.made && parent) {
+        const isChanged = branch.made.some(({ name, object, contents }) =>
+          contents
+            ? contents === parent.id || contents === parent.object || parent.objects?.includes(contents)
+            : name === fact.what && (!object || object === parent.object),
+        );
+        return [...own, [fact.isAgain ? 'again' : 'here', isChanged ? 'again' : 'here']];
+      }
       if (!branch?.missed || !parent) return own.length ? own : null;
       const isTrue = branch.missed.some(
         ({ name, object, contents }) =>
@@ -350,6 +374,50 @@ function claims(fact, id, matcher, stated) {
     }
     default:
       return null;
+  }
+}
+
+/** Whether an error that the language threw at the place of a call is not known to belong to a function. */
+const isUncertain = (id, { trace, investigation }) =>
+  investigation.graph
+    .eventsAt(trace.siteId(id))
+    .some((at) => isEngineError(trace, at) && trace.decision(at) === 0);
+const isEngineError = (trace, id) => trace.kind(id) === EventKind.Throw && trace.c(id) >= ThrowWay.Engine;
+
+/** Notes about errors that the language throws itself: the generated programs tell what is true. */
+function engineClaims(fact, id, matcher, lines) {
+  const { trace, file } = matcher;
+  if (fact.kind === 'no variable') {
+    const declared = new RegExp(`\\b(const|let|var|function|class) ${fact.name}\\b`);
+    const right = `total${/\d+$/.exec(fact.name)?.[0]}`;
+    const index = lines.findIndex((line) => line.startsWith(`const ${right} `));
+    const truth = index < 0 ? 'nothing' : `${right} in line ${index + 1}`;
+    const { similar } = fact;
+    return [
+      [lines.some((line) => declared.test(line)), false],
+      [similar ? `${similar.name} in line ${similar.line}` : 'nothing', truth],
+    ];
+  }
+  const { line } = trace.placeAt(file, trace.site(trace.siteId(id))[1]);
+  const code = lines[line - 1];
+  const words = { constant: `${fact.role} `, 'too early': 'let ', 'is class': 'class ' }[fact.kind];
+  return words ? [[code.includes(words + fact.name), true]] : null;
+}
+
+/** An error of the language belongs to a call with an argument that led to it, or no call is told. */
+function checkEngineErrors(matcher, ids, seed, lines, found) {
+  const { trace, file } = matcher;
+  for (const id of ids) {
+    if (!isEngineError(trace, id)) continue;
+    const { line } = trace.placeAt(file, trace.c(id) - ThrowWay.Engine);
+    let call = trace.decision(id);
+    while (trace.has(call) && trace.kind(call) !== EventKind.Call) call = trace.decision(call);
+    const what = trace.has(call) ? 'the call of an error' : 'an error without a call';
+    found.sentences[what] = (found.sentences[what] ?? 0) + 1;
+    const least = Number(/p > (\d)/.exec(lines[line - 2])?.[1]);
+    const args = trace.has(call) ? matcher.recordOf(call)?.args : undefined;
+    if (args && !(Number(args[0]) > least))
+      found.wrong.push({ seed, line, code: lines[line - 1], note: what, said: args[0], truth: `> ${least}` });
   }
 }
 
@@ -506,6 +574,42 @@ function checkRaces({ trace, investigation, file }, seed, source, found) {
   });
 }
 
+/** The first sentence about a line that is only a call is about the result of this call, and not of a part of it. */
+function checkCalls({ trace, investigation, file, records }, seed, source, found) {
+  if (trace.first > 1) return;
+  for (const { type, start, end, expression } of statementsOf(
+    acorn.parse(source, { ecmaVersion: 'latest' }),
+  )) {
+    if (type !== 'ExpressionStatement' || expression.type !== 'CallExpression') continue;
+    const { line } = trace.placeAt(file, start);
+    const code = source.split('\n')[line - 1];
+    const calls = records.at[`${expression.start}:${expression.end} call`];
+    if (!calls || code.trim() !== source.slice(start, end)) continue;
+    const { value, outcome } = calls.at(-1);
+    if (outcome !== 'returned') continue;
+    const said = investigation.at(file, { path: file.path, line, column: null }, null).summary;
+    // What a callback on the line stores is a subject of its own.
+    if (/=>/.test(code) && /^[\w.]+ is /.test(said)) continue;
+    const times = calls.length > 1 ? ` (the last of ${calls.length} values)` : '';
+    const isPrint = /^console\./.test(code.trim());
+    found.sentences['headline of a call'] = (found.sentences['headline of a call'] ?? 0) + 1;
+    if (isPrint ? !/ prints "/.test(said) : !said.endsWith(` is ${value}${times}`))
+      found.wrong.push({ seed, line, code, note: 'the headline', said, truth: `is ${value}${times}` });
+  }
+}
+
+/** All statements of a program, also those in functions. */
+function statementsOf(node) {
+  const found = [];
+  const visit = (one) => {
+    if (!one || typeof one !== 'object') return;
+    if (/Statement$/.test(one.type)) found.push(one);
+    for (const child of Object.values(one)) if (child && typeof child === 'object') visit(child);
+  };
+  visit(node);
+  return found;
+}
+
 function withNoise(source, noise) {
   const lines = source.split('\n');
   // In front of a statement that begins a line, about in the middle.
@@ -519,12 +623,14 @@ function checkProgram(investigation, { seed, name, source }, records, found) {
   const { trace, notes, rows, graph } = investigation;
   const [file] = investigation.files(name);
   const matcher = new Matcher(investigation, file, records);
+  const lines = source.split('\n');
   const seen = new Set();
   const check = (stated) => {
     const { event: id, fact, note, parent } = stated;
     if (!note || trace.fileOfSite(trace.siteId(id)) !== file || seen.has(`${id} ${parent} ${note}`)) return;
     seen.add(`${id} ${parent} ${note}`);
-    const list = id > 0 ? claims(fact, id, matcher, stated) : null;
+    const list =
+      engineClaims(fact, id, matcher, lines) ?? (id > 0 ? claims(fact, id, matcher, stated) : null);
     const count = list === null ? found.unchecked : found.sentences;
     count[fact.kind] = (count[fact.kind] ?? 0) + 1;
     if (list === null) found.samples.push(`${fact.kind}: ${note} | ${id} ${trace.kind(id)}`);
@@ -543,7 +649,6 @@ function checkProgram(investigation, { seed, name, source }, records, found) {
       });
     }
   };
-  const lines = source.split('\n');
   // The loop that fills the log is not worth counting.
   const isNoise = (line) => lines[line - 1].startsWith(NOISE);
   const ids = [];
@@ -551,9 +656,11 @@ function checkProgram(investigation, { seed, name, source }, records, found) {
     if (!isNoise(trace.placeAt(file, start).line)) ids.push(...graph.eventsAt(file.siteBase + i));
   });
   for (const id of ids) check({ event: id, parent: 0, fact: notes.fact(id), note: notes.note(id) });
+  checkEngineErrors(matcher, ids, seed, lines, found);
   checkRaces(matcher, seed, source, found);
   notes.onFact = check;
   checkUpdates(matcher, ids, seed, source, found);
+  checkCalls(matcher, seed, source, found);
   for (const id of ids) if (trace.kind(id) === EventKind.Throw) rows.rows([id], 16);
   lines.forEach((_, i) => {
     if (isNoise(i + 1)) return;

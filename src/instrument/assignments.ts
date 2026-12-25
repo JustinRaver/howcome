@@ -10,7 +10,7 @@ import {
   quote,
 } from './expressions.js';
 import { assignPattern } from './patterns.js';
-import type { Node } from './scope.js';
+import type { BindingKind, Node } from './scope.js';
 import { SiteKind } from './sites.js';
 
 /** A property that is about to be read and written: object and key are evaluated once. */
@@ -132,6 +132,11 @@ export function writeVariable(
   };
 }
 
+const FIXED = new Set<BindingKind>(['const', 'using', 'import']);
+/** Such a variable never gets another value: the engine throws, and no event may tell of a change. */
+const isFixed = (g: Generator, node: Node): boolean =>
+  node.type === 'Identifier' && FIXED.has(g.binding(node)?.kind ?? 'var');
+
 export function assignment(g: Generator, node: acorn.AssignmentExpression, used: boolean): Code {
   const { h, register: o } = g;
   const left = node.left as Node;
@@ -147,6 +152,11 @@ export function assignment(g: Generator, node: acorn.AssignmentExpression, used:
     const current = identifier(g, left);
     if (node.operator === '&&=' || node.operator === '||=' || node.operator === '??=') {
       return logicalAssignment(g, node, current, (value) => writeVariable(g, left, value, node, true));
+    }
+    if (isFixed(g, left)) {
+      const value = expression(g, node.right);
+      const place = g.mapToOperator(left, node.operator);
+      return { c: `(${g.at(left)}${left.name}${place}${node.operator}${value.c})`, o };
     }
     const operator = node.operator.slice(0, -1);
     const s = g.site(SiteKind.Binary, node, { t: operator });
@@ -208,6 +218,12 @@ function storeResult(g: Generator, id: acorn.Identifier, result: string, used: b
 
 export function update(g: Generator, node: acorn.UpdateExpression, used: boolean): Code {
   const { h, register: o } = g;
+  if (isFixed(g, node.argument as Node)) {
+    const place = node.prefix ? '' : g.mapToOperator(node.argument, node.operator);
+    const { name } = node.argument as acorn.Identifier;
+    const code = node.prefix ? `${node.operator}${name}` : `${name}${place}${node.operator}`;
+    return { c: `(${g.at(node)}${code})`, o };
+  }
   const step = node.operator === '++' ? 1 : -1;
   const s = g.site(SiteKind.Update, node, { t: node.operator });
   const argument = node.argument as Node;

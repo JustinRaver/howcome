@@ -127,6 +127,8 @@ export const ThrowWay = {
   Rejects: 1,
   /** The call waits for a promise that was rejected, like `promise.then(…)`. */
   Rejected: 2,
+  /** The engine threw it in the middle of recorded code. The offset of the place in the source is added to this. */
+  Engine: 3,
 } as const;
 export type ThrowWay = (typeof ThrowWay)[keyof typeof ThrowWay];
 

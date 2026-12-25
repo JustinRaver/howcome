@@ -214,7 +214,7 @@ export function instrument(source, name) {
           return `(${seen}, ${note}, ${text(node)}, ${store(node, target)}, ${target}))`;
         }
         if (node.argument.type !== 'Identifier') return around(node);
-        return `(__o.update(${at(node)}, '${node.operator}', ${node.argument.name}), ${text(node)})`;
+        return `(__o.update(${at(node)}, '${node.operator}', ${node.argument.name}), __o.changed({ name: '${node.argument.name}' }), ${text(node)})`;
       case 'AwaitExpression':
         return `(await __o.wait(${at(node)}, ${go(node.argument)}))`;
       case 'TemplateLiteral':
@@ -230,7 +230,7 @@ export function instrument(source, name) {
         return `if (__o.decide(${at(node)}, ${go(node.test)}, ${skipped})) ${go(node.consequent)}${other}`;
       }
       case 'WhileStatement':
-        return `while (__o.value(${at(node)}, 'test', ${go(node.test)})) ${go(node.body)}`;
+        return `{ const __l = __o.loop(); while (__o.round(${at(node)}, __l, ${go(node.test)})) ${go(node.body)} }`;
       case 'SwitchStatement': {
         const cases = node.cases.map((one) => {
           const body = one.consequent.map((child) => go(child)).join('\n');
@@ -241,9 +241,10 @@ export function instrument(source, name) {
         return `{ const __s = __o.value(${at(node)}, 'switch', ${go(node.discriminant)}); switch (__s) { ${cases.join('\n')} } }`;
       }
       case 'ForStatement': {
-        const test = node.test ? `__o.value(${at(node)}, 'test', ${go(node.test)})` : '';
+        const test = node.test ? `__o.round(${at(node)}, __l, ${go(node.test)})` : '';
         const part = (one) => (one ? go(one) : '');
-        return `for (${part(node.init).replace(/;$/, '')}; ${test}; ${part(node.update)}) ${go(node.body)}`;
+        const head = `${part(node.init).replace(/;$/, '')}; ${test}; ${part(node.update)}`;
+        return `{ const __l = __o.loop(); for (${head}) ${go(node.body)} }`;
       }
       case 'ForOfStatement': {
         const head = source.slice(node.start, node.right.start);
@@ -278,9 +279,10 @@ export function instrument(source, name) {
       return `(${left.name} = ${operator === '=' ? `__o.value(${at(node)}, 'assign', ${stored})` : stored})`;
     }
     if (left.type === 'Identifier') {
-      if (operator === '=') return `(${left.name} = ${named(right, node)})`;
+      const noted = `__o.changed({ name: '${left.name}' }), ${left.name}`;
+      if (operator === '=') return `(${left.name} = ${named(right, node)}, ${noted})`;
       if (/^[-+*/%]=$/.test(operator))
-        return `(${left.name} = __o.binary(${at(node)}, '${operator[0]}', ${left.name}, ${go(right)}))`;
+        return `(${left.name} = __o.binary(${at(node)}, '${operator[0]}', ${left.name}, ${go(right)}), ${noted})`;
       return around(node);
     }
     if (left.type !== 'MemberExpression' || left.object.type === 'Super' || operator !== '=')

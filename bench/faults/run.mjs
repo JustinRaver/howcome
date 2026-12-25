@@ -1,5 +1,6 @@
 // Injects single faults into real libraries and checks whether `howcome why` finds the faulty line.
 // usage: node bench/faults/run.mjs [--count 40] [--library name] [--seed 1] [--jobs 3] [--misses] [--keep]
+//        [--part 1/10] [--json file]
 import { spawn } from 'node:child_process';
 import {
   cpSync,
@@ -13,23 +14,31 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { join, relative } from 'node:path';
-import { parseArgs } from 'node:util';
 import { recordingEnvironment } from '../../dist/cli/run.js';
 import { cache, folder, libraries, prepare, project, testCommand } from '../libraries.mjs';
+import { measurement } from '../parts.mjs';
+import { figures } from './figures.mjs';
 import { faultsOf, random } from './mutate.mjs';
 
-const { values: options } = parseArgs({
-  options: {
-    count: { type: 'string', default: '40' },
-    library: { type: 'string' },
-    seed: { type: 'string', default: '1' },
-    jobs: { type: 'string', default: '3' },
-    misses: { type: 'boolean', default: false },
-    keep: { type: 'boolean', default: false },
-  },
+const {
+  values: options,
+  share,
+  save,
+} = measurement('faults', {
+  count: { type: 'string', default: '40' },
+  library: { type: 'string' },
+  seed: { type: 'string', default: '1' },
+  jobs: { type: 'string', default: '3' },
+  misses: { type: 'boolean', default: false },
+  keep: { type: 'boolean', default: false },
 });
-const TIMEOUT = 30_000;
-prepare();
+/** A program may use so much CPU time: a limit that does not depend on what else the computer does. */
+const CPU_SECONDS = 60;
+/** For a program that waits for something that never comes. */
+const TIMEOUT = 300_000;
+/** The faults of a library are dealt out to hands, and so many are judged in each. */
+const PER_HAND = 5;
+prepare(libraries.filter(({ faults }) => faults !== false));
 
 const listFiles = (path) =>
   statSync(path).isFile()
@@ -39,15 +48,16 @@ const listFiles = (path) =>
         .flatMap((name) => listFiles(join(path, name)))
         .filter((name) => name.endsWith('.js'));
 
-function run(command, args, cwd, timeout = TIMEOUT, env = process.env) {
+function run(command, args, cwd, limit = CPU_SECONDS, env = process.env) {
   return new Promise((done) => {
-    const child = spawn(command, args, { cwd, env, stdio: ['ignore', 'pipe', 'ignore'] });
+    const limited = ['-c', `ulimit -t ${limit}; exec "$@"`, 'bash', command, ...args];
+    const child = spawn('bash', limited, { cwd, env, stdio: ['ignore', 'pipe', 'ignore'] });
     let output = '';
     child.stdout.setEncoding('utf8').on('data', (text) => (output += text));
-    const timer = setTimeout(() => child.kill('SIGKILL'), timeout);
+    const timer = setTimeout(() => child.kill('SIGKILL'), TIMEOUT);
     child.on('close', (code, signal) => {
       clearTimeout(timer);
-      done({ code, output, hung: signal === 'SIGKILL' });
+      done({ code, output, hung: signal === 'SIGKILL' || signal === 'SIGXCPU' });
     });
   });
 }
@@ -141,7 +151,7 @@ async function tryFault(job, position, { library, path, source, fault }) {
     const record = (title) => {
       rmSync(traces, { recursive: true, force: true });
       mkdirSync(traces);
-      return run(process.execPath, testCommand(library, { bail: true, tests, title }), cwd, TIMEOUT, env);
+      return run(process.execPath, testCommand(library, { bail: true, tests, title }), cwd, CPU_SECONDS, env);
     };
     let recorded = await record(failure.title);
     // A few tests only fail after the ones before them.
@@ -156,7 +166,12 @@ async function tryFault(job, position, { library, path, source, fault }) {
     }
     const heap = '--max-old-space-size=8000';
     const script = join(project, 'bench/faults/judge.mjs');
-    const judge = await run(process.execPath, [heap, script, traces, file, lines.join()], cwd, 4 * TIMEOUT);
+    const judge = await run(
+      process.execPath,
+      [heap, script, traces, file, lines.join()],
+      cwd,
+      10 * CPU_SECONDS,
+    );
     const answer = judge.code === 0 ? JSON.parse(judge.output) : { failure: false, broken: true };
     const stack = lines.some((line) => failure.stack.includes(`${path}:${line}:`));
     return { outcome: 'judged', ...answer, stack, test: failure.title, traces, file, lines };
@@ -188,81 +203,78 @@ for (const library of libraries.filter(
     const pool = pools[i % pools.length];
     if (pool.length) chosen.push(...pool.splice(Math.floor(next() * pool.length), 1));
   }
-  queue.push({ library, chosen, results: [], judged: 0, position: 0 });
+  const hands = Math.ceil(wanted / PER_HAND);
+  for (let hand = 0; hand < hands; hand++) {
+    const own = chosen
+      .map((entry, position) => ({ ...entry, position }))
+      .filter((_, i) => i % hands === hand);
+    queue.push({ entries: own, wanted: Math.min(PER_HAND, wanted - hand * PER_HAND) });
+  }
 }
+const open = share(queue);
+const results = [];
 
+/** One hand after the other, so that the seed alone decides which faults are judged, and not the time that each takes. */
 async function work(job) {
-  for (;;) {
-    const state = queue.find((q) => q.position < q.chosen.length && q.judged < wanted);
-    if (!state) return;
-    const position = state.position++;
-    const entry = state.chosen[position];
-    const result = await tryFault(job, position, entry);
-    if (result.outcome === 'judged') state.judged++;
-    state.results[position] = { ...entry, ...result };
+  for (let hand = open.shift(); hand; hand = open.shift()) {
+    let judged = 0;
+    for (const entry of hand.entries) {
+      if (judged === hand.wanted) break;
+      const result = await tryFault(job, entry.position, entry);
+      if (result.outcome === 'judged') judged++;
+      results.push({ ...entry, ...result });
+    }
   }
 }
 await Promise.all(Array.from({ length: Number(options.jobs) }, (_, job) => work(job)));
 
-// Workers overshoot by a few; which ones depends on timing, so only the first ones in order count.
-const judged = queue.flatMap((q) => q.results.filter((r) => r?.outcome === 'judged').slice(0, wanted));
-const percent = (list, test) =>
-  `${((100 * list.filter(test).length) / Math.max(1, list.length)).toFixed(1)} %`;
-const median = (numbers) => [...numbers].sort((a, b) => a - b)[Math.floor(numbers.length / 2)] ?? 0;
-const row = (name, list) =>
+const report = results
+  .sort((x, y) =>
+    x.library === y.library ? x.position - y.position : x.library.name < y.library.name ? -1 : 1,
+  )
+  .map(({ library, path, source, fault, traces, file, lines, ...result }) => ({
+    library: library.name,
+    place: `${path}:${lineOf(source, fault.at)}`,
+    kind: fault.kind,
+    before: source.slice(fault.start, fault.end),
+    after: fault.text,
+    ...result,
+  }));
+save({ count: wanted, seed: Number(options.seed), library: options.library ?? null }, report);
+writeFileSync(join(cache, 'faults-result.json'), JSON.stringify(report, null, 1));
+
+const judged = report.filter(({ outcome }) => outcome === 'judged');
+const row = (name, list) => {
+  const { all, full, short, stack, rows, slice, executed } = figures(list);
+  const shares = [full, short, stack].map((share) => `${share.toFixed(1)} %`.padStart(9));
   console.log(
     [
       name.padEnd(18),
-      String(list.length).padStart(6),
-      percent(list, (r) => r.full).padStart(9),
-      percent(list, (r) => r.short).padStart(9),
-      percent(list, (r) => r.stack).padStart(9),
-      String(median(list.map((r) => r.rows))).padStart(8),
-      String(median(list.map((r) => r.slice))).padStart(8),
-      String(median(list.map((r) => r.executed))).padStart(9),
+      String(all).padStart(6),
+      ...shares,
+      String(rows).padStart(8),
+      String(slice).padStart(8),
+      String(executed).padStart(9),
     ].join(''),
   );
+};
 console.log('                               faulty line is in the        median number of lines');
 console.log('                  faults full slice   answer    stack  answer   slice  executed');
-for (const q of queue)
-  row(
-    q.library.name,
-    judged.filter((r) => r.library === q.library),
-  );
-console.log();
-for (const kind of [...new Set(judged.map((r) => r.fault.kind))].sort()) {
-  row(
-    kind,
-    judged.filter((r) => r.fault.kind === kind),
-  );
+for (const key of ['library', 'kind']) {
+  for (const [name, list] of [...Map.groupBy(judged, (r) => r[key])].sort()) row(name, list);
+  console.log();
 }
-console.log();
 row('all', judged);
-const others = queue.flatMap((q) => q.results).filter((r) => r && r.outcome !== 'judged');
-const counts = Map.groupBy(others, (r) => r.outcome);
+const others = report.filter(({ outcome }) => outcome !== 'judged');
+const counts = Map.groupBy(others, ({ outcome }) => outcome);
 console.log(`\nnot judged: ${[...counts].map(([name, list]) => `${list.length} ${name}`).join(', ')}`);
-for (const { outcome, library, path, source, fault } of others) {
-  if (outcome !== 'hung when recorded') continue;
-  const change = `${source.slice(fault.start, fault.end)} → ${fault.text}`;
-  console.log(`${outcome}: ${library.name} ${path}:${lineOf(source, fault.at)}: ${change}`);
-}
-const seconds = judged.map((r) => r.seconds ?? 0);
+for (const { outcome, library, place, before, after } of others)
+  if (outcome === 'hung when recorded') console.log(`${outcome}: ${library} ${place}: ${before} → ${after}`);
 console.log(
-  `one answer with its full slice: median ${median(seconds).toFixed(1)} s of CPU time; seed ${options.seed}`,
+  `one answer with its full slice: median ${figures(judged).seconds.toFixed(1)} s of CPU time; seed ${options.seed}`,
 );
-
-const report = judged.map(({ library, path, source, fault, ...result }) => ({
-  library: library.name,
-  place: `${path}:${lineOf(source, fault.at)}`,
-  kind: fault.kind,
-  start: fault.start,
-  before: source.slice(fault.start, fault.end),
-  after: fault.text,
-  ...result,
-}));
-writeFileSync(join(cache, 'faults-result.json'), JSON.stringify(report, null, 1));
 if (options.misses) {
-  for (const r of report.filter((r) => !r.full)) {
+  for (const r of judged.filter((r) => !r.full)) {
     console.log(`${r.library} ${r.place} ${r.kind}: ${r.before.slice(0, 60)} → ${r.after.slice(0, 60)}`);
     console.log(`    ${r.test}: ${r.message ?? 'no failure was recorded'}`);
   }

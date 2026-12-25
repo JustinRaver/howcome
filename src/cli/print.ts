@@ -98,9 +98,9 @@ export class Printer {
   }
 
   values(list: ValueList): void {
-    const width = Math.max(...list.values.map((v) => String(v.event).length), 1) + 1;
+    const width = longest(list.values, (v) => String(v.event)) + 1;
     const isLabelled = list.values.some(({ expression }) => !list.question.endsWith(` ${expression}`));
-    const label = isLabelled ? Math.max(...list.values.map(({ expression }) => expression.length)) + 2 : 0;
+    const label = isLabelled ? longest(list.values, (v) => v.expression) + 2 : 0;
     const lines = list.values.map(({ event, expression, value }) => {
       const id = this.style('dim', (event ? `#${event}` : '').padEnd(width));
       return `${id}  ${isLabelled ? this.style('cyan', expression.padEnd(label)) : ''}${value}`;
@@ -115,6 +115,10 @@ export class Printer {
     this.stream.write(`${text}\n`);
   }
 }
+
+/** The length of the longest text; there can be more items than a call can have arguments. */
+const longest = <T>(items: T[], textOf: (item: T) => string): number =>
+  items.reduce((most, item) => Math.max(most, textOf(item).length), 0);
 
 /** The answer comes first and the cause last, but messages of test libraries can fill a screen. */
 function limitLines(text: string): string {

@@ -1,11 +1,13 @@
 // Runs the test suites of real packages with and without howcome and compares the result of every single test.
-// usage: node bench/packages/run.mjs [package]
-import { spawnSync } from 'node:child_process';
+// usage: node bench/packages/run.mjs [package] [--part 1/9] [--json file]
 import { join } from 'node:path';
 import { folder, howcome, libraries, prepare, testCommand } from '../libraries.mjs';
+import { measurement, timed } from '../parts.mjs';
 
-prepare();
-const wanted = process.argv[2];
+const { positionals, share, save } = measurement('packages');
+const [wanted = null] = positionals;
+const own = share(libraries.filter(({ name }) => !wanted || name === wanted));
+prepare(own);
 
 /** Test title → whether it passed. */
 function results(library, output) {
@@ -26,25 +28,26 @@ function run(library, recorded) {
     ...(recorded ? [howcome, '--quiet', 'node'] : []),
     ...testCommand(library),
   ];
-  const { stdout, stderr } = spawnSync('/usr/bin/time', ['-p', ...command], {
-    cwd: join(folder, library.name),
-    encoding: 'utf8',
-    maxBuffer: 1 << 30,
-    timeout: 600_000,
-  });
-  const [, user, system] = /user +([\d.]+)\nsys +([\d.]+)\s*$/.exec(stderr) ?? [];
-  return { tests: results(library, stdout), seconds: Number(user) + Number(system) };
+  const { stdout, seconds } = timed(command, { cwd: join(folder, library.name), timeout: 1_800_000 });
+  return { tests: results(library, stdout), seconds };
 }
 
+const found = {};
 let total = 0;
 let different = 0;
-for (const library of libraries.filter((l) => !wanted || l.name === wanted)) {
+for (const library of own) {
   const plain = run(library, false);
   const recorded = run(library, true);
   const changed = [...plain.tests].filter(([title, passed]) => recorded.tests.get(title) !== passed);
   total += plain.tests.size;
   different += changed.length;
   const passed = [...plain.tests.values()].filter(Boolean).length;
+  found[library.name] = {
+    tests: plain.tests.size,
+    passed,
+    changed: changed.map(([title, before]) => ({ title, before })),
+    seconds: [plain.seconds, recorded.seconds],
+  };
   const time = `${plain.seconds.toFixed(1)} s → ${recorded.seconds.toFixed(1)} s`;
   console.log(
     `${library.name.padEnd(10)} ${passed} of ${plain.tests.size} pass without howcome, ${changed.length} differ with it (CPU time ${time})`,
@@ -53,4 +56,5 @@ for (const library of libraries.filter((l) => !wanted || l.name === wanted)) {
     console.log(`  ${passedBefore ? 'fails or is missing now' : 'passes now'}: ${title}`);
   }
 }
+save({ wanted }, found);
 console.log(`${total} tests, ${different} with another result`);

@@ -3,11 +3,13 @@ import type { Node } from '../instrument/scope.js';
 import { SiteKind } from '../instrument/sites.js';
 import type { TraceFile } from '../trace/format.js';
 import { EventKind, Tag, ThrowWay } from '../trace/kinds.js';
+import { engineOffset, type EngineReasons } from './engine.js';
 import { type Cause, type Explainer, inOrder, lineOf } from './explain.js';
-import { type Fact, say } from './facts.js';
+import { type Fact, say, SKIPPED_THROW } from './facts.js';
 import { oneLine, shorten } from './format.js';
 import type { EdgeKind, Graph } from './graph.js';
 import type { Notes, Stated } from './notes.js';
+import { Rounds } from './rounds.js';
 import { Strands } from './strands.js';
 import { Updates } from './updates.js';
 
@@ -48,15 +50,18 @@ const NOTHING: Fact = { kind: 'nothing' };
 export class RowBuilder {
   private readonly strands: Strands;
   private readonly updates: Updates;
+  private readonly rounds: Rounds;
 
   constructor(
     private readonly graph: Graph,
     private readonly notes: Notes,
     private readonly explainer: Explainer,
+    private readonly engineReasons: EngineReasons,
     private readonly root = process.cwd(),
   ) {
     this.strands = new Strands(graph);
     this.updates = new Updates(graph);
+    this.rounds = new Rounds(graph, notes);
   }
 
   /** The answer for a question about some events, with at most `most` source lines. */
@@ -268,13 +273,19 @@ export class RowBuilder {
   }
 
   private factOf(cause: Cause): Fact {
-    const { id, edge } = cause;
+    const { id, edge, parent } = cause;
+    const { declaration } = this.engineReasons.of(parent?.id ?? 0);
+    if (declaration?.site === id) return declaration.fact;
     const root = this.rootFact(cause);
     if (id < 0 || edge?.mode !== 'run') return root ?? this.notes.fact(id);
     if (this.graph.trace.kind(id) === EventKind.Call) return this.notes.startFact(id);
     const fact = root ?? this.notes.fact(id);
     if (edge.kind !== 'omission') return fact;
-    return { kind: 'skipped', decision: fact, what: edge.skips ?? null };
+    const { skips } = edge;
+    if (skips === undefined || skips === SKIPPED_THROW)
+      return { kind: 'skipped', decision: fact, what: skips ?? null, isAgain: false };
+    const isAgain = this.rounds.changed(id, skips, parent?.id ?? 0);
+    return { kind: 'skipped', decision: fact, what: isAgain === null ? null : skips, isAgain: !!isAgain };
   }
 
   /** For an exception, the first row names the value that broke the operation. */
@@ -282,6 +293,8 @@ export class RowBuilder {
     const { id, edge } = cause;
     const { trace } = this.graph;
     if (id < 0 || trace.kind(id) !== EventKind.Throw || this.graph.isOverflow(id)) return null;
+    if (engineOffset(trace, id) !== null)
+      return this.engineReasons.of(id).fact ?? (edge ? this.notes.fact(id) : NOTHING);
     const call = trace.b(id);
     if (call) {
       if (!trace.has(call)) return null;

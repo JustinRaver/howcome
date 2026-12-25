@@ -11,12 +11,13 @@ const HOOKS_SCRIPT = 'node:internal/modules/customization_hooks';
 
 /**
  * Leaves the frames of the recorder out of stack traces. Node itself restores the positions of the original files
- * with the source maps that the loader adds. `onRead` gets every error whose stack is read for the first time.
+ * with the source maps that the loader adds. `onRead` gets every error whose stack is read for the first time,
+ * with all of its frames.
  */
 export function hideRecorderFrames(
   recorderFolder: string,
   isTranslated: (name: string) => boolean,
-  onRead: (error: unknown) => void,
+  onRead: (error: unknown, trace: NodeJS.CallSite[]) => void,
   /** Whether the program has hooks of its own, whose frames belong in its traces. */
   hasHooks: () => boolean,
 ): void {
@@ -24,7 +25,7 @@ export function hideRecorderFrames(
   const standard = holder.prepareStackTrace;
   if (Error.stackTraceLimit === FRAMES) Error.stackTraceLimit = RECORDED_FRAMES;
   holder.prepareStackTrace = function ErrorPrepareStackTrace(error, trace) {
-    onRead(error);
+    onRead(error, trace);
     const own = trace.filter((frame) => {
       const name = frame.getScriptNameOrSourceURL();
       if (name === HOOKS_SCRIPT && !hasHooks()) return false;

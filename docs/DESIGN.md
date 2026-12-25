@@ -47,6 +47,11 @@ that went in.
 **Decisions.** Every branch, loop round, case and call is an event as well, and each function keeps the number of its
 current decision. Every event stores the decision under which it ran. This is what answers "why did this line run".
 
+**Errors of the engine.** `foo is not defined` or `Assignment to constant variable.` is thrown between two calls of the
+recorder. When the recorder sees such an error for the first time, the innermost frame of its stack trace tells the place,
+and `src/hooks/engine-errors.ts` writes the missing event. The call that the error ended has to fit to the whole stack.
+When several do, as for tests that a runner started in a loop and reported later, the answer does not name one.
+
 **Storage.** An event is a row in a few typed arrays: kind and site, decision, three operands, and the value. Lists of
 operands, strings and object ids live in pools next to them. When the limit (`--events`, 16 million by default) is
 reached, the oldest events are overwritten, and answers say so.
@@ -158,6 +163,33 @@ Where a program can notice the recorder:
 - When a program dies of an error from inside a builtin, such as `JSON.parse`, the lines in front of the error show the
   call in the program instead of a place inside Node. `bench/behaviour` compares random programs in these points.
 - The cases of test262 below.
+
+## In the browser
+
+`npm run web` writes `dist/howcome-web.mjs`, one file that records and answers in a module worker. The recorder, the trace
+and the answers are the same code as in Node. Replaced are the parts that need something of Node (`src/web`):
+
+| In Node                                 | In the browser                                                                            |
+| --------------------------------------- | ----------------------------------------------------------------------------------------- |
+| Hooks load and instrument the files     | One program, given as text, is instrumented and run as a module.                          |
+| `util.inspect` and `util.format`        | `src/web/inspect.ts` with the rules of Node 26. `test/inspect.test.mjs` compares the two. |
+| `util.types`                            | The builtins themselves are asked, for example the getter of `Map.prototype.size`.        |
+| The engine tells the state of a promise | `Promise.prototype.then` notes it once the promise is used.                               |
+| `prepareStackTrace` and the source maps | The text of the stack is read, and the places are written as `program.js:line:column`.    |
+| The trace is a file                     | The trace stays in memory.                                                                |
+
+What a program can notice there that is not so in Node:
+
+- There is no `process`, `require`, `Buffer` or `setImmediate`, and it cannot import packages. Timers are numbers.
+- Stack traces have no frames of Node. Firefox and Safari write some messages of the engine in their own words, and only
+  in Chrome does an answer say that a recursion was too deep.
+- `log`, `info`, `debug`, `warn` and `error` are recorded. `console.table`, `dir`, `group`, `count`, `assert` and `trace`
+  are not.
+- Printed values differ in a few cases: a promise of an `async` function that threw is shown as pending until something
+  uses it, the iterators of maps and sets show no entries, a `SharedArrayBuffer` shows no bytes, a map whose prototype
+  was set to `null` is shown as an object, and `%o` prints like `%O`, without the hidden properties. The options
+  `colors`, `sorted` and `showHidden` are ignored.
+- A top-level `await` that never settles never ends. Node notices that nothing is left to do, and stops with exit code 13.
 
 ## What changes in test262
 

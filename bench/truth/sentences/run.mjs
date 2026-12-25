@@ -1,13 +1,14 @@
 // Checks the sentences of answers about generated programs against a plain run of the same programs.
 // usage: node bench/truth/sentences/run.mjs [first seed] [number of programs] [events to keep, in millions]
+//        [--part 1/10] [--json file]
 import { rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { addCounts, batches, measurement } from '../../parts.mjs';
 import { checkSentences } from './check.mjs';
 
-const first = Number(process.argv[2] ?? 1);
-const count = Number(process.argv[3] ?? 500);
-const events = process.argv[4] ? Number(process.argv[4]) : null;
+const { positionals, share, save } = measurement('sentences');
+const [first = 1, count = 500, events = null] = positionals.map(Number);
 // When old events are dropped, only the last programs of a batch are left.
 const BATCH = events ? 2 : 25;
 const SHOWN = 20;
@@ -15,11 +16,10 @@ const SHOWN = 20;
 const folder = join(tmpdir(), `howcome-sentences-${process.pid}`);
 const total = { sentences: {}, unchecked: {}, steps: 0, updates: 0, wrong: [] };
 let dropped = 0;
-for (let seed = first; seed < first + count; seed += BATCH) {
-  const seeds = Array.from({ length: Math.min(BATCH, first + count - seed) }, (_, i) => seed + i);
+const own = share(batches(first, count, BATCH));
+for (const seeds of own) {
   const found = checkSentences(folder, seeds, events);
-  for (const part of ['sentences', 'unchecked'])
-    for (const [kind, n] of Object.entries(found[part])) total[part][kind] = (total[part][kind] ?? 0) + n;
+  for (const part of ['sentences', 'unchecked']) addCounts(total[part], found[part]);
   total.steps += found.steps;
   total.updates += found.updates;
   total.wrong.push(...found.wrong);
@@ -35,13 +35,15 @@ const listed = (counts) =>
     .map(([kind, n]) => `${kind} ${n}`)
     .join(', ');
 const sum = (counts) => Object.values(counts).reduce((x, y) => x + y, 0);
+const programs = own.flat().length;
+save({ first, count, events }, { programs, dropped, ...total });
 console.log(`checked:   ${listed(total.sentences)}`);
 console.log(
   `also:      ${total.steps} steps name an earlier one, ${total.updates} assignments tell whether an update was lost`,
 );
 console.log(`unchecked: ${listed(total.unchecked)}`);
 console.log(
-  `${count} programs from seed ${first}${events ? `, old events dropped in ${dropped} batches` : ''}: ` +
+  `${programs} programs from seed ${first}${events ? `, old events dropped in ${dropped} batches` : ''}: ` +
     `${sum(total.sentences)} sentences checked, ${total.wrong.length} wrong; ${sum(total.unchecked)} without a reference`,
 );
 process.exitCode = total.wrong.length ? 1 : 0;

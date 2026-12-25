@@ -17,6 +17,7 @@ export class Run {
   private readonly lost: Set<string>;
   private readonly remarks: string[] = [];
   private readonly failed: boolean;
+  private readonly exitCode: number | null;
   /** Only this process answers questions about lines, counted from 1. */
   process: number | null = null;
 
@@ -37,6 +38,7 @@ export class Run {
     }
     if (traces.length === 0)
       throw new NoAnswer(`Nothing is recorded here yet. Run your program with: ${self} <command>`);
+    this.exitCode = result?.exitCode ?? null;
     this.failed = result === null || result.exitCode !== 0;
     if (skipped) {
       const about = result ? ` This is about the run before: ${result.command.join(' ')}` : '';
@@ -215,6 +217,21 @@ export class Run {
     return chosen.toSorted((x, y) => Number(x.failure.event === 0) - Number(y.failure.event === 0));
   }
 
+  /** What is known about a run in which no error came out of the program, and the next question to ask. */
+  private withoutError(): string {
+    const { exitCode, self } = this;
+    if (!exitCode) return `The last run has no recorded failure. Ask about a line: ${self} why file:line`;
+    const start = `The program ended with code ${exitCode}, but howcome saw no error that came out of it`;
+    for (const investigation of this.all) {
+      const ending = investigation.ending();
+      if (!ending) continue;
+      const { error, place } = ending;
+      const reason = error ? `The last one that it caught was ${error}` : 'It called process.exit';
+      return `${start}. ${reason}. To see why: ${self} why ${place}`;
+    }
+    return `${start}. Ask about a line: ${self} why file:line`;
+  }
+
   failure(wanted: number): Answer {
     const failures = this.failures();
     const chosen = failures[wanted - 1];
@@ -226,7 +243,7 @@ export class Run {
       throw new NoAnswer(
         failures.length
           ? `The last run had only ${counted(failures.length, 'failure')}.`
-          : `The last run has no recorded failure. Ask about a line: ${this.self} why file:line`,
+          : this.withoutError(),
       );
     }
     const answer = chosen.investigation.failure(chosen.failure);

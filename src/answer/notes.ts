@@ -9,6 +9,7 @@ import {
   Tag,
   ThrowWay,
 } from '../trace/kinds.js';
+import { engineOffset } from './engine.js';
 import {
   type BranchKind,
   type ChangeCause,
@@ -81,6 +82,13 @@ export class Notes {
   /** What happened at an event in words, or an empty text when the source line says it all. */
   note(id: number): string {
     return say(this.fact(id));
+  }
+
+  /** The words of a fact that an answer states outside of its rows. */
+  told(event: number, fact: Fact): string {
+    const note = say(fact);
+    this.onFact?.({ event, parent: 0, fact, note });
+    return note;
   }
 
   /** What happened at an event. */
@@ -472,7 +480,63 @@ export class Notes {
     if (this.graph.isCallback(id) && !isOpen)
       return { kind: 'gave', name: 'the function', value, args: this.givenTo(id) };
     const isNew = (trace.list(trace.c(id), 0) & CallFlag.Construct) !== 0;
-    return { kind: 'called', text: this.callText(id), value, isNew, outcome: isOpen ? 'open' : 'returned' };
+    const outcome = !isOpen ? 'returned' : this.isLeftByError(id) ? 'threw' : 'open';
+    return { kind: 'called', text: this.callText(id), value, isNew, outcome };
+  }
+
+  private leftByError: Set<number> | null = null;
+  /** Whether an error came out of a call of a recorded function, instead of a result. */
+  private isLeftByError(id: number): boolean {
+    this.leftByError ??= this.callsLeftByErrors();
+    return this.leftByError.has(id);
+  }
+
+  /** The calls around every `throw`, up to the function that caught the error. */
+  private callsLeftByErrors(): Set<number> {
+    const { trace } = this.graph;
+    const catching = new Map<number, number>();
+    for (let id = trace.first; id < trace.end; id++)
+      if (trace.kind(id) === EventKind.Catch && !catching.has(trace.a(id)))
+        catching.set(trace.a(id), this.functionOf(id));
+    const left = new Set<number>();
+    for (let id = trace.first; id < trace.end; id++) {
+      if (trace.kind(id) !== EventKind.Throw) continue;
+      const way = trace.c(id);
+      if (way === ThrowWay.Rejected || way === ThrowWay.Rejects) continue;
+      const end = catching.get(id) ?? 0;
+      const from = trace.b(id) || trace.decision(id);
+      // A class without `new`: its call was recorded before the engine refused it.
+      const refused = engineOffset(trace, id) === null ? 0 : this.openCallBefore(id);
+      if (refused && !left.has(refused)) left.add(refused);
+      // A call ends only once, so what is around one that is known already is known, too.
+      for (let at = from; at !== end && trace.has(at) && !left.has(at); at = trace.decision(at)) {
+        const kind = trace.kind(at);
+        if (kind !== EventKind.Call && kind !== EventKind.NativeCall) continue;
+        // Asynchronous functions have returned a promise, and other code may have dealt with the error.
+        if (trace.value(at)?.tag !== Tag.Open) break;
+        left.add(at);
+      }
+    }
+    return left;
+  }
+
+  /** The last call at the place of an event in the same function, when it did not return. */
+  private openCallBefore(id: number): number {
+    const { trace } = this.graph;
+    const around = this.functionOf(id);
+    const call = this.graph
+      .eventsAt(trace.siteId(id))
+      .findLast((at) => at < id && trace.kind(at) === EventKind.Call && this.functionOf(at) === around);
+    return call !== undefined && trace.value(call)?.tag === Tag.Open ? call : 0;
+  }
+
+  /** The call or entry of the function in which an event happened; 0 at the top of a file. */
+  private functionOf(id: number): number {
+    const { trace } = this.graph;
+    let at = trace.decision(id);
+    while (trace.has(at) && trace.kind(at) !== EventKind.Call && trace.kind(at) !== EventKind.Entry)
+      at = trace.decision(at);
+    return trace.has(at) ? at : 0;
   }
 
   private nativeCallFact(id: number, value: string): Fact {

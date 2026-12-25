@@ -103,14 +103,14 @@ const npmInstall = (cwd, ...packages) =>
     { cwd, stdio: 'inherit' },
   );
 
-/** Downloads what is missing. Install scripts never run. */
-export function prepare() {
+/** Downloads what is missing for some packages. Install scripts never run. */
+export function prepare(wanted = libraries) {
   mkdirSync(folder, { recursive: true });
   if (!existsSync(mocha)) {
     writeFileSync(join(folder, 'package.json'), '{"private":true}');
     npmInstall(folder, ...TOOLS);
   }
-  for (const { name, repository, tag, install } of libraries) {
+  for (const { name, repository, tag, install } of wanted) {
     const target = join(folder, name);
     if (existsSync(target)) continue;
     const url = `https://github.com/${repository}.git`;

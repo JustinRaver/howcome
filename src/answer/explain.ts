@@ -2,6 +2,7 @@ import { SiteKind } from '../instrument/sites.js';
 import type { TraceFile } from '../trace/format.js';
 import { EventKind, ObjectKind, Tag } from '../trace/kinds.js';
 import type { EncodedValue } from '../trace/read.js';
+import { engineOffset, type EngineReasons } from './engine.js';
 import { difference, type Focus, partsOf } from './focus.js';
 import { nearest } from './format.js';
 import type { Edge, Graph } from './graph.js';
@@ -83,6 +84,7 @@ export class Explainer {
   constructor(
     private readonly graph: Graph,
     private readonly notes: Notes,
+    private readonly engineReasons: EngineReasons,
   ) {}
 
   /** The place of an event in the source, as the programmer wrote it; null for code that is not in the source. */
@@ -92,6 +94,8 @@ export class Explainer {
     const file = trace.fileOfSite(siteId);
     const site = trace.site(siteId);
     if (!file || !site) return null;
+    const thrownAt = engineOffset(trace, id);
+    if (thrownAt !== null) return this.placeAt(file, thrownAt);
     const node = this.graph.node(id);
     let offset = site[1];
     // In a chain over several lines, the name of the method tells better where the call is.
@@ -102,7 +106,11 @@ export class Explainer {
       offset = node.left.type === 'LogicalExpression' ? node.left.right.start : node.left.start;
     else if (node?.type === 'BinaryExpression' || node?.type === 'LogicalExpression')
       offset = node.right.start;
-    const place = trace.placeAt(file, offset);
+    return this.placeAt(file, offset);
+  }
+
+  private placeAt(file: TraceFile, offset: number): ReturnType<Explainer['place']> {
+    const place = this.graph.trace.placeAt(file, offset);
     return place.line === 0 ? null : place;
   }
 
@@ -140,8 +148,10 @@ export class Explainer {
       isRepeated = false,
     ): void => {
       // Names of functions, classes and globals tell nothing about where a value came from.
-      if (id < 0 && !FIXED_VALUES.has(this.graph.trace.siteKind(id) ?? SiteKind.Module)) return;
-      const own = this.place(id);
+      const declaration = parent && this.declarationFor(parent, id);
+      if (id < 0 && !declaration && !FIXED_VALUES.has(this.graph.trace.siteKind(id) ?? SiteKind.Module))
+        return;
+      const own = declaration ? this.placeAt(declaration.file, declaration.offset) : this.place(id);
       const place = own ?? (parent && { file: parent.file, line: parent.line, column: parent.column });
       const isAdded = own === null;
       const isPassedOn = isAdded || (edge !== null && edge.mode !== 'run' && this.isPassedOn(id));
@@ -170,6 +180,12 @@ export class Explainer {
       for (const [edge, price] of this.priced(cause)) push(edge.to, edge, cause, cause.cost + price);
     }
     return result;
+  }
+
+  /** The declaration that an error of the engine is about, when that is what a cause stands for. */
+  private declarationFor(parent: Cause, id: number): { file: TraceFile; offset: number } | null {
+    const { declaration } = this.engineReasons.of(parent.id);
+    return declaration?.site === id ? { file: parent.file, offset: declaration.offset } : null;
   }
 
   /** Stands for a place in the source; a condition that went both ways counts as two. */
@@ -215,6 +231,8 @@ export class Explainer {
     const edges = this.differences(id) ?? graph.edges(id, mode);
     if (id <= 0) return edges;
     if (focus) this.narrow(id, edges, focus);
+    const { declaration } = this.engineReasons.of(id);
+    if (declaration) edges.push({ to: declaration.site, kind: 'operand', mode: 'value' });
     const omitted = (from: number, use: number): void => {
       edges.push(...this.graph.omissions.ofVariable(from, use));
     };

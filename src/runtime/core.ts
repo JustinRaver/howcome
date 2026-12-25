@@ -196,7 +196,7 @@ export class Core {
     if (typeof stack === 'string') replace('stack', withPart(stack, message, original));
   }
 
-  protected throws(
+  throws(
     site: number,
     decision: number,
     error: unknown,
@@ -231,9 +231,18 @@ export class Core {
     if (calls === FEWEST_CALLS) this.throws(log.siteOf(current), log.decisionOf(current), error, 0, current);
   }
 
-  /** The throw event of an error; 0 when it was thrown by something that is not recorded. */
-  thrownAt(error: unknown): number {
-    if (isObject(error)) return shadowOf(error)?.thrown ?? 0;
+  /** Set by the hooks: gives an error that the engine threw in recorded code its throw event. */
+  noteEngineError: (error: unknown, isFresh: boolean) => void = () => {};
+
+  /**
+   * The throw event of an error; 0 when it was thrown by something that is not recorded. `isFresh`: nothing else has
+   * run since then.
+   */
+  thrownAt(error: unknown, isFresh = false): number {
+    if (isObject(error)) {
+      if (!shadowOf(error)?.thrown) this.noteEngineError(error, isFresh);
+      return shadowOf(error)?.thrown ?? 0;
+    }
     for (let i = this.thrownPrimitives.length - 1; i >= 0; i--) {
       if (objectIs(this.thrownPrimitives[i]!.error, error)) return this.thrownPrimitives[i]!.id;
     }
@@ -252,6 +261,8 @@ export class Core {
 
   /** The error reached code that deals with it. */
   settleError(error: unknown): void {
+    // An error of the engine gets its event when it is seen for the first time, and must not escape after this.
+    this.thrownAt(error);
     forget(this.escaped, error);
     // A rejected promise looks at first as if the call that made it had dealt with the error.
     forget(this.swallowed, error);

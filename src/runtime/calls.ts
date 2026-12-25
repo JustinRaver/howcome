@@ -1,4 +1,4 @@
-import { namesLostCall, typeError, thrownBy } from './messages.js';
+import { namesLostCall, notAFunction, typeError, thrownBy } from './messages.js';
 import { types } from 'node:util';
 import { CallFlag, EventKind, type ThrowWay } from '../trace/kinds.js';
 import { restoreAssertMessage } from './assertions.js';
@@ -82,9 +82,12 @@ export class Calls extends Literals {
     const isConstruct = (flags & CallFlag.Construct) !== 0;
     if (typeof fn !== 'function' || (isConstruct && !this.canConstruct(fn)))
       this.notCallable(s, d, fo, isConstruct ? 'constructor' : 'function');
-    // The engine would name the code of the recorder.
-    const isNamed = (flags & CallFlag.Callback) === 0 || (flags & CallFlag.Element) !== 0;
-    if (namesLostCall && isNamed && isLostCall(fn, self, args)) this.notCallable(s, d, fo, 'function');
+    const lost = namesLostCall ? this.lostCall(fn, self, args) : null;
+    if (lost) {
+      // The engine would name the code of the recorder.
+      if ((flags & CallFlag.Callback) === 0) this.notCallable(s, d, fo, 'function');
+      this.refuse(s, d, fo, typeError(notAFunction(lost.value)));
+    }
     this.lookAt(self, args);
     const target = isConstruct ? this.constructorSite(fn as object) : this.siteOf(fn as object);
     if (target <= 0 && (flags & CallFlag.Callback) !== 0) {
@@ -173,6 +176,40 @@ export class Calls extends Literals {
   private notCallable(s: number, d: number, fo: number, what: 'function' | 'constructor'): never {
     const text = this.extraOf(s).t ?? '(intermediate value)';
     this.refuse(s, d, fo, typeError(`${text} is not a ${what}`));
+  }
+
+  /** What a call reaches through a borrowed `call`, `apply` or `Reflect.apply`, if that is not a function. */
+  private lostCall(fn: unknown, self: unknown, args: unknown[]): { value: unknown } | null {
+    if (!isUnwrapped(fn)) return null;
+    // Behind the end of an ordinary list a getter of the program could run.
+    args = listOf(args);
+    for (;;) {
+      let list: unknown;
+      if (fn === functionCall) {
+        if (typeof self !== 'function') return { value: self };
+        fn = self;
+        self = args[0];
+        list = listOf(args, 1);
+      } else if (fn === functionApply) {
+        if (typeof self !== 'function') return isNullish(args[1]) ? { value: self } : null;
+        fn = self;
+        self = args[0];
+        list = args[1];
+      } else if (fn === apply) {
+        fn = args[0];
+        self = args[1];
+        list = args[2];
+        if (typeof fn !== 'function' || !isObject(list)) return null;
+      } else {
+        const bound = shadowOf(fn as object)!.bound!;
+        fn = bound.fn;
+        self = bound.self;
+        list = joined(bound.args, args);
+      }
+      // Another function is called for certain, and its arguments do not matter.
+      if (!isUnwrapped(fn) || !this.canUnpack(list)) return null;
+      args = isNullish(list) ? new List() : listOf(list);
+    }
   }
 
   private refuse(s: number, d: number, fo: number, error: unknown): never {
@@ -407,7 +444,7 @@ export class Calls extends Literals {
     this.native = native;
     this.moved = 0;
     restoreAssertMessage(error, () => this.codeAt(frame.site));
-    if (this.thrownAt(error) <= frame.id) this.throws(frame.site, frame.decision, error, 0, frame.id);
+    if (this.thrownAt(error, true) <= frame.id) this.throws(frame.site, frame.decision, error, 0, frame.id);
   }
 
   private trustIn(shadow: Shadow, fn: object): Trust {
@@ -565,7 +602,7 @@ export class Calls extends Literals {
       return this.log.write(EventKind.Param, s, entry, this.setterOrigin, entry, position, value);
     }
     // An error that reaches a handler is dealt with.
-    const thrown = isObject(value) ? (shadowOf(value)?.thrown ?? 0) : 0;
+    const thrown = isObject(value) ? this.thrownAt(value) : 0;
     if (thrown) this.settleError(value);
     if (isObject(value) && !shadowOf(value)?.description) this.receive(value);
     return this.log.write(EventKind.ForeignParam, s, entry, entry, thrown, position, value);
@@ -637,8 +674,9 @@ export class Calls extends Literals {
     this.current = entry;
     this.pending = null;
     this.setterOrigin = 0;
+    const thrown = this.thrownAt(error, true);
     this.settleError(error);
-    return this.log.write(EventKind.Catch, s, d, this.thrownAt(error), 0, 0, error);
+    return this.log.write(EventKind.Catch, s, d, thrown, 0, 0, error);
   }
 
   // For models
@@ -687,12 +725,14 @@ function notePassed(value: unknown): void {
 const functionCall = Function.prototype.call;
 const functionApply = Function.prototype.apply;
 
-/** Whether `Function.prototype.call` itself gets something else than a function to call. */
-function isLostCall(fn: unknown, self: unknown, args: unknown[]): boolean {
-  if (fn === functionCall) return typeof self !== 'function';
-  if (fn === apply) return args[0] === functionCall && typeof args[1] !== 'function' && isObject(args[2]);
-  return fn === functionApply && self === functionCall && typeof args[0] !== 'function' && isObject(args[1]);
-}
+/** Whether a call of the function only calls another one. */
+const isUnwrapped = (fn: unknown): boolean =>
+  fn === functionCall ||
+  fn === functionApply ||
+  fn === apply ||
+  (typeof fn === 'function' && !!shadowOf(fn)?.bound);
+
+const isNullish = (value: unknown): value is null | undefined => value === null || value === undefined;
 const isArguments = (value: unknown): value is unknown[] => types.isArgumentsObject(value);
 const makesError = (fn: unknown): boolean =>
   fn === Error || getPrototypeOf(fn as object) === Error || fn === Error.captureStackTrace;

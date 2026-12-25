@@ -1,4 +1,5 @@
 import type { Node } from '../instrument/scope.js';
+import { engineOffset } from './engine.js';
 import { SiteKind } from '../instrument/sites.js';
 import type { TraceFile } from '../trace/format.js';
 import { AssignmentEffect, EventKind, Tag } from '../trace/kinds.js';
@@ -196,6 +197,7 @@ export class Places {
     const a = trace.a(id);
     switch (trace.kind(id)) {
       case EventKind.Throw:
+        if (engineOffset(trace, id) !== null) return [];
         // Only these name the operand and not a call.
         if (node.type !== 'MemberExpression' && node.type !== 'ThrowStatement') return [];
         break;

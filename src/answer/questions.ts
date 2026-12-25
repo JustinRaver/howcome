@@ -1,10 +1,12 @@
 import { resolve } from 'node:path';
 import type { Node } from '../instrument/scope.js';
-import type { Failure, TraceFile } from '../trace/format.js';
+import type { TraceFile } from '../trace/format.js';
 import { SiteKind } from '../instrument/sites.js';
 import type { LeftAlone } from '../instrument/index.js';
 import { CallFlag, EventKind, Tag } from '../trace/kinds.js';
 import type { Trace } from '../trace/read.js';
+import type { HiddenFailure } from '../hooks/failures.js';
+import { engineOffset, EngineReasons } from './engine.js';
 import { Explainer } from './explain.js';
 import { nearest, oneLine, shorten } from './format.js';
 import { Graph } from './graph.js';
@@ -38,6 +40,12 @@ export interface ValueList {
   remarks: string[];
 }
 
+/** Why nothing is known about the place of an error. */
+const unknownPlace = ({ isHidden }: HiddenFailure): string =>
+  isHidden
+    ? 'was thrown at a place that is not known, because the program has its own Error.prepareStackTrace.'
+    : 'was thrown by code that is not recorded, so its cause is unknown.';
+
 /** A question that cannot be answered from the trace, with the reason. */
 export class NoAnswer extends Error {}
 
@@ -62,8 +70,9 @@ export class Investigation {
   constructor(readonly trace: Trace) {
     this.graph = new Graph(trace);
     this.notes = new Notes(this.graph);
-    this.explainer = new Explainer(this.graph, this.notes);
-    this.rows = new RowBuilder(this.graph, this.notes, this.explainer);
+    const reasons = new EngineReasons(this.graph);
+    this.explainer = new Explainer(this.graph, this.notes, reasons);
+    this.rows = new RowBuilder(this.graph, this.notes, this.explainer, reasons);
   }
 
   private remarks(): string[] {
@@ -93,14 +102,14 @@ export class Investigation {
     return this.trace.header.firstEvent > 1 ? ' that were kept' : '';
   }
 
-  failure(failure: Failure): Answer {
+  failure(failure: HiddenFailure): Answer {
     const { event, name, message } = failure;
     const error = { name, message };
     const known = event !== 0 && this.trace.has(event);
     const steps = known ? this.rows.rows([event], this.lines) : [];
     const summary = known
       ? `${name || 'The thrown value'}: ${message}`
-      : `${name}: ${message} was thrown by code that is not recorded, so its cause is unknown.`;
+      : `${name}: ${message} ${unknownPlace(failure)}`;
     const remarks = this.remarks();
     if (failure.kind === 'swallowed' && !/^Assertion/.test(name))
       remarks.unshift(
@@ -117,6 +126,24 @@ export class Investigation {
     const steps = this.trace.has(event) ? this.rows.rows([event], this.lines) : [];
     const summary = `${signal} ended the program ${place}.`;
     return { question: 'why did it fail', summary, steps, remarks: this.remarks() };
+  }
+
+  /** For a program that failed without an error: where it caught the last one, or where it ended itself. */
+  ending(): { error: string | null; place: string } | null {
+    const { trace } = this;
+    let found = 0;
+    for (let id = trace.end - 1; id >= trace.first && !found; id--) {
+      const isExit = trace.kind(id) === EventKind.NativeCall && trace.extra(id).t === 'process.exit';
+      if (isExit || trace.kind(id) === EventKind.Catch) found = id;
+    }
+    // `process.exit` in a `catch` block: the error is the reason.
+    let reason = found;
+    while (trace.has(reason) && trace.kind(reason) !== EventKind.Catch) reason = trace.decision(reason);
+    if (trace.has(reason)) found = reason;
+    const place = found ? this.explainer.place(found) : null;
+    if (!place) return null;
+    const error = trace.kind(found) === EventKind.Catch ? this.notes.format.origin(found, found) : null;
+    return { error, place: `${this.rows.path(place.file)}:${place.line}` };
   }
 
   event(id: number): Answer {
@@ -217,7 +244,9 @@ export class Investigation {
       case 'AwaitExpression':
         return [[node.argument, a]];
       case 'ThrowStatement':
-        return trace.kind(id) === EventKind.Throw ? [[node.argument, a]] : [];
+        return trace.kind(id) === EventKind.Throw && engineOffset(trace, id) === null
+          ? [[node.argument, a]]
+          : [];
       case 'SwitchStatement':
         return trace.kind(id) === EventKind.Branch ? [[node.discriminant, a]] : [];
       case 'ReturnStatement':
@@ -330,16 +359,32 @@ export class Investigation {
       (x, y) => (!x || y.size > x.size ? y : x),
       null,
     );
-    const main = all.filter(({ id }) => STORING_KINDS.has(trace.kind(id)));
-    const site = main[0] ? trace.siteId(main[0].id) : best && trace.siteId(best.id);
-    const target = main[0] && this.targetOf(main[0].id, main[0].node);
+    const target = this.mainTarget(file, location);
     if (target) return this.occurrences(file, location, target);
-    const same = all.filter(({ id }) => trace.siteId(id) === site);
+    const site = best && trace.siteId(best.id);
+    // A call also has the events of what the builtin did there: what it changed, printed, and which callbacks it called.
+    const own = ranked.filter(({ id }) => trace.siteId(id) === site && !this.isCallbackOf(id));
+    // The condition of `a ? b : c` is not its value.
+    const results = own.filter(({ id }) => trace.kind(id) !== EventKind.Branch);
+    const same = results.length ? results : own;
     // What a method of `console` returned is of no interest next to what it printed.
-    const printed = same.filter(({ id }) => trace.kind(id) === EventKind.Print);
+    const printed = all.filter(({ id }) => trace.siteId(id) === site && trace.kind(id) === EventKind.Print);
     return (printed.length ? printed : same)
       .map(({ id }) => ({ id: this.graph.doneAt(id), origin: id }))
       .sort((x, y) => x.id - y.id);
+  }
+
+  /** The variable or property that a line is about when nobody asks for an expression; null when it stores nothing. */
+  private mainTarget(file: TraceFile, location: Location): string | null {
+    const { trace } = this;
+    const all = this.eventsOn(file, location).filter(({ id, node }) => !this.isSideEffect(id, node));
+    const stored = all.find(({ id }) => STORING_KINDS.has(trace.kind(id)));
+    if (stored) return this.targetOf(stored.id, stored.node);
+    // `n++` and the variable of a loop have no event of their own for what they store.
+    const [largest] = all.filter(({ id }) => VALUE_KINDS.has(trace.kind(id))).sort((x, y) => y.size - x.size);
+    return largest && !PARAMETERS.has(trace.kind(largest.id))
+      ? this.targetOf(largest.id, largest.node)
+      : null;
   }
 
   private valuesOf(file: TraceFile, { line }: Location, text: string): Had[] {
@@ -414,6 +459,7 @@ export class Investigation {
 
   at(file: TraceFile, location: Location, expression: string | null): Answer {
     const origins = this.occurrences(file, location, expression);
+    const asked = expression ?? this.mainTarget(file, location);
     const question = `why ${location.path}:${location.line}${expression ? ` ${expression}` : ''}`;
     if (origins.length === 0) {
       const ran = this.reach(file).at(location.line).kind === 'ran';
@@ -427,14 +473,26 @@ export class Investigation {
     }
     const { id, origin: last, isAttempt } = origins[origins.length - 1]!;
     if (isAttempt) return this.explained(question, this.notes.note(last), [last]);
-    const value = this.notes.format.origin(last, id);
-    const times = origins.length > 1 ? ` (the last of ${origins.length} values${this.keptText()})` : '';
-    const isReturn = !expression && last > 0 && this.trace.kind(last) === EventKind.Return;
-    const summary = isReturn
-      ? `the function returns ${value}${times}`
-      : `${expression ?? shorten(this.codeOf(last), 50)} is ${value}${times}`;
-    return this.explained(question, summary, [last]);
+    return this.explained(question, this.headline(last, id, asked, origins.length), [last]);
   }
+
+  private headline(origin: number, moment: number, expression: string | null, count: number): string {
+    const { trace, notes } = this;
+    const kind = expression === null && origin > 0 ? trace.kind(origin) : null;
+    // A call that threw or never ended has no value.
+    const isOpen = (kind === EventKind.Call || kind === EventKind.NativeCall) && !this.hasResult(origin);
+    if (isOpen) return notes.told(origin, notes.fact(origin));
+    const code = expression ?? shorten(this.codeOf(origin), 50);
+    const text =
+      kind === EventKind.Return
+        ? 'the function returns'
+        : `${code} ${kind === EventKind.Print ? 'prints' : 'is'}`;
+    const value = notes.format.origin(origin, moment);
+    const isKept = trace.header.firstEvent <= 1;
+    return notes.told(origin, { kind: 'headline', text, value, count, isKept });
+  }
+
+  private hasResult = (id: number): boolean => this.trace.value(id)?.tag !== Tag.Open;
 
   values(file: TraceFile, location: Location, expression: string | null, most: number): ValueList {
     const found = expression === null ? this.computed(file, location) : [];
@@ -569,6 +627,7 @@ const timesText = (times: number): string => (times > 1 ? ` (${times} times)` : 
 const STORING_KINDS = new Set<EventKind>([EventKind.Assign, EventKind.Write, EventKind.Attempt]);
 /** Assignments of variables; the others have the target there. */
 const IN_A = new Set<EventKind>([EventKind.Assign, EventKind.Pick, EventKind.Branch]);
+const PARAMETERS = new Set<EventKind>([EventKind.Param, EventKind.ForeignParam, EventKind.Catch]);
 const VALUE_KINDS = new Set<EventKind>([
   ...[EventKind.Assign, EventKind.Operation, EventKind.Read, EventKind.ReadComputed, EventKind.Write],
   ...[EventKind.Call, EventKind.NativeCall, EventKind.Return, EventKind.Param, EventKind.ForeignParam],

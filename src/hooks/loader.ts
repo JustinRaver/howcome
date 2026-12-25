@@ -6,7 +6,7 @@ import { NotRecordable, RECORDER_NAME } from '../instrument/index.js';
 import { LineIndex, type Mapping, originalPosition, sourceMap } from '../instrument/layout.js';
 import type { Recorder } from '../runtime/recorder.js';
 import type { TraceFile } from '../trace/format.js';
-import { addFile, codeAt } from './add-file.js';
+import { addFile, type Added, codeAt } from './add-file.js';
 import { exportHints } from './exports.js';
 import { fromTool, isTypeScript, type JavaScript, toJavaScript } from './source.js';
 
@@ -25,6 +25,8 @@ export class Loader {
   readonly notRecorded: { path: string; reason: string }[] = [];
   /** Called with the path of every file that is going to run. */
   onFile: (path: string) => void = () => {};
+  /** Called with every file that was rewritten, and the URL that it was loaded from. */
+  onAdded: (added: Added, url: string) => void = () => {};
   private readonly resolutions = new Map<string, string>();
   private readonly ownFolder = dirname(dirname(fileURLToPath(import.meta.url))) + sep;
 
@@ -128,6 +130,7 @@ export class Loader {
         lineOf,
       );
       this.files.push(added.file);
+      this.onAdded(added, url);
       // Node first tries files as CommonJS when nothing says that they are modules.
       const tried = this.notRecorded.findIndex((f) => f.path === path);
       if (tried >= 0) this.notRecorded.splice(tried, 1);
