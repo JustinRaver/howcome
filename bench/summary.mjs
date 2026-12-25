@@ -135,6 +135,7 @@ const SECTIONS = {
       `${number(total(parts, 'programs'))} random programs (${seeds(config)}, and ${config.deaths} that die), ` +
         `${number(total(parts, 'lines'))} lines of output: ${number(total(parts, 'different'))} print something else, ` +
         `${number(total(parts, 'words'))} quote the code in the message of a \`TypeError\` in other words, ` +
+        `${number(total(parts, 'places'))} die of an error from inside Node, for which howcome shows the line of the program, ` +
         `and ${number(total(parts, 'columns'))} name another column for an error.`,
     ];
   },

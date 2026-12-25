@@ -4,6 +4,7 @@ import { spawnSync } from 'node:child_process';
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import * as acorn from 'acorn';
 import { Run } from '../../../dist/answer/run.js';
 import { lastRun, readRecording } from '../../../dist/trace/folder.js';
 import { EventKind } from '../../../dist/trace/kinds.js';
@@ -55,7 +56,8 @@ class Matcher {
       const all = this.records.at[`${start}:${end} ${what}`];
       if (!all) continue;
       const position = this.positionOf(id, kind);
-      return position === null ? undefined : all.at(position);
+      const record = position === null ? undefined : all.at(position);
+      return record && { ...record, count: record.count ?? all.length };
     }
     return undefined;
   }
@@ -140,6 +142,18 @@ function claims(fact, id, matcher, stated) {
     case 'declared':
     case 'loads':
       return null;
+    case 'headline': {
+      if (!isThere || !('value' in record)) return null;
+      // A name can have more values on its line than this place gave.
+      const isName = /^[\w.]+ (is|returns)$/.test(fact.text);
+      return [
+        [fact.value, record.value],
+        [
+          fact.count,
+          trace.first > 1 ? fact.count : isName ? Math.max(fact.count, record.count) : record.count,
+        ],
+      ];
+    }
     case 'value':
       if (!isThere || kind === EventKind.Throw) return null;
       return [
@@ -506,6 +520,42 @@ function checkRaces({ trace, investigation, file }, seed, source, found) {
   });
 }
 
+/** The first sentence about a line that is only a call is about the result of this call, and not of a part of it. */
+function checkCalls({ trace, investigation, file, records }, seed, source, found) {
+  if (trace.first > 1) return;
+  for (const { type, start, end, expression } of statementsOf(
+    acorn.parse(source, { ecmaVersion: 'latest' }),
+  )) {
+    if (type !== 'ExpressionStatement' || expression.type !== 'CallExpression') continue;
+    const { line } = trace.placeAt(file, start);
+    const code = source.split('\n')[line - 1];
+    const calls = records.at[`${expression.start}:${expression.end} call`];
+    if (!calls || code.trim() !== source.slice(start, end)) continue;
+    const { value, outcome } = calls.at(-1);
+    if (outcome !== 'returned') continue;
+    const said = investigation.at(file, { path: file.path, line, column: null }, null).summary;
+    // What a callback on the line stores is a subject of its own.
+    if (/=>/.test(code) && /^[\w.]+ is /.test(said)) continue;
+    const times = calls.length > 1 ? ` (the last of ${calls.length} values)` : '';
+    const isPrint = /^console\./.test(code.trim());
+    found.sentences['headline of a call'] = (found.sentences['headline of a call'] ?? 0) + 1;
+    if (isPrint ? !/ prints "/.test(said) : !said.endsWith(` is ${value}${times}`))
+      found.wrong.push({ seed, line, code, note: 'the headline', said, truth: `is ${value}${times}` });
+  }
+}
+
+/** All statements of a program, also those in functions. */
+function statementsOf(node) {
+  const found = [];
+  const visit = (one) => {
+    if (!one || typeof one !== 'object') return;
+    if (/Statement$/.test(one.type)) found.push(one);
+    for (const child of Object.values(one)) if (child && typeof child === 'object') visit(child);
+  };
+  visit(node);
+  return found;
+}
+
 function withNoise(source, noise) {
   const lines = source.split('\n');
   // In front of a statement that begins a line, about in the middle.
@@ -554,6 +604,7 @@ function checkProgram(investigation, { seed, name, source }, records, found) {
   checkRaces(matcher, seed, source, found);
   notes.onFact = check;
   checkUpdates(matcher, ids, seed, source, found);
+  checkCalls(matcher, seed, source, found);
   for (const id of ids) if (trace.kind(id) === EventKind.Throw) rows.rows([id], 16);
   lines.forEach((_, i) => {
     if (isNoise(i + 1)) return;

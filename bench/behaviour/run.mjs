@@ -32,6 +32,7 @@ const both = (file) => [run(file), run(CLI, '--quiet', 'node', file)];
 let different = 0;
 let columns = 0;
 let words = 0;
+let places = 0;
 /** Leaves the line of a place and drops its column, and the marks under a line of source, which show columns too. */
 const withoutColumns = (text) => text.replace(/(?<=:\d+|\b\d+):\d+\b/g, '').replace(/^ *\^+$/gm, '^');
 let lines = 0;
@@ -40,6 +41,11 @@ const withoutWords = (text) =>
   withoutColumns(text)
     .replace(/^TypeError \| .* \| (?=TypeError )/gm, '')
     .replace(/^TypeError: .*$/gm, 'TypeError');
+/** What a program that dies shows in front of the error: a place and the code there. */
+const HEAD = /^(exit code \d+)\n([^]*?)\n(?=\w*Error\b)/;
+/** For an error that comes from inside Node, howcome shows the line of the program. */
+const isShownInside = (text) => /^\n*(node:|<anonymous_script>)/.test(HEAD.exec(text)?.[2] ?? '');
+const withoutHead = (text) => withoutWords(text).replace(HEAD, '$1\n');
 /** Prints the first lines that are not the same. */
 function compare(name, plain, recorded) {
   const [x, y] = [plain.split('\n'), recorded.split('\n')];
@@ -51,6 +57,7 @@ function compare(name, plain, recorded) {
     if (++words <= SHOWN) console.log(`${name}, other words:\n  without: ${x[at]}\n  with:    ${y[at]}`);
     return;
   }
+  if (isShownInside(plain) && withoutHead(plain) === withoutHead(recorded)) return void places++;
   if (++different > SHOWN) return;
   const at = x.findIndex((line, i) => withoutColumns(line) !== withoutColumns(y[i] ?? ''));
   console.log(`${name}, line ${at + 1} of the output\n  without: ${x[at]}\n  with:    ${y[at]}`);
@@ -83,8 +90,8 @@ for (const seed of dying) {
 }
 rmSync(folder, { recursive: true, force: true });
 const programs = own.flat().length + dying.length;
-save({ first, count, deaths }, { programs, lines, different, words, columns });
+save({ first, count, deaths }, { programs, lines, different, places, words, columns });
 console.log(
-  `${programs} programs from seed ${first}, ${lines} lines of output: ${different} with a difference, ${words} only in the words of a TypeError, ${columns} only in the column of an error`,
+  `${programs} programs from seed ${first}, ${lines} lines of output: ${different} with a difference, ${places} only in the place that is shown for an error from inside Node, ${words} only in the words of a TypeError, ${columns} only in the column of an error`,
 );
 process.exitCode = different ? 1 : 0;

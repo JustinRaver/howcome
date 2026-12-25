@@ -83,6 +83,13 @@ export class Notes {
     return say(this.fact(id));
   }
 
+  /** The words of a fact that an answer states outside of its rows. */
+  told(event: number, fact: Fact): string {
+    const note = say(fact);
+    this.onFact?.({ event, parent: 0, fact, note });
+    return note;
+  }
+
   /** What happened at an event. */
   fact(id: number): Fact {
     const { trace } = this.graph;

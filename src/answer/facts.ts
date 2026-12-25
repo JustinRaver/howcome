@@ -4,6 +4,8 @@
  */
 export type Fact =
   | { kind: 'nothing' }
+  /** The first sentence of an answer about a line: the last of the `count` values that an expression had there. */
+  | { kind: 'headline'; text: string; value: string; count: number; isKept: boolean }
   /** A variable, a parameter or a fixed name has a value. `isNullKept`: there is a default, and null does not use it. */
   | { kind: 'value'; name: string; value: string; isNullKept: boolean }
   | { kind: 'given'; name: string; value: string; by: string }
@@ -123,6 +125,11 @@ export function say(fact: Fact): string {
   switch (fact.kind) {
     case 'nothing':
       return '';
+    case 'headline': {
+      const kept = fact.isKept ? '' : ' that were kept';
+      const times = fact.count > 1 ? ` (the last of ${fact.count} values${kept})` : '';
+      return `${fact.text} ${fact.value}${times}`;
+    }
     case 'value':
       return `${fact.name} is ${fact.value}${nullHint(fact.isNullKept)}`;
     case 'given':
