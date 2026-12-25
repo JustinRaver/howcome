@@ -167,8 +167,10 @@ export class Places {
     if (!target) return;
     const final = this.investigation.finalValues(stored);
     // `i++` gives what `i` was, after a conversion to a number.
-    if (isOldValue && target.type === 'Identifier')
-      this.knownAt(node).own.push(...final.map((id) => ({ id, origin: trace.a(id) })));
+    if (isOldValue && target.type === 'Identifier') {
+      const had = this.knownAt(node).own;
+      for (const id of final) had.push({ id, origin: trace.a(id) });
+    }
     const known = this.knownAt(target);
     const { own } = known;
     if (target === node) own.length = 0;
