@@ -131,12 +131,14 @@ const SECTIONS = {
     ];
   },
   behaviour(parts, config) {
+    const known = ['words', 'places', 'columns', 'otherLines'].reduce((n, key) => n + total(parts, key), 0);
     return [
       `${number(total(parts, 'programs'))} random programs (${seeds(config)}, and ${config.deaths} that die), ` +
-        `${number(total(parts, 'lines'))} lines of output: ${number(total(parts, 'different'))} print something else, ` +
+        `${number(total(parts, 'lines'))} lines of output: ${number(total(parts, 'different'))} print something else. ${number(known)} have a known difference: ` +
         `${number(total(parts, 'words'))} quote the code in the message of a \`TypeError\` in other words, ` +
         `${number(total(parts, 'places'))} die of an error from inside Node, for which howcome shows the line of the program, ` +
-        `and ${number(total(parts, 'columns'))} name another column for an error.`,
+        `${number(total(parts, 'columns'))} name another column for an error, ` +
+        `and ${number(total(parts, 'otherLines'))} another line for one in front of a class, a loop or a pattern.`,
     ];
   },
   test262(parts) {

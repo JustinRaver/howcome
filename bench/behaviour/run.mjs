@@ -6,8 +6,10 @@ import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { parse } from 'acorn';
 import { batches, measurement } from '../parts.mjs';
 import { crash, program } from './generate.mjs';
+import { isInOneExpression } from './known.mjs';
 
 const CLI = fileURLToPath(new URL('../../dist/cli/main.js', import.meta.url));
 const { positionals, share, save } = measurement('behaviour');
@@ -33,6 +35,7 @@ let different = 0;
 let columns = 0;
 let words = 0;
 let places = 0;
+let otherLines = 0;
 /** Leaves the line of a place and drops its column, and the marks under a line of source, which show columns too. */
 const withoutColumns = (text) => text.replace(/(?<=:\d+|\b\d+):\d+\b/g, '').replace(/^ *\^+$/gm, '^');
 let lines = 0;
@@ -42,12 +45,24 @@ const withoutWords = (text) =>
     .replace(/^TypeError \| .* \| (?=TypeError )/gm, '')
     .replace(/^TypeError: .*$/gm, 'TypeError');
 /** What a program that dies shows in front of the error: a place and the code there. */
-const HEAD = /^(exit code \d+)\n([^]*?)\n(?=\w*Error\b)/;
+const HEAD = /^(exit code \d+)\n([^]*?)\n(?=\w*(?:Error|Exception)\b)/;
 /** For an error that comes from inside Node, howcome shows the line of the program. */
 const isShownInside = (text) => /^\n*(node:|<anonymous_script>)/.test(HEAD.exec(text)?.[2] ?? '');
 const withoutHead = (text) => withoutWords(text).replace(HEAD, '$1\n');
+/** `TypeError 49:6`: how a program prints the place of an error that it has caught. */
+const CAUGHT = /(?<=^TypeError \| .* \| TypeError )\d+:\d+/gm;
+/**
+ * The engine has no place of its own for some errors, and reports what it ran last in the expression in front. Where
+ * howcome has put a call there, that is another line.
+ */
+function isInKnownLine(source, plain, recorded) {
+  const all = [plain, recorded].map((text) => text.match(CAUGHT)?.map((place) => parseInt(place)) ?? []);
+  if (withoutWords(plain.replace(CAUGHT, '')) !== withoutWords(recorded.replace(CAUGHT, ''))) return false;
+  const tree = parse(source, { ecmaVersion: 'latest', sourceType: 'module', locations: true });
+  return all[0].every((line, i) => line === all[1][i] || isInOneExpression(tree, line, all[1][i]));
+}
 /** Prints the first lines that are not the same. */
-function compare(name, plain, recorded) {
+function compare(name, plain, recorded, source = '') {
   const [x, y] = [plain.split('\n'), recorded.split('\n')];
   lines += x.length;
   if (plain === recorded) return;
@@ -58,6 +73,7 @@ function compare(name, plain, recorded) {
     return;
   }
   if (isShownInside(plain) && withoutHead(plain) === withoutHead(recorded)) return void places++;
+  if (isInKnownLine(source, plain, recorded)) return void otherLines++;
   if (++different > SHOWN) return;
   const at = x.findIndex((line, i) => withoutColumns(line) !== withoutColumns(y[i] ?? ''));
   console.log(`${name}, line ${at + 1} of the output\n  without: ${x[at]}\n  with:    ${y[at]}`);
@@ -76,9 +92,10 @@ for (const seeds of own) {
   writeFileSync(join(folder, 'main.mjs'), main.join('\n'));
   const [plain, recorded] = both('main.mjs');
   const parts = recorded.stdout.split(MARK);
-  plain.stdout
-    .split(MARK)
-    .forEach((part, i) => compare(`program ${part.split('\n')[0]}`, part, parts[i] ?? ''));
+  plain.stdout.split(MARK).forEach((part, i) => {
+    const s = Number(part.split('\n')[0]);
+    compare(`program ${s}`, part, parts[i] ?? '', i > 0 ? program(s, s % 3 === 0) : '');
+  });
   const end = ({ status, stderr }) => `exit code ${status}\n${stderr}`;
   compare(`programs ${seed} to ${seeds.at(-1)}`, end(plain), end(recorded));
 }
@@ -90,8 +107,11 @@ for (const seed of dying) {
 }
 rmSync(folder, { recursive: true, force: true });
 const programs = own.flat().length + dying.length;
-save({ first, count, deaths }, { programs, lines, different, places, words, columns });
+save({ first, count, deaths }, { programs, lines, different, places, words, columns, otherLines });
 console.log(
-  `${programs} programs from seed ${first}, ${lines} lines of output: ${different} with a difference, ${places} only in the place that is shown for an error from inside Node, ${words} only in the words of a TypeError, ${columns} only in the column of an error`,
+  `${programs} programs from seed ${first}, ${lines} lines of output: ${different} with an unknown difference, ${places + words + columns + otherLines} with a known one`,
+);
+console.log(
+  `known: ${places} only in the place that is shown for an error from inside Node, ${words} only in the words of a TypeError, ${columns} only in the column of an error, ${otherLines} only in the line of an error in front of a class, a loop or a pattern`,
 );
 process.exitCode = different ? 1 : 0;

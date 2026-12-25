@@ -161,12 +161,14 @@ Where a program can notice the recorder:
   afterwards. Programs that read `CallSite` objects themselves see the frames.
 - Places in stack traces have the right file. The column can be another one inside the same expression. The line is right
   too, except that an expression on several lines after `extends`, in `for … of` or in front of a nested pattern can be
-  reported at one of its other lines.
+  reported at one of its other lines. For `class A extends {}` Node itself reports the start of the function around it,
+  and with howcome it is the line of the class.
 - A `TypeError` that quotes the code can quote it in other words, for example `(intermediate value).id is not a function`
   instead of `nothing.id is not a function`. This happens in nested spreads and conditions, in patterns, and for objects
   that are not iterable. The type of the error is always the same.
 - When a program dies of an error from inside a builtin, such as `JSON.parse`, the lines in front of the error show the
-  call in the program instead of a place inside Node. `bench/behaviour` compares random programs in these points.
+  call in the program instead of a place inside Node. `bench/behaviour` compares random programs in these points,
+  counts the differences that are named here as known, and fails for any other.
 - The cases of test262 below.
 
 ## In the browser
