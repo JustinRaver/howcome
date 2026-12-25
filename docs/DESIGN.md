@@ -127,8 +127,8 @@ Where a program can notice the recorder:
 - `Error.stackTraceLimit` starts at 60 instead of 10, because frames of the recorder are removed from stack traces
   afterwards. Programs that read `CallSite` objects themselves see the frames.
 - Places in stack traces have the right file. The column can be another one inside the same expression. The line is right
-  too, except that an expression on several lines after `extends` or in `for … of` can be reported at one of its other
-  lines.
+  too, except that an expression on several lines after `extends`, in `for … of` or in front of a nested pattern can be
+  reported at one of its other lines.
 - A `TypeError` that quotes the code can quote it in other words, for example `(intermediate value).id is not a function`
   instead of `nothing.id is not a function`. This happens in nested spreads and conditions, in patterns, and for objects
   that are not iterable. The type of the error is always the same.

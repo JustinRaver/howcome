@@ -182,14 +182,15 @@ export class Heap {
     const list = [object];
     for (let next = list.pop(); next; next = list.pop()) {
       const shadow = this.shadow(next);
-      if (by) shadow.handedTo = by;
+      // What keeps an object can still change it when a builtin that also had it has long returned.
+      if (by && (isKept || !shadow.isKept)) shadow.handedTo = by;
       if (shadow.isReleased && (shadow.isKept || !isKept)) continue;
       shadow.isReleased = true;
       shadow.isKept ||= isKept;
       forEachContent(next, Infinity, (value) => {
         const known = shadowOf(value);
         if (!known?.isReleased || (isKept && !known.isKept)) list.push(value);
-        else if (by) known.handedTo = by;
+        else if (by && (isKept || !known.isKept)) known.handedTo = by;
       });
     }
   }
