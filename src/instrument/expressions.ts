@@ -349,7 +349,10 @@ function deletion(g: Generator, node: acorn.UnaryExpression, argument: Node): Co
   if (target.optional) ({ guard, object } = shortCircuit(g, target, { ...object, guard }, target.end));
   const key = keyCode(g, target);
   const method = g.strict ? 'remove' : 'removeSloppy';
-  const code = `${h}.${method}(${s},${g.decision},${g.operands(object)},${key})`;
+  // A property of a variable that is missing is reported at the operator.
+  const isVariable = target.object.type === 'Identifier';
+  const place = isVariable ? '' : g.mapTo(errorPosition(g, target.object as Node));
+  const code = `${place}${h}.${method}(${s},${g.decision},${g.operands(object)},${key})`;
   return { c: guard ? `(${guard.replaceAll('?void 0:', '?true:')}${code})` : code, o };
 }
 

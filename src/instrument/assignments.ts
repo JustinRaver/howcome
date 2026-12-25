@@ -3,6 +3,7 @@ import { keyCode, propertyName, read } from './access.js';
 import type { Code, Generator } from './context.js';
 import {
   BINARY_METHODS,
+  errorPosition,
   expression,
   identifier,
   isAnonymousFunction,
@@ -77,7 +78,7 @@ export function reference(
     const name = propertyName(node);
     return {
       setup,
-      read: () => read(g, node, target, false, node.start),
+      read: () => read(g, node, target, false, errorPosition(g, node.object as Node)),
       write: (code) => ({
         c: `${writePlace}${h}.set${suffix}(${writeSite(name)},${g.decision},${value},${origin},${quote(name)},${g.operands(code)})`,
         o,
@@ -92,7 +93,7 @@ export function reference(
   return {
     setup,
     read: () => ({
-      c: `${g.mapTo(node.start)}${h}.at(${g.site(SiteKind.Member, node)},${g.decision},${value},${origin},${key}=${h}.keyOf(${value},${key}),${keyOrigin})`,
+      c: `${g.mapTo(node.property.start)}${h}.at(${g.site(SiteKind.Member, node)},${g.decision},${value},${origin},${key}=${h}.keyOf(${value},${key}),${keyOrigin})`,
       o,
     }),
     write: (code) => ({

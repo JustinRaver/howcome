@@ -51,18 +51,21 @@ const isShownInside = (text) => /^\n*(node:|<anonymous_script>)/.test(HEAD.exec(
 const withoutHead = (text) => withoutWords(text).replace(HEAD, '$1\n');
 /** `TypeError 49:6`: how a program prints the place of an error that it has caught. */
 const CAUGHT = /(?<=^TypeError \| .* \| TypeError )\d+:\d+/gm;
+/** The places in the program where it died, which Node shows. */
+const DIED = /(?<=^    at .*\bprogram0\.js:)\d+:\d+/gm;
 /**
  * The engine has no place of its own for some errors, and reports what it ran last in the expression in front. Where
  * howcome has put a call there, that is another line.
  */
-function isInKnownLine(source, plain, recorded) {
-  const all = [plain, recorded].map((text) => text.match(CAUGHT)?.map((place) => parseInt(place)) ?? []);
-  if (withoutWords(plain.replace(CAUGHT, '')) !== withoutWords(recorded.replace(CAUGHT, ''))) return false;
-  const tree = parse(source, { ecmaVersion: 'latest', sourceType: 'module', locations: true });
+function isInKnownLine(source, plain, recorded, shown) {
+  const all = [plain, recorded].map((text) => text.match(shown)?.map((place) => parseInt(place)) ?? []);
+  if (withoutHead(plain.replace(shown, '')) !== withoutHead(recorded.replace(shown, ''))) return false;
+  const sourceType = shown === DIED ? 'script' : 'module';
+  const tree = parse(source, { ecmaVersion: 'latest', sourceType, locations: true });
   return all[0].every((line, i) => line === all[1][i] || isInOneExpression(tree, line, all[1][i]));
 }
 /** Prints the first lines that are not the same. */
-function compare(name, plain, recorded, source = '') {
+function compare(name, plain, recorded, source = '', shown = CAUGHT) {
   const [x, y] = [plain.split('\n'), recorded.split('\n')];
   lines += x.length;
   if (plain === recorded) return;
@@ -73,7 +76,7 @@ function compare(name, plain, recorded, source = '') {
     return;
   }
   if (isShownInside(plain) && withoutHead(plain) === withoutHead(recorded)) return void places++;
-  if (isInKnownLine(source, plain, recorded)) return void otherLines++;
+  if (isInKnownLine(source, plain, recorded, shown)) return void otherLines++;
   if (++different > SHOWN) return;
   const at = x.findIndex((line, i) => withoutColumns(line) !== withoutColumns(y[i] ?? ''));
   console.log(`${name}, line ${at + 1} of the output\n  without: ${x[at]}\n  with:    ${y[at]}`);
@@ -101,9 +104,10 @@ for (const seeds of own) {
 }
 const dying = share(batches(first, deaths, 1)).flat();
 for (const seed of dying) {
-  writeFileSync(join(folder, 'program0.js'), crash(seed));
+  const source = crash(seed);
+  writeFileSync(join(folder, 'program0.js'), source);
   const [plain, recorded] = both('program0.js').map((r) => `exit code ${r.status}\n${r.stderr}${r.stdout}`);
-  compare(`dying program ${seed}`, plain, recorded);
+  compare(`dying program ${seed}`, plain, recorded, source, DIED);
 }
 rmSync(folder, { recursive: true, force: true });
 const programs = own.flat().length + dying.length;
