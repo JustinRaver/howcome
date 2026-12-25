@@ -76,6 +76,11 @@ export function show(value, most = 60, level = 0) {
   if (kind === 'Date') return Number.isNaN(value.getTime()) ? 'Invalid Date' : `Date ${value.toISOString()}`;
   if (kind === 'RegExp') return String(value);
   const className = classNameOf(value);
+  if (kind === 'Error') {
+    const message = Object.getOwnPropertyDescriptor(value, 'message')?.value;
+    const name = className || 'Error';
+    return message === undefined ? name : shorten(`${name}: ${message}`, most);
+  }
   const usual = kind === 'Array' ? 'Array' : 'Object';
   const prefix = className && className !== usual ? `${className} ` : '';
   const inner = Math.max(12, Math.floor(most / 2));

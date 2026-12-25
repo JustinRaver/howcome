@@ -1,0 +1,254 @@
+// Rewrites a program so that it tells what it does. This is made apart from `src/instrument`: it only knows the
+// syntax that `generate.mjs` uses, and it keeps the order of evaluation by plain calls of the functions of `watch.cjs`.
+import * as acorn from 'acorn';
+
+const isFunction = (node) => /^(Function|ArrowFunction)/.test(node.type);
+const isAnonymous = (node) =>
+  (isFunction(node) && !node.id) ||
+  (node.type === 'ClassExpression' && !node.id) ||
+  node.type === 'ClassExpression';
+
+export function instrument(source, name) {
+  const program = acorn.parse(source, { ecmaVersion: 'latest', sourceType: 'script' });
+  const text = (node) => source.slice(node.start, node.end);
+  const at = (node) => `'${node.start}:${node.end}'`;
+  const quoted = (value) => JSON.stringify(value);
+
+  /** The text of a node whose children are replaced. */
+  function around(node) {
+    const parts = [];
+    for (const [key, value] of Object.entries(node)) {
+      if (key === 'type') continue;
+      for (const child of Array.isArray(value) ? value : [value])
+        if (child && typeof child.type === 'string')
+          parts.push([child.start, child.end, go(child, node, key)]);
+    }
+    // `{ a }` has the same node as key and as value.
+    const seen = new Set();
+    let result = '';
+    let from = node.start;
+    for (const [start, end, code] of parts.sort(([x], [y]) => x - y)) {
+      if (seen.has(start)) continue;
+      seen.add(start);
+      result += source.slice(from, start) + code;
+      from = end;
+    }
+    return result + source.slice(from, node.end);
+  }
+
+  /** How an answer writes an argument that is code: a function without a name, or a name of the language. */
+  const written = (nodes) => {
+    const texts = nodes.map((node) => {
+      const isCode = isAnonymous(node) || (node.type === 'Identifier' && /^[A-Z]|^parse/.test(node.name));
+      const code = text(node).replace(/\s+/g, ' ');
+      return isCode ? (code.length > 24 ? `${code.slice(0, 23)}…` : code) : null;
+    });
+    return texts.some(Boolean) ? quoted(texts) : 'null';
+  };
+  const list = (nodes) => `[${nodes.map((node) => go(node)).join(', ')}]`;
+  const keyOf = (node) => (node.computed ? go(node.property) : quoted(node.property.name));
+
+  /** A value in front of a name: a wrapped function would lose the name that it gets from there. */
+  const named = (node, target) =>
+    isAnonymous(node) ? go(node) : `__o.value(${at(target)}, 'assign', ${go(node)})`;
+
+  function parameters(node) {
+    const own = node.params.map((param, i) => {
+      const isRest = param.type === 'RestElement';
+      const id = isRest ? param.argument : param.type === 'AssignmentPattern' ? param.left : param;
+      if (id.type !== 'Identifier') return '';
+      return `[${at(param)}, ${at(id)}, ${i}, ${isRest}, ${param.type === 'AssignmentPattern'}, ${id.name}]`;
+    });
+    const passed = node.type === 'ArrowFunctionExpression' ? 'null' : 'arguments';
+    return `__o.parameters(${passed}, [${own.filter(Boolean).join(', ')}])`;
+  }
+
+  function fn(node) {
+    const head = source.slice(node.start, node.params[0]?.start ?? node.body.start);
+    const params = node.params.map((param) => around(param)).join(', ');
+    const middle = node.params.length ? source.slice(node.params.at(-1).end, node.body.start) : '';
+    const body =
+      node.body.type === 'BlockStatement'
+        ? `{ ${parameters(node)}; ${node.body.body.map((child) => go(child, node.body)).join('\n')} }`
+        : `(${parameters(node)}, __o.value(${at(node.body)}, 'return', ${go(node.body)}))`;
+    return head + params + middle + body;
+  }
+
+  /** What the statements of an arm would change, for the claim that they did not. */
+  function targets(node) {
+    const statements = node?.type === 'BlockStatement' ? node.body : node ? [node] : [];
+    return statements.flatMap(({ type, expression }) => {
+      if (type !== 'ExpressionStatement') return [];
+      if (expression.type === 'AssignmentExpression') {
+        const { left } = expression;
+        if (left.type === 'Identifier') return `{ name: '${left.name}' }`;
+        if (left.type === 'MemberExpression' && left.object.type === 'Identifier' && !left.computed)
+          return `{ name: '${left.property.name}', object: ${left.object.name} }`;
+      }
+      if (
+        expression.type === 'CallExpression' &&
+        expression.callee.type === 'MemberExpression' &&
+        expression.callee.object.type === 'Identifier'
+      )
+        return `{ name: '${expression.callee.object.name}', contents: ${expression.callee.object.name} }`;
+      return [];
+    });
+  }
+
+  function call(node) {
+    const { callee } = node;
+    if (callee.type === 'Super' || node.arguments.some((one) => one.type === 'SpreadElement'))
+      return around(node);
+    const where = `${at(node)}, ${quoted(text(callee))}, ${quoted(text(node))}, ${written(node.arguments)}`;
+    if (callee.type !== 'MemberExpression')
+      return `__o.call(${where}, ${go(callee)}, ${list(node.arguments)})`;
+    if (callee.object.type === 'Super') return around(node);
+    return `__o.method(${where}, ${at(callee)}, ${go(callee.object)}, ${keyOf(callee)}, () => ${list(node.arguments)})`;
+  }
+
+  let temporaries = 0;
+  /** An optional chain: what follows a `?.` goes into a function that only runs when there is a value. */
+  function chain(node, rest = (code) => code) {
+    const guarded = (code, then) => {
+      const name = `__t${++temporaries}`;
+      return `__o.chain(${at(node)}, ${code}, (${name}) => ${then(name)})`;
+    };
+    if (node.type === 'MemberExpression')
+      return chain(node.object, (base) => {
+        const get = (from) => rest(`__o.get(${at(node)}, ${from}, ${keyOf(node)}, ${quoted(text(node))})`);
+        return node.optional ? guarded(base, get) : get(base);
+      });
+    if (node.type !== 'CallExpression') return rest(go(node));
+    const { callee } = node;
+    const where = `${at(node)}, ${quoted(text(callee))}, ${quoted(text(node))}, ${written(node.arguments)}`;
+    const invoke = (fn, self) =>
+      node.optional
+        ? guarded(fn, (name) => rest(`__o.on(${where}, ${self}, ${name}, ${list(node.arguments)})`))
+        : rest(`__o.on(${where}, ${self}, ${fn}, ${list(node.arguments)})`);
+    if (callee.type !== 'MemberExpression') return chain(callee, (fn) => invoke(fn, 'undefined'));
+    return chain(callee.object, (base) => {
+      const self = `__t${++temporaries}`;
+      const member = `__o.get(${at(callee)}, ${self}, ${keyOf(callee)}, ${quoted(text(callee))})`;
+      return callee.optional
+        ? `__o.chain(${at(callee)}, ${base}, (${self}) => ${invoke(member, self)})`
+        : `((${self}) => ${invoke(member, self)})(${base})`;
+    });
+  }
+
+  function go(node, parent, key) {
+    switch (node.type) {
+      case 'Identifier':
+      case 'Literal':
+        return text(node);
+      case 'FunctionDeclaration':
+      case 'FunctionExpression':
+      case 'ArrowFunctionExpression':
+        return fn(node);
+      case 'MethodDefinition':
+      case 'Property':
+        if (
+          node.method ||
+          node.kind === 'get' ||
+          node.kind === 'set' ||
+          node.kind === 'method' ||
+          node.kind === 'constructor'
+        )
+          return source.slice(node.start, node.value.start) + fn(node.value);
+        return around(node);
+      case 'VariableDeclarator':
+        if (!node.init || node.id.type !== 'Identifier') return around(node);
+        return `${node.id.name} = ${named(node.init, node.id)}`;
+      case 'AssignmentExpression':
+        return assignment(node);
+      case 'MemberExpression':
+        if (node.object.type === 'Super') return around(node);
+        return `__o.get(${at(node)}, ${go(node.object)}, ${keyOf(node)}, ${quoted(text(node))})`;
+      case 'ChainExpression':
+        return `(${chain(node.expression)})`;
+      case 'CallExpression':
+        return call(node);
+      case 'NewExpression':
+        return `__o.make(${at(node)}, ${quoted(text(node.callee))}, ${quoted(text(node))}, ${written(node.arguments)}, ${go(node.callee)}, ${list(node.arguments)})`;
+      case 'BinaryExpression':
+        return `__o.binary(${at(node)}, '${node.operator}', ${go(node.left)}, ${go(node.right)})`;
+      case 'LogicalExpression':
+        return `(__o.value(${at(node)}, 'logical', ${go(node.left)}) ${node.operator} ${go(node.right)})`;
+      case 'ConditionalExpression':
+        return `(__o.value(${at(node)}, 'test', ${go(node.test)}) ? ${go(node.consequent)} : ${go(node.alternate)})`;
+      case 'UnaryExpression':
+        if (node.operator === 'delete') {
+          const { argument } = node;
+          return `__o.remove(${at(node)}, ${go(argument.object)}, ${keyOf(argument)})`;
+        }
+        return `__o.unary(${at(node)}, '${node.operator}', ${go(node.argument)})`;
+      case 'UpdateExpression':
+        if (node.argument.type !== 'Identifier') return around(node);
+        return `(__o.update(${at(node)}, '${node.operator}', ${node.argument.name}), ${text(node)})`;
+      case 'AwaitExpression':
+        return `(await __o.wait(${at(node)}, ${go(node.argument)}))`;
+      case 'TemplateLiteral':
+        return `__o.value(${at(node)}, 'text', ${around(node)})`;
+      case 'ReturnStatement':
+        if (!node.argument) return text(node);
+        return `return __o.value(${at(node)}, 'return', ${go(node.argument)});`;
+      case 'ThrowStatement':
+        return `throw __o.value(${at(node)}, 'throw', ${go(node.argument)});`;
+      case 'IfStatement': {
+        const skipped = `() => [[${targets(node.consequent)}], [${targets(node.alternate)}]]`;
+        const other = node.alternate ? ` else ${go(node.alternate)}` : '';
+        return `if (__o.decide(${at(node)}, ${go(node.test)}, ${skipped})) ${go(node.consequent)}${other}`;
+      }
+      case 'WhileStatement':
+        return `while (__o.value(${at(node)}, 'test', ${go(node.test)})) ${go(node.body)}`;
+      case 'SwitchStatement': {
+        const cases = node.cases.map((one) => {
+          const body = one.consequent.map((child) => go(child)).join('\n');
+          return one.test
+            ? `case __o.compare(${at(one.test)}, ${go(one.test)}, __s): ${body}`
+            : `default: ${body}`;
+        });
+        return `{ const __s = __o.value(${at(node)}, 'switch', ${go(node.discriminant)}); switch (__s) { ${cases.join('\n')} } }`;
+      }
+      case 'ForStatement': {
+        const test = node.test ? `__o.value(${at(node)}, 'test', ${go(node.test)})` : '';
+        const part = (one) => (one ? go(one) : '');
+        return `for (${part(node.init).replace(/;$/, '')}; ${test}; ${part(node.update)}) ${go(node.body)}`;
+      }
+      case 'ForOfStatement': {
+        const head = source.slice(node.start, node.right.start);
+        return `${head}__o.items(${at(node)}, ${go(node.right)})) ${go(node.body)}`;
+      }
+      case 'ForInStatement':
+        return `for (${text(node.left)} in ${go(node.right)}) ${go(node.body)}`;
+      case 'CatchClause': {
+        if (node.param?.type !== 'Identifier') return around(node);
+        const body = node.body.body.map((child) => go(child)).join('\n');
+        return `catch (${node.param.name}) { __o.value(${at(node)}, 'catch', ${node.param.name}); ${body} }`;
+      }
+      case 'ExpressionStatement':
+        if (node.directive) return text(node);
+        return `${go(node.expression)};`;
+      case 'ObjectPattern':
+      case 'ArrayPattern':
+        return key === 'left' && parent.type !== 'AssignmentPattern' ? text(node) : around(node);
+      default:
+        return around(node);
+    }
+  }
+
+  function assignment(node) {
+    const { left, right, operator } = node;
+    if (left.type === 'Identifier') {
+      if (operator === '=') return `(${left.name} = ${named(right, node)})`;
+      if (/^[-+*/%]=$/.test(operator))
+        return `(${left.name} = __o.binary(${at(node)}, '${operator[0]}', ${left.name}, ${go(right)}))`;
+      return around(node);
+    }
+    if (left.type !== 'MemberExpression' || left.object.type === 'Super' || operator !== '=')
+      return text(left) + source.slice(left.end, right.start) + go(right);
+    return `__o.set(${at(node)}, ${go(left.object)}, ${keyOf(left)}, ${go(right)})`;
+  }
+
+  const body = program.body.map((node) => go(node)).join('\n');
+  return `const __o = globalThis.__watch('${name}');\n${body}\n`;
+}

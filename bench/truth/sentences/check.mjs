@@ -1,0 +1,509 @@
+// Runs generated programs plain and recorded, and compares every sentence that howcome can say about the recorded run
+// with what the plain run did at the same place at the same time.
+import { spawnSync } from 'node:child_process';
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { Run } from '../../../dist/answer/run.js';
+import { lastRun } from '../../../dist/trace/folder.js';
+import { EventKind } from '../../../dist/trace/kinds.js';
+import { OTHER, sentences } from './generate.mjs';
+import { instrument } from './instrument.mjs';
+
+const CLI = fileURLToPath(new URL('../../../dist/cli/main.js', import.meta.url));
+const WATCH = fileURLToPath(new URL('./watch.cjs', import.meta.url));
+
+/** Numbers of the notes of the plain run that belong to each kind of event. */
+const PLACES = {
+  [EventKind.Assign]: ['assign'],
+  [EventKind.Param]: ['parameter'],
+  [EventKind.ForeignParam]: ['parameter'],
+  [EventKind.Operation]: ['binary', 'unary', 'update'],
+  [EventKind.Read]: ['get'],
+  [EventKind.ReadComputed]: ['get'],
+  [EventKind.Write]: ['set', 'call'],
+  [EventKind.Attempt]: ['set'],
+  [EventKind.Call]: ['call', 'new'],
+  [EventKind.NativeCall]: ['call', 'new'],
+  [EventKind.Return]: ['return'],
+  [EventKind.Branch]: ['test', 'logical', 'switch', 'optional'],
+  [EventKind.Text]: ['text'],
+  [EventKind.Throw]: ['throw'],
+  [EventKind.Item]: ['item'],
+  [EventKind.ItemsEnd]: ['end'],
+  [EventKind.Await]: ['await'],
+  [EventKind.Delete]: ['delete'],
+  [EventKind.Catch]: ['catch'],
+  [EventKind.Case]: ['case'],
+};
+const isCall = (kind) => kind === EventKind.Call || kind === EventKind.NativeCall;
+
+/** Finds the note of the plain run for an event: the n-th at a place, counted from the last one. */
+class Matcher {
+  indexes = new Map();
+  constructor(investigation, file, records) {
+    Object.assign(this, { investigation, file, records, trace: investigation.trace });
+  }
+
+  recordOf(id) {
+    const { trace } = this;
+    const [, start, end] = trace.site(trace.siteId(id));
+    const kind = trace.kind(id);
+    for (const what of PLACES[kind] ?? []) {
+      const all = this.records.at[`${start}:${end} ${what}`];
+      if (!all) continue;
+      const position = this.positionOf(id, kind);
+      return position === null ? undefined : all.at(position);
+    }
+    return undefined;
+  }
+
+  /** The record of the callback that a builtin called at this event. */
+  callbackOf(id) {
+    const caller = this.trace.decision(id);
+    if (!this.trace.has(caller)) return undefined;
+    const all = this.investigation.graph.callbacks(caller).filter((one) => isCall(this.trace.kind(one)));
+    return this.recordOf(caller)?.callbacks?.[all.indexOf(id)];
+  }
+
+  positionOf(id, kind) {
+    const { trace } = this;
+    const { graph } = this.investigation;
+    const site = trace.siteId(id);
+    const name = `${site} ${isCall(kind) ? 'call' : kind}`;
+    let index = this.indexes.get(name);
+    if (!index) {
+      const same = graph
+        .eventsAt(site)
+        .filter((one) =>
+          isCall(kind) ? isCall(trace.kind(one)) && !graph.isCallback(one) : trace.kind(one) === kind,
+        );
+      index = new Map(same.map((one, i) => [one, i - same.length]));
+      this.indexes.set(name, index);
+    }
+    return index.get(id) ?? null;
+  }
+}
+
+/** How answers say that a value was dropped; it can be shortened. */
+const NOT_KEPT = /a value th|\ba (v[alue]*)?…/;
+
+/** Contents that miss writes are printed as `{…}` or `[…]`. */
+function leavesOpen(said, truth) {
+  if (NOT_KEPT.test(String(said))) return true;
+  if (!/\{…\}|\[…\]/.test(said)) return false;
+  const pattern = said
+    .split(/\{…\}|\[…\]/)
+    .map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
+    .join('.*');
+  return new RegExp(`^${pattern}$`).test(truth);
+}
+
+const NOISE = ';let noise';
+
+const shorten = (text, most) => (text.length > most ? `${text.slice(0, most - 1)}…` : text);
+const argumentsText = (args, most) => `(${shorten(args.join(', '), most)})`;
+
+/** Every text that stands for a call. */
+function callTexts({ callee, args, self, isValueSelf }, most) {
+  const plain = argumentsText(args, most);
+  const method = /\.(\w+)$/.exec(callee)?.[1];
+  const texts = [`${shorten(callee.replace(/\s+/g, ' '), 36)}${plain}`];
+  if (method && isValueSelf) texts.push(`${self}.${method}${plain}`);
+  // Callees with calls inside are printed as the engine does.
+  if (/[([]/.test(callee)) texts.push(null, plain);
+  return texts;
+}
+
+/** A list of [what the fact says, what is true], or null when the plain run has nothing to compare with. */
+function claims(fact, id, matcher, stated) {
+  const { trace, investigation } = matcher;
+  const { graph } = investigation;
+  const kind = trace.kind(id);
+  const isCallback = isCall(kind) && graph.isCallback(id);
+  const record = isCallback ? matcher.callbackOf(id) : matcher.recordOf(id);
+  const isThere = record !== undefined;
+  const callFor = (call) =>
+    trace.has(call) && isCall(trace.kind(call)) ? matcher.recordOf(call) : undefined;
+  const textOfCall = (text, call, most) => {
+    const texts = callTexts(call, most);
+    if (texts.includes(text)) return [text, text];
+    if (texts.includes(null)) return [text.endsWith(texts.at(-1)), true];
+    return [text, texts.join(' or ')];
+  };
+  switch (fact.kind) {
+    case 'nothing':
+    case 'fixed':
+    case 'function':
+    case 'declared':
+    case 'loads':
+      return null;
+    case 'value':
+      if (!isThere || kind === EventKind.Throw) return null;
+      return [
+        [fact.value, kind === EventKind.Param && fact.value !== record.value ? record.now : record.value],
+      ];
+    case 'given':
+      if (!isThere) return null;
+      return [
+        [fact.value, record.value],
+        [fact.by, record.by ?? (/language itself|not recorded/.test(fact.by) ? fact.by : 'no call')],
+      ];
+    case 'not passed':
+      if (!isThere || record.passed === null) return null;
+      return [
+        [true, record.isMissing],
+        [fact.passed, record.passed],
+      ];
+    case 'gives':
+    case 'returns':
+    case 'throws':
+    case 'caught':
+      if (!isThere || fact.value === null) return null;
+      return [[fact.value, record.value]];
+    case 'binary':
+    case 'unary':
+      if (!isThere) return null;
+      return [
+        [fact.a, record.a],
+        ['b' in fact ? fact.b : undefined, record.b],
+        [fact.hasThrown, record.hasThrown],
+        [fact.hasThrown || fact.value, fact.hasThrown || record.value],
+      ];
+    case 'update':
+      return isThere
+        ? [
+            [fact.from, record.a],
+            [fact.to, record.value],
+          ]
+        : null;
+    case 'case':
+      return isThere
+        ? [fact.a, fact.b, fact.value].map((x, i) => [x, [record.a, record.b, record.value][i]])
+        : null;
+    case 'branch':
+      if (!isThere || fact.how === 'default') return null;
+      return [
+        [fact.value, record.value],
+        [fact.isTrue, !/^(if|loop)$/.test(fact.how) ? fact.isTrue : record.truth],
+      ];
+    case 'item':
+      if (!isThere || !('position' in record)) return null;
+      return [
+        [fact.value, record.value],
+        [fact.position < 0 ? record.position : fact.position, record.position],
+      ];
+    case 'no more items':
+      return isThere ? [[fact.count, record.count]] : null;
+    case 'awaited':
+      if (!isThere) return null;
+      return fact.value === null ? [[record.state === 'gave', false]] : [[fact.value, record.value]];
+    case 'rejected': {
+      if (kind !== EventKind.Throw) return isThere ? [[record.state, 'rejected']] : null;
+      const cause = trace.b(id);
+      if (trace.has(cause) && trace.kind(cause) === EventKind.Await)
+        return [[matcher.recordOf(cause)?.state ?? 'rejected', 'rejected']];
+      const call = callFor(cause);
+      return call ? [[call.outcome, 'returned']] : null;
+    }
+    case 'rejects': {
+      const call = callFor(trace.b(id));
+      return call ? [[call.outcome, 'returned'], textOfCall(fact.text, call, 80)] : null;
+    }
+    case 'call threw': {
+      const call = callFor(trace.b(id));
+      return call ? [[call.outcome, 'threw'], textOfCall(fact.text, call, 80)] : null;
+    }
+    case 'read':
+      if (!isThere) return null;
+      return [
+        [fact.value, record.value],
+        [fact.text, record.text],
+        [fact.key ?? record.shownKey, record.shownKey],
+        // When the deletion was dropped, the answer cannot know that there was one.
+        [
+          trace.first > 1 ||
+            record.has ||
+            record.value !== 'undefined' ||
+            record.object === 0 ||
+            record.kind === 'proxy',
+          true,
+        ],
+      ];
+    case 'deleted':
+      return isThere
+        ? [
+            [record.hasOwn, false],
+            [fact.value, record.value],
+          ]
+        : null;
+    case 'missing':
+      return isThere ? [[record.has, false], [record.value, 'undefined'], ...reasons(fact, record)] : null;
+    case 'write':
+      if (!isThere || !('effect' in record)) return null;
+      return [
+        [record.effect, 'stored'],
+        [fact.value, record.value],
+        [fact.given ?? record.given, record.given],
+        [fact.isEnvironment, record.isEnvironment],
+      ];
+    case 'attempt':
+      return isThere
+        ? [
+            [fact.effect, record.effect],
+            [fact.value, record.shown],
+          ]
+        : null;
+    case 'deletes':
+      return isThere && !fact.isEntry
+        ? [
+            [fact.key, record.key],
+            [record.isGone, true],
+          ]
+        : null;
+    case 'called':
+    case 'native call':
+      if (!isThere) return null;
+      if (isCallback)
+        return [
+          [fact.text, `${record.name}${argumentsText(record.args, 60)}`],
+          [fact.value, record.value],
+        ];
+      return [
+        textOfCall(fact.text, record, 60),
+        [fact.outcome, record.outcome],
+        [fact.outcome === 'returned' && fact.value, fact.outcome === 'returned' && record.value],
+        ...hintClaims(fact.hint, record),
+      ];
+    case 'gave':
+      if (!isThere || !isCallback) return null;
+      return [[fact.value, record.value], ...fact.args.map((arg, i) => [arg, record.args[i]])];
+    case 'search': {
+      if (!isThere) return null;
+      const last = record.callbacks.at(-1);
+      return [
+        [fact.value, record.value],
+        [record.isSearch, true],
+        [fact.count, record.callbacks.length],
+        [fact.accepted, record.callbacks.filter(({ truth }) => truth).length],
+        [fact.last.element ?? last.element, last.element],
+        [fact.last.isTrue, last.truth],
+      ];
+    }
+    case 'creates':
+    case 'prints':
+      return isThere ? [[fact.value, record.value ?? fact.value]] : null;
+    case 'array':
+      return callFor(trace.decision(id))?.after ? [[fact.value, callFor(trace.decision(id)).after]] : null;
+    case 'started here':
+      return isThere && fact.text ? [textOfCall(fact.text, record, 60)] : null;
+    case 'started by':
+      return isThere ? fact.args.map((arg, i) => [arg, record.args[i]]) : null;
+    case 'changed': {
+      if (fact.reason !== 'unknown') return null;
+      const same = matcher.records.changes.filter(
+        ({ key, value }) => fact.what === JSON.stringify(key) && value === fact.value,
+      );
+      // The call can be among the events that were dropped.
+      if (!fact.call && trace.first > 1) return [[same.length > 0, true]];
+      const isTrue = same.some(({ maker, ways }) =>
+        maker.startsWith('other.late(') ? ways.includes(fact.call) : maker === fact.call,
+      );
+      return [[isTrue ? 'made there' : `${fact.what} is ${fact.value} through ${fact.call}`, 'made there']];
+    }
+    case 'skipped': {
+      const own = claims(fact.decision, id, matcher, stated) ?? [];
+      if (fact.what === null) return own;
+      const branch = trace.kind(id) === EventKind.Branch ? record : matcher.recordOf(trace.b(id));
+      const parent = matcher.trace.has(stated.parent) ? matcher.recordOf(stated.parent) : undefined;
+      if (!branch?.missed || !parent) return own.length ? own : null;
+      const isTrue = branch.missed.some(
+        ({ name, object, contents }) =>
+          name === fact.what &&
+          (object
+            ? object === parent.object
+            : contents
+              ? contents === parent.id || contents === parent.object || parent.objects?.includes(contents)
+              : true),
+      );
+      return [...own, [isTrue ? 'skipped' : `${fact.what} was not changed`, 'skipped']];
+    }
+    default:
+      return null;
+  }
+}
+
+function reasons({ key, why }, record) {
+  switch (why.of) {
+    case 'promise':
+    case 'environment':
+      return [[why.of, record.kind]];
+    case 'array':
+      return [
+        [why.size, record.size],
+        [String(why.index), record.key],
+        [why.index >= 0 && why.index < record.size, false],
+      ];
+    case 'hole':
+      return [
+        [String(why.index), record.key],
+        [why.index < record.size && !record.hasOwn, true],
+      ];
+    case 'collection':
+      return [
+        [why.className, record.kind],
+        [why.hasEntry && !/Set/.test(why.className), record.hasEntry && !/Set/.test(why.className)],
+      ];
+    case 'key object':
+      return [[why.given, record.shownKey]];
+    case 'object': {
+      const wrong = [...why.names, ...(why.similar === undefined ? [] : [why.similar])].filter(
+        (name) => !record.names.includes(name),
+      );
+      return [
+        [wrong.join(), ''],
+        [[...why.names, why.similar].includes(key), false],
+      ];
+    }
+    default:
+      return [];
+  }
+}
+
+function hintClaims(hint, { isArray, callee }) {
+  if (hint?.about === 'text order') return [[isArray && /sort/i.test(callee), true]];
+  if (hint?.about === 'month') return [[/Date/.test(callee), true]];
+  return [];
+}
+
+/** Checks the programs of some seeds. `events` limits how many events are kept, so that old ones are dropped. */
+export function checkSentences(folder, seeds, events = null) {
+  rmSync(folder, { recursive: true, force: true });
+  const programs = seeds.map((seed) => ({ seed, name: `s${seed}.js`, source: sentences(seed) }));
+  // With a small limit, a loop fills the log at the start of the last part of each program.
+  const noise = events ? `${NOISE} = 0; for (let i = 0; i < 25000; i++) noise = (noise + i) % 7;\n` : '';
+  for (const program of programs) if (events) program.source = withNoise(program.source, noise);
+  const start = programs
+    .map(
+      ({ name }) =>
+        `try { require('./${name}'); } catch (error) { console.log('${name}', error.message); }\n`,
+    )
+    .join('');
+  for (const part of ['plain', 'recorded']) {
+    mkdirSync(join(folder, part, 'node_modules', 'other'), { recursive: true });
+    writeFileSync(join(folder, part, 'node_modules', 'other', 'index.js'), OTHER);
+    for (const { name, source } of programs)
+      writeFileSync(join(folder, part, name), part === 'plain' ? instrument(source, name) : source);
+    writeFileSync(join(folder, part, 'main.js'), start);
+  }
+  const run = (part, ...args) => {
+    const { status, stdout, stderr } = spawnSync(process.execPath, args, {
+      cwd: join(folder, part),
+      encoding: 'utf8',
+    });
+    if (status !== 0) throw new Error(`the ${part} programs ended with ${status}: ${stderr}`);
+    return stdout;
+  };
+  const plain = run('plain', '--require', WATCH, 'main.js');
+  const limit = events ? ['--events', String(events)] : [];
+  const recorded = run('recorded', CLI, '--quiet', ...limit, 'node', 'main.js');
+  if (plain !== recorded) throw new Error(`the programs behave differently:\n${plain}\n${recorded}`);
+  const reports = JSON.parse(readFileSync(join(folder, 'plain', 'sentences.json'), 'utf8'));
+  const [investigation] = new Run(lastRun(join(folder, 'recorded'))).all;
+  const found = {
+    sentences: {},
+    unchecked: {},
+    samples: [],
+    wrong: [],
+    hasDropped: investigation.trace.first > 1,
+  };
+  // Every program deals with all of its errors.
+  for (const failure of investigation.trace.header.failures)
+    found.wrong.push({ seed: seeds.join(), note: 'a failure', said: failure.message, truth: 'no failure' });
+  for (const program of programs) checkProgram(investigation, program, reports[program.name], found);
+  return found;
+}
+
+/** The functions of a race wait for a number of turns, so the source tells which one has to win. */
+function checkRaces({ trace, investigation, file }, seed, source, found) {
+  source.split('\n').forEach((code, i) => {
+    const [, first, second] = /Promise\.(?:race|any)\(\[f\d+\((\d)\), f\d+\((\d)\)\]\)/.exec(code) ?? [];
+    if (first === undefined) return;
+    for (const [index, [, start, end]] of file.sites.entries())
+      for (const id of investigation.graph.eventsAt(file.siteBase + index)) {
+        if (trace.kind(id) !== EventKind.Await || !/^await Promise/.test(source.slice(start, end))) continue;
+        if (trace.placeAt(file, start).line !== i + 1 || !trace.has(trace.b(id))) continue;
+        let call = trace.b(id);
+        while (trace.has(call) && trace.kind(call) !== EventKind.Call) call = trace.decision(call);
+        if (!trace.has(call)) continue;
+        const said = investigation.notes.callText(call).replace(/^\w+/, '');
+        const truth = `(${Math.min(first, second)})`;
+        found.sentences.winner = (found.sentences.winner ?? 0) + 1;
+        if (said !== truth) found.wrong.push({ seed, line: i + 1, code, note: 'the winner', said, truth });
+      }
+  });
+}
+
+function withNoise(source, noise) {
+  const lines = source.split('\n');
+  // In front of a statement that begins a line, about in the middle.
+  let middle = Math.floor(lines.length / 2);
+  while (middle < lines.length && !/^(const|let) [a-z]+\d+ = /.test(lines[middle])) middle++;
+  lines[middle] = noise + lines[middle];
+  return lines.join('\n');
+}
+
+function checkProgram(investigation, { seed, name, source }, records, found) {
+  const { trace, notes, rows, graph } = investigation;
+  const [file] = investigation.files(name);
+  const matcher = new Matcher(investigation, file, records);
+  const seen = new Set();
+  const check = (stated) => {
+    const { event: id, fact, note, parent } = stated;
+    if (!note || trace.fileOfSite(trace.siteId(id)) !== file || seen.has(`${id} ${parent} ${note}`)) return;
+    seen.add(`${id} ${parent} ${note}`);
+    const list = id > 0 ? claims(fact, id, matcher, stated) : null;
+    const count = list === null ? found.unchecked : found.sentences;
+    count[fact.kind] = (count[fact.kind] ?? 0) + 1;
+    if (list === null) found.samples.push(`${fact.kind}: ${note} | ${id} ${trace.kind(id)}`);
+    const false_ = list?.find(
+      ([said, truth]) => said !== truth && !(found.hasDropped && leavesOpen(said, truth)),
+    );
+    if (false_) {
+      const { line } = trace.placeAt(file, trace.site(trace.siteId(id))[1]);
+      found.wrong.push({
+        seed,
+        line,
+        code: source.split('\n')[line - 1],
+        note,
+        said: false_[0],
+        truth: false_[1],
+      });
+    }
+  };
+  const lines = source.split('\n');
+  // The loop that fills the log is not worth counting.
+  const isNoise = (line) => lines[line - 1].startsWith(NOISE);
+  const ids = [];
+  file.sites.forEach(([, start], i) => {
+    if (!isNoise(trace.placeAt(file, start).line)) ids.push(...graph.eventsAt(file.siteBase + i));
+  });
+  for (const id of ids) check({ event: id, parent: 0, fact: notes.fact(id), note: notes.note(id) });
+  checkRaces(matcher, seed, source, found);
+  notes.onFact = check;
+  for (const id of ids) if (trace.kind(id) === EventKind.Throw) rows.rows([id], 16);
+  lines.forEach((_, i) => {
+    if (isNoise(i + 1)) return;
+    const location = { path: name, line: i + 1, column: null };
+    for (const question of [
+      () => investigation.at(file, location, null),
+      () => investigation.whyNot(file, location),
+    ])
+      try {
+        question();
+      } catch (error) {
+        if (error.constructor.name !== 'NoAnswer') throw error;
+      }
+  });
+  notes.onFact = null;
+}
