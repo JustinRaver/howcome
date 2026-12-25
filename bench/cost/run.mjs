@@ -38,7 +38,7 @@ for (const file of readdirSync(programs)) {
   const recorded = measure(howcome, 'node', program);
   if (recorded.stdout !== plain.stdout) throw new Error(`${file} prints something else under howcome`);
   const last = join(cwd, '.howcome', 'last');
-  const [trace] = readdirSync(last);
+  const trace = readdirSync(last).find((name) => name.endsWith('.trace'));
   const { header, end } = new Trace(join(last, trace));
   const kept = header.firstEvent > 1 ? ' (oldest dropped)' : '';
   console.log(

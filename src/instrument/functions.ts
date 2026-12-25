@@ -177,7 +177,7 @@ export const declareLocals = (names: string[]): string => (names.length ? `var $
 function functionEnd(g: Generator, node: FunctionNode): string {
   const s = g.site(SiteKind.FunctionEnd, { start: node.end - 1, end: node.end });
   const cell = g.fn.isAsync || g.fn.isGenerator ? `,${g.prefix}cell` : '';
-  return `${g.at({ start: node.end - 1 })}${g.h}.end(${s},${g.decision}${cell})`;
+  return `${g.at({ start: node.end - 1 })}${g.h}.end(${s},${g.decision},${g.prefix}d0${cell})`;
 }
 
 function arrowResult(g: Generator, body: acorn.Expression): string {
@@ -190,7 +190,7 @@ function arrowResult(g: Generator, body: acorn.Expression): string {
 
 export function returned(g: Generator, s: number, value: Code): string {
   const cell = g.fn.isAsync || g.fn.isGenerator ? `,${g.prefix}cell` : '';
-  return `${g.h}.returned(${s},${g.decision},${g.operands(value)}${cell})`;
+  return `${g.h}.returned(${s},${g.decision},${g.prefix}d0,${g.operands(value)}${cell})`;
 }
 
 interface Parameters {
@@ -333,11 +333,12 @@ function classMember(g: Generator, member: acorn.ClassBody['body'][number], fact
   if (!value) return `${isStatic}${key};`;
   // An anonymous function takes its name from the field, so it has to stay directly behind the `=`.
   const initial = isAnonymousFunction(value)
-    ? initializer(g, value, null)
+    ? initializer(g, value, null, isStatic !== '')
     : initializer(
         g,
         value,
         name === null ? null : { name, site: g.site(SiteKind.MemberWrite, member, { t: name }) },
+        isStatic !== '',
       );
   return `${isStatic}${key}=${initial};`;
 }
@@ -352,9 +353,14 @@ const afterWord = (g: Generator, start: number): number => {
 const callStateFor = (g: Generator, fn: FunctionContext): string =>
   fn.usesCallState ? `var ${g.prefix}native=${g.h}.native,${g.prefix}entry=${g.prefix}d0;` : '';
 
-function initializer(g: Generator, value: Node, field: { name: string; site: number } | null): string {
+function initializer(
+  g: Generator,
+  value: Node,
+  field: { name: string; site: number } | null,
+  isStatic: boolean,
+): string {
   const fn = new FunctionContext('initializer', g.prefix);
-  return g.inFunction(fn, `${g.h}.current`, () => {
+  return g.inFunction(fn, isStatic ? g.decision : `${g.h}.maker`, () => {
     const [count, code] = g.arm(value, undefined, () => expression(g, value));
     const result = field
       ? `${g.h}.field(${field.site},${g.decision},this,${quote(field.name)},${g.operands(code)})`

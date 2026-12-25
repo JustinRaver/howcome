@@ -215,30 +215,94 @@ export class Investigation {
         (x, y) => (!x || y.size > x.size ? y : x),
         null,
       );
-      const main = ranked.filter(
-        (e) => trace.kind(e.id) === EventKind.Assign || trace.kind(e.id) === EventKind.Write,
-      );
+      const main = all.filter(({ id }) => STORING_KINDS.has(trace.kind(id)));
       const site = main[0] ? trace.siteId(main[0].id) : best && trace.siteId(best.id);
+      const target = main[0] && this.targetOf(main[0].id, main[0].node);
+      if (target) return this.occurrences(file, location, target);
       return all.filter(({ id }) => trace.siteId(id) === site).map(({ id }) => id);
     }
     const wanted = oneLine(expression);
+    /** Events that gave a value to the variable or property of that name. */
+    const stored: number[] = [];
     const found = new Map<number, number>();
     for (const { id, node } of all) {
-      const name = source.boundName(trace.siteId(id))?.name;
-      const isValue = VALUE_KINDS.has(trace.kind(id));
-      if (isValue && (name === wanted || (node && oneLine(source.text(node)) === wanted))) found.set(id, id);
-      for (const [operand, origin] of this.operands(id)) {
-        if (origin !== 0 && oneLine(source.text(operand)) === wanted) found.set(id, origin);
+      const kind = trace.kind(id);
+      if (this.isCallbackOf(id) || kind === EventKind.Print) continue;
+      const target = this.targetOf(id, node);
+      if (target !== null) {
+        if (target === wanted) stored.push(id);
+        else if (kind === EventKind.Assign) continue;
       }
-      if (node?.type === 'AssignmentExpression' && isValue && oneLine(source.text(node.left)) === wanted)
-        found.set(id, id);
+      if (VALUE_KINDS.has(kind) && node && oneLine(source.text(node)) === wanted) found.set(id, id);
+      for (const [operand, origin] of this.operands(id))
+        if (origin !== 0 && oneLine(source.text(operand)) === wanted) found.set(id, origin);
     }
+    // What a line stores says more than what it had before.
+    if (stored.length) return this.finalValues(stored.sort((x, y) => x - y));
     const origins = [...found].sort(([x], [y]) => x - y).map(([, origin]) => origin);
-    // `const x = f()` has one value, although the call and the assignment are two events.
+    // `a ? b : c` has one value, although the decision and the result are two events.
     const moved = new Set(
-      origins.flatMap((id) => this.graph.edges(id).filter((e) => e.kind === 'move')).map(({ to }) => to),
+      origins.flatMap((id) => {
+        const from = this.graph.edges(id).filter((edge) => edge.kind === 'move');
+        const decision = id > 0 && trace.kind(id) === EventKind.Pick ? [trace.b(id)] : [];
+        return [...from.map(({ to }) => to), ...decision];
+      }),
     );
     return origins.filter((origin, i) => origin !== origins[i - 1] && !moved.has(origin));
+  }
+
+  /** Leaves out what a parameter got when a default replaced it, and an operand that was converted first. */
+  private finalValues(events: number[]): number[] {
+    const { trace } = this;
+    const isAssigned = events.some((id) => trace.kind(id) === EventKind.Assign);
+    const isParameter = (id: number): boolean =>
+      trace.kind(id) === EventKind.Param || trace.kind(id) === EventKind.ForeignParam;
+    // `"5"++` first makes a number, and the next event uses it.
+    const isConversion = (id: number): boolean =>
+      trace.kind(id) === EventKind.Operation &&
+      trace.has(id + 1) &&
+      trace.siteId(id + 1) === trace.siteId(id) &&
+      trace.a(id + 1) === id;
+    return events.filter((id) => !(isAssigned && isParameter(id)) && !isConversion(id));
+  }
+
+  private isCallbackOf(id: number): boolean {
+    const kind = this.trace.kind(id);
+    return (kind === EventKind.Call || kind === EventKind.NativeCall) && this.graph.isCallback(id);
+  }
+
+  /** The variable or property that an event gave a value to, as the source writes it; null for other events. */
+  private targetOf(id: number, node: Node | undefined): string | null {
+    const { trace } = this;
+    const source = this.graph.source(trace.fileOfSite(trace.siteId(id))!);
+    switch (trace.kind(id)) {
+      case EventKind.Assign:
+      case EventKind.Param:
+      case EventKind.ForeignParam:
+      case EventKind.Catch:
+        return source.boundName(trace.siteId(id))?.name ?? null;
+      case EventKind.Item:
+        // Patterns and builtins hand out items too, but do not store them.
+        return node?.type === 'ForOfStatement' || node?.type === 'ForInStatement'
+          ? (source.boundName(trace.siteId(id))?.name ?? null)
+          : null;
+      case EventKind.Write:
+      case EventKind.Attempt:
+        if (node?.type === 'AssignmentExpression') return oneLine(source.text(node.left));
+        return node?.type === 'UpdateExpression' ? oneLine(source.text(node.argument)) : null;
+      case EventKind.Operation:
+      case EventKind.Pick:
+        // `count++` and `total += price` have no other event when the target is a variable.
+        return node?.type === 'UpdateExpression' || node?.type === 'AssignmentExpression'
+          ? (source.boundName(trace.siteId(id))?.name ?? null)
+          : null;
+      default:
+        return null;
+    }
+  }
+
+  private explained(question: string, summary: string, roots: number[]): Answer {
+    return { question, summary, steps: this.rows.rows(roots, this.lines), remarks: this.remarks() };
   }
 
   at(file: TraceFile, location: Location, expression: string | null): Answer {
@@ -248,29 +312,28 @@ export class Investigation {
       const ran = this.reach(file).at(location.line).kind === 'ran';
       const fixed = this.fixedNames(file, location.line).find(({ name }) => name === expression);
       if (ran && fixed) {
-        const summary = `${fixed.name} is ${this.notes.format.origin(fixed.origin, 0)}`;
-        return {
-          question,
-          summary,
-          steps: this.rows.rows([fixed.origin], this.lines),
-          remarks: this.remarks(),
-        };
+        const value = this.notes.format.origin(fixed.origin, 0);
+        return this.explained(question, `${fixed.name} is ${value}`, [fixed.origin]);
       }
       if (ran && expression) throw new NoAnswer(`Nothing on line ${location.line} matches ${expression}.`);
       return this.whyNot(file, location, 'why');
     }
     const last = origins[origins.length - 1]!;
-    const value = this.notes.format.origin(last, this.trace.end);
+    if (last > 0 && this.trace.kind(last) === EventKind.Attempt)
+      return this.explained(question, this.notes.note(last), [last]);
+    const value = this.notes.format.origin(last, last);
     const times = origins.length > 1 ? ` (the last of ${origins.length} values)` : '';
     const isReturn = !expression && last > 0 && this.trace.kind(last) === EventKind.Return;
     const summary = isReturn
       ? `the function returns ${value}${times}`
       : `${expression ?? shorten(this.notes.code(last), 50)} is ${value}${times}`;
-    return { question, summary, steps: this.rows.rows([last], this.lines), remarks: this.remarks() };
+    return this.explained(question, summary, [last]);
   }
 
   values(file: TraceFile, location: Location, expression: string | null, most: number): ValueList {
-    const origins = this.occurrences(file, location, expression);
+    const origins = this.occurrences(file, location, expression).filter(
+      (id) => id < 0 || this.trace.kind(id) !== EventKind.Attempt,
+    );
     const question = `values ${location.path}:${location.line}${expression ? ` ${expression}` : ''}`;
     if (origins.length === 0)
       throw new NoAnswer(`No value was recorded for ${expression ?? `line ${location.line}`}.`);
@@ -377,6 +440,7 @@ const FIXED_KINDS = new Set<SiteKind>([
 ]);
 const timesText = (times: number): string => (times > 1 ? ` (${times} times)` : '');
 
+const STORING_KINDS = new Set<EventKind>([EventKind.Assign, EventKind.Write, EventKind.Attempt]);
 const VALUE_KINDS = new Set<EventKind>([
   ...[EventKind.Assign, EventKind.Operation, EventKind.Read, EventKind.ReadComputed, EventKind.Write],
   ...[EventKind.Call, EventKind.NativeCall, EventKind.Return, EventKind.Param, EventKind.ForeignParam],

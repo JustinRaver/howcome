@@ -9,6 +9,8 @@ export const shorten = (text: string, most: number): string =>
 
 export const oneLine = (text: string): string => text.replace(/\s+/g, ' ').trim();
 
+const counted = (count: number, name: string): string => `${count} ${name}${count === 1 ? '' : 's'}`;
+
 /** Prints recorded values the way they would be written in source code, short enough for one line. */
 export class Formatter {
   constructor(private readonly graph: Graph) {}
@@ -36,6 +38,8 @@ export class Formatter {
         return `${trace.strings[value.payload]!}n`;
       case Tag.Open:
         return 'nothing, because it threw';
+      case Tag.Getter:
+        return '[Getter]';
       case Tag.Object:
         return this.object(value.payload, moment, most, depth);
     }
@@ -46,7 +50,7 @@ export class Formatter {
     if (id === 0) return '?';
     const { trace } = this.graph;
     const value = trace.value(id);
-    if (value || id > 0) return this.value(value, Math.max(id, moment), most);
+    if (value || id > 0) return this.value(value, Math.max(trace.momentOf(id), moment), most);
     const file = trace.fileOfSite(-id);
     const site = trace.site(-id);
     if (!file || !site) return '?';
@@ -58,17 +62,21 @@ export class Formatter {
 
   private object(id: number, moment: number, most: number, depth: number): string {
     const state = this.graph.objects.stateAt(id, moment);
-    const slot = (one: Slot | undefined): string =>
-      one ? this.value(one.value, moment, Math.max(12, Math.floor(most / 2)), depth + 1) : 'empty';
+    const inner = Math.max(12, Math.floor(most / 2));
+    const slot = (one: Slot | null | undefined): string => {
+      if (one === null) return 'empty';
+      if (!one?.value) return one && one.origin < 0 ? this.origin(one.origin, moment, inner) : '?';
+      return this.value(one.value, moment, inner, depth + 1);
+    };
     switch (state.kind) {
       case ObjectKind.Function:
-        return state.className ? `function ${state.className}` : 'a function';
+        return state.className || 'a function';
       case ObjectKind.Date: {
-        const time = state.named.get('time')?.value.payload ?? NaN;
+        const time = state.named.get('time')?.value?.payload ?? NaN;
         return Number.isNaN(time) ? 'Invalid Date' : `Date ${new Date(time).toISOString()}`;
       }
       case ObjectKind.RegExp:
-        return this.graph.trace.strings[state.named.get('source')?.value.payload ?? 0] ?? 'a RegExp';
+        return this.graph.trace.strings[state.named.get('source')?.value?.payload ?? 0] ?? 'a RegExp';
       case ObjectKind.Error: {
         const message = this.graph.trace.stringOf(state.named.get('message')?.value);
         return shorten(`${state.className || 'Error'}: ${message ?? ''}`, most);
@@ -80,26 +88,40 @@ export class Formatter {
       case ObjectKind.Environment:
         return 'process.env';
       case ObjectKind.Array:
-        if (depth > 1) return `[${state.size} elements]`;
-        return this.list('[', ']', state.elements.length, (i) => slot(state.elements[i]), state.size, most);
+        return this.array(state, slot, most, depth);
       default:
         return this.namedObject(state, slot, most, depth);
     }
   }
 
+  private array(
+    state: ObjectState,
+    slot: (one: Slot | null | undefined) => string,
+    most: number,
+    depth: number,
+  ): string {
+    const prefix = state.className && state.className !== 'Array' ? `${state.className} ` : '';
+    if (depth > 1 || !state.isKnown) return `${prefix}[${counted(state.size, 'element')}]`;
+    return prefix + this.list('[', ']', state.size, (i) => slot(state.elements[i]), state.size, most);
+  }
+
   private namedObject(state: ObjectState, slot: (one: Slot) => string, most: number, depth: number): string {
     const prefix = state.className && state.className !== 'Object' ? `${state.className} ` : '';
-    if (depth > 1) return `${prefix}{…}`;
+    if (depth > 1 || !state.isKnown) return `${prefix}{…}`;
+    if (state.kind === ObjectKind.Map || state.kind === ObjectKind.Set) {
+      const entry = (i: number): string => {
+        const one = state.entries[i]!;
+        const key = slot({ value: one.key, origin: 0 });
+        return state.kind === ObjectKind.Set ? key : `${key} → ${slot(one)}`;
+      };
+      return prefix + this.list('{', '}', state.entries.length, entry, state.size, most);
+    }
     const entries = [...state.named];
-    const separator = state.kind === ObjectKind.Map ? ' → ' : ': ';
     const entry = (i: number): string => {
       const [key, one] = entries[i]!;
-      if (state.kind === ObjectKind.Set) return slot(one);
-      const shown =
-        separator === ' → ' ? JSON.stringify(key) : /^[\w$#]+$/.test(key) ? key : JSON.stringify(key);
-      return shown + separator + slot(one);
+      return `${/^[\w$#]+$/.test(key) ? key : JSON.stringify(key)}: ${slot(one)}`;
     };
-    return prefix + this.list('{', '}', entries.length, entry, state.size, most);
+    return prefix + this.list('{', '}', entries.length, entry, Math.max(state.size, entries.length), most);
   }
 
   private list(
@@ -121,7 +143,7 @@ export class Formatter {
       parts.push(text);
       length += text.length + 2;
     }
-    if (parts.length === 0) return size > 0 ? `${open}${size} items${close}` : open + close;
+    if (parts.length === 0) return open + close;
     const space = open === '{' ? ' ' : '';
     return open + space + parts.join(', ') + space + close;
   }

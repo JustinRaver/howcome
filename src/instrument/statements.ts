@@ -248,7 +248,7 @@ function iteration(g: Generator, node: acorn.ForInStatement | acorn.ForOfStateme
     if (isAwait) {
       const list = g.fn.temporary();
       const origin = g.fn.temporary();
-      const items = `${h}.eachAsync(${s},${g.decision},${list}=${right.c},${origin}=${right.o},${text})`;
+      const items = `${list}=${h}.eachAsync(${s},${g.decision},${right.c},${origin}=${right.o},${text})`;
       head = `const ${item} of ${items}`;
       round = `${h}.asyncItem(${s},${g.decision},${list},${origin},${item})`;
       value = { c: item, o: d };

@@ -1,6 +1,6 @@
-import { EventKind, ObjectKind } from '../trace/kinds.js';
+import { EventKind } from '../trace/kinds.js';
 import { Calls, Spread } from './calls.js';
-import { isObject } from './core.js';
+import { isObject, NO_TRIGGER } from './core.js';
 import { type Cell, type Shadow, shadowOf } from './heap.js';
 import { types } from 'node:util';
 import { isArray, SafeMap } from './safe.js';
@@ -12,19 +12,36 @@ export interface Item {
   c: Item;
 }
 
-/** Origins for an iterator that a builtin made from a known collection, one per step. */
+/** Origins for an iterator that a builtin made from a known collection. They are looked up at every step. */
 export class StepCell implements Cell {
   link = null;
   sent = 0;
-  private step = 0;
-  constructor(
-    private readonly origins: number[],
-    readonly settle: ((value: unknown) => void) | null = null,
-  ) {}
-  get origin(): number {
-    return this.origins[this.step++] ?? 0;
+  origin = 0;
+  readonly settle: (value: unknown) => void;
+  constructor(originOf: (value: unknown) => number) {
+    this.settle = (value) => {
+      this.origin = originOf(value);
+    };
   }
-  set origin(_ignored: number) {}
+}
+
+/** Hands out an array to `for await` one by one, and knows which element was the last one. */
+class Turns {
+  position = -1;
+  // `instanceof` would run the traps of a proxy.
+  readonly #isTurns = true;
+  static is(value: unknown): value is Turns {
+    return isObject(value) && #isTurns in value;
+  }
+  constructor(readonly list: unknown[]) {}
+  [Symbol.iterator](): { next(): { done: boolean; value: unknown } } {
+    return {
+      next: () => {
+        const done = ++this.position >= this.list.length;
+        return { done, value: done ? undefined : this.list[this.position] };
+      },
+    };
+  }
 }
 
 const item = (value: unknown, origin: number): Item => {
@@ -33,6 +50,7 @@ const item = (value: unknown, origin: number): Item => {
   return made;
 };
 
+const { hasOwn } = Object;
 const arrayIterator = Array.prototype[Symbol.iterator];
 const ArrayIteratorPrototype = Object.getPrototypeOf([][Symbol.iterator]()) as { next: () => unknown };
 const arrayIteratorNext = ArrayIteratorPrototype.next;
@@ -55,12 +73,19 @@ export class Iteration extends Calls {
     );
   }
 
-  elementOrigin(shadow: Shadow, index: number, value: unknown, s: number, d: number): number {
+  /** Origin of an element, for an event that keeps the value itself. */
+  elementOrigin(
+    list: unknown[],
+    shadow: Shadow,
+    index: number,
+    value: unknown,
+    s: number,
+    d: number,
+  ): number {
     const known = shadow.elements?.[index] ?? 0;
-    if (known === 0) return shadow.base && this.inherit(shadow.base, value);
-    const origin = this.verified(known, value, shadow, s, d);
-    if (origin !== known) shadow.elements![index] = origin;
-    return origin;
+    if (known !== 0)
+      return this.fits(known, value) ? known : this.partOf(list, shadow, index, value, 0, s, d);
+    return hasOwn(list, index) ? this.inherit(shadow.base, value) : 0;
   }
 
   /** An iterator that yields items. `advance` is called for each step and returns null at the end. */
@@ -80,7 +105,7 @@ export class Iteration extends Calls {
       next = () => {
         if (count >= value.length) return null;
         const element = value[count];
-        const from = recorder.elementOrigin(shadow, count, element, s, d);
+        const from = recorder.elementOrigin(value, shadow, count, element, s, d);
         return item(element, recorder.log.write(EventKind.Item, s, d, origin, from, count++, element));
       };
     } else {
@@ -92,6 +117,7 @@ export class Iteration extends Calls {
         recorder.trigger = d;
         recorder.native = 0;
         const result = Reflect.apply(step, iterator, []) as { done?: boolean; value: unknown };
+        recorder.trigger = NO_TRIGGER;
         if (!isObject(result)) throw new TypeError(`Iterator result ${String(result)} is not an object`);
         if (result.done) {
           recorder.native = native;
@@ -146,22 +172,27 @@ export class Iteration extends Calls {
     }
     const made = shadowOf(result);
     if (made) return this.slot(made, 'value') || made.base;
-    if (isObject(source)) {
-      const shadow = shadowOf(source);
-      if (shadow?.entries) return this.entryOrigin(shadow, source, value, count);
-      if (shadow?.elements) return shadow.elements[count] ?? shadow.base;
-      return shadow?.base ?? 0;
-    }
-    return 0;
+    if (!isObject(source)) return 0;
+    const shadow = shadowOf(source);
+    if (!shadow) return 0;
+    if (shadow.entries) return this.entryOrigin(shadow, source, value);
+    const known = shadow.elements?.[count] ?? 0;
+    return known !== 0 && this.fits(known, value) ? known : shadow.base;
   }
 
   /** Origin of a member of a Set, or of the pair that a Map hands out. */
-  private entryOrigin(shadow: Shadow, source: object, value: unknown, _count: number): number {
-    if (this.heap.kinds.data[shadow.id] === ObjectKind.Set) return shadow.entries!.get(value)?.key ?? 0;
-    if (!this.isPlainArray(value) || !types.isMap(source)) return 0;
-    const known = shadow.entries!.get(value[0]);
-    if (known) this.heap.shadow(value).elements = [known.key, known.value];
+  private entryOrigin(shadow: Shadow, source: object, value: unknown): number {
+    if (types.isSet(source)) return shadow.entries!.get(value)?.key || this.inherit(shadow.base, value);
+    if (types.isMap(source) && isArray(value)) this.pairFrom(shadow, value);
     return 0;
+  }
+
+  /** `pair` is a new array with a key of a Map and its value. */
+  pairFrom(shadow: Shadow, pair: unknown[]): void {
+    const known = shadow.entries?.get(pair[0]);
+    const of = this.heap.shadow(pair);
+    if (known) of.elements = [known.key, known.value];
+    else of.base = shadow.base;
   }
 
   private open(s: number, d: number, value: unknown, origin: number, text: string): AnyIterator {
@@ -179,6 +210,7 @@ export class Iteration extends Calls {
     this.native = 0;
     // A generator method announces its cell on the frame of the call, so it needs one.
     const iterator = this.enterDirectly(s, d, method, value) as AnyIterator;
+    this.trigger = NO_TRIGGER;
     this.native = native;
     this.current = current;
     if (!isObject(iterator)) throw new TypeError('Result of the Symbol.iterator method is not an object');
@@ -243,19 +275,14 @@ export class Iteration extends Calls {
   spread(s: number, d: number, value: unknown, origin: number): Spread {
     if (this.isPlainArray(value)) {
       const shadow = this.heap.shadow(value);
-      const values = value.slice();
-      if (!shadow.elements)
-        return new Spread(
-          values,
-          values.map(() => shadow.base || origin),
-          origin,
-        );
-      return new Spread(
+      const values: unknown[] = [];
+      const origins: number[] = [];
+      for (let i = 0; i < value.length; i++) {
         // Holes become undefined, as with every iteration.
-        Array.from(values),
-        Array.from(values, (one, i) => this.elementOrigin(shadow, i, one, s, d) || origin),
-        origin,
-      );
+        values[i] = value[i];
+        origins[i] = hasOwn(value, i) ? this.partOf(value, shadow, i, value[i], origin, s, d) : 0;
+      }
+      return new Spread(values, origins, origin);
     }
     const values: unknown[] = [];
     const origins: number[] = [];
@@ -286,15 +313,27 @@ export class Iteration extends Calls {
       this.throws(s, d, error, origin, 0);
       throw error;
     }
-    return value;
+    const isSync =
+      this.isPlainArray(value) &&
+      (value as { [Symbol.asyncIterator]?: unknown })[Symbol.asyncIterator] === undefined;
+    return isSync ? new Turns(value) : value;
   }
   asyncItem(s: number, d: number, source: unknown, origin: number, value: unknown): number {
-    const shadow = isObject(source) ? shadowOf(source) : undefined;
+    this.heap.epoch++;
     let from = 0;
-    if (shadow?.cell) from = this.cellOrigin(shadow.cell);
-    else if (shadow?.elements) {
-      const index = shadow.elements.findIndex((o) => o !== undefined && this.fits(o, value));
-      if (index >= 0) from = shadow.elements[index]!;
+    if (Turns.is(source)) {
+      const { list, position } = source;
+      const element = list[position];
+      const cell = isObject(element) ? shadowOf(element)?.cell : null;
+      if (cell) {
+        cell.settle?.(value);
+        from = this.cellOrigin(cell);
+      } else from = this.elementOrigin(list, this.heap.shadow(list), position, element, s, d);
+      if (!this.fits(from, value)) from = 0;
+    } else {
+      const cell = isObject(source) ? shadowOf(source)?.cell : null;
+      if (cell) from = this.cellOrigin(cell);
+      if (!this.fits(from, value)) from = 0;
     }
     return this.log.write(EventKind.Item, s, d, origin, from, -1, value);
   }
@@ -349,11 +388,12 @@ export class Iteration extends Calls {
     this.pending = null;
     const cell = isObject(promise) ? shadowOf(promise)?.cell : null;
     cell?.settle?.(value);
-    this.log.finish(id, cell ? this.cellOrigin(cell) : 0, value);
-    if (isObject(value) && !cell) {
-      const shadow = this.heap.shadow(value);
-      if (shadow.base === 0 && !shadow.elements && !shadow.named && !shadow.shared) shadow.base = id;
+    this.heap.epoch++;
+    if (isObject(value) && !cell && !shadowOf(value)?.description) {
+      this.heap.release(value, 0, true);
+      this.inherit(id, value);
     }
+    this.log.finish(id, cell ? this.cellOrigin(cell) : 0, value);
     this.o = id;
     return value;
   }

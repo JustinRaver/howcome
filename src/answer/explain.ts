@@ -172,6 +172,7 @@ export class Explainer {
     const { graph } = this;
     const { id } = cause;
     const edges = this.edges(id, cause.edge?.mode ?? 'value', cause.edge?.focus);
+    if (!cause.edge) edges.push(...graph.changesFor(id));
     const carrier = this.carrier(id);
     const isFixed = !edges.some(({ to, kind }) => to > 0 && kind !== 'decision' && kind !== 'omission');
     return edges.map((edge) => {
@@ -212,6 +213,8 @@ export class Explainer {
       const since = Math.max(trace.b(id), 0);
       for (const to of this.graph.omissions.ofProperty(key, since, id))
         edges.push({ to, kind: 'omission', mode: 'run' });
+      for (const to of graph.objects.attemptsOn(this.notes.objectOf(id), key))
+        if (to > since && to < id) edges.push({ to, kind: 'content', mode: 'value' });
     }
     for (const edge of [...edges]) if (edge.to > 0 && edge.kind !== 'decision') omitted(edge.to, id);
     return edges;
@@ -323,7 +326,12 @@ export class Explainer {
     const keys = new Set([...left.named.keys(), ...right.named.keys()]);
     const length = Math.max(left.elements.length, right.elements.length);
     const pairs = [...keys].map((key) => [left.named.get(key), right.named.get(key)] as const);
-    for (let i = 0; i < length; i++) pairs.push([left.elements[i], right.elements[i]]);
+    for (let i = 0; i < length; i++)
+      pairs.push([left.elements[i] ?? undefined, right.elements[i] ?? undefined]);
+    for (const entry of left.entries)
+      pairs.push([entry, right.entries.find(({ key }) => objects.isSame(key, entry.key))]);
+    for (const entry of right.entries)
+      if (!left.entries.some(({ key }) => objects.isSame(key, entry.key))) pairs.push([undefined, entry]);
     if (left.elements.length !== right.elements.length) {
       for (const change of [...objects.changesOf(a), ...objects.changesOf(b)]) {
         if (change <= moment) found.push({ to: change, kind: 'content', mode: 'run' });
@@ -346,16 +354,11 @@ export class Explainer {
     }
     for (const [one, other] of pairs) {
       if (one && other) {
-        if (one.value.tag === Tag.Object && other.value.tag === Tag.Object) {
+        if (one.value?.tag === Tag.Object && other.value?.tag === Tag.Object) {
           this.compare(one.value.payload, other.value.payload, moment, found, depth + 1, seen);
           continue;
         }
-        const same =
-          one.value.tag === other.value.tag &&
-          (trace.stringOf(one.value) !== null
-            ? trace.stringOf(one.value) === trace.stringOf(other.value)
-            : Object.is(one.value.payload, other.value.payload));
-        if (same) continue;
+        if (objects.isSame(one.value, other.value)) continue;
       }
       const texts = [one, other].map((slot) => trace.stringOf(slot?.value));
       const focuses = texts[0] && texts[1] ? difference(texts[0], texts[1]) : null;
@@ -391,13 +394,14 @@ export class Explainer {
         break;
       }
       for (const edge of this.edges(id, mode)) queue.push([edge.to, edge.mode]);
+      if (roots.includes(id)) for (const edge of this.graph.changesFor(id)) queue.push([edge.to, edge.mode]);
     }
     return { events, complete };
   }
 
   private isFunction(id: number): boolean {
     const object = this.graph.objectId(id);
-    return object !== 0 && this.graph.trace.heap.kinds[object] === ObjectKind.Function;
+    return object !== 0 && this.graph.objects.kindOf(object) === ObjectKind.Function;
   }
 
   private isLoop(id: number): boolean {
@@ -411,6 +415,7 @@ export class Explainer {
     if (id < 0) return false;
     const kind = trace.kind(id);
     if (kind === EventKind.Call) return trace.has(trace.b(id));
+    if (kind === EventKind.Part) return trace.has(trace.a(id));
     if (kind !== EventKind.Param && kind !== EventKind.Return && kind !== EventKind.Assign) return false;
     return trace.has(trace.a(id));
   }

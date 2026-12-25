@@ -1,6 +1,6 @@
 import type { Node } from '../instrument/scope.js';
 import { SiteKind } from '../instrument/sites.js';
-import { CallFlag, EventKind, ObjectKind, Tag } from '../trace/kinds.js';
+import { AssignmentEffect, CallFlag, ChangeReason, EventKind, ObjectKind, Tag } from '../trace/kinds.js';
 import { Formatter, nearest, oneLine, shorten } from './format.js';
 import type { Graph } from './graph.js';
 
@@ -43,9 +43,7 @@ export class Notes {
   note(id: number): string {
     const { trace } = this.graph;
     if (id < 0) return this.staticNote(id);
-    const kindOfEvent = trace.kind(id);
-    const isCall = kindOfEvent === EventKind.Call || kindOfEvent === EventKind.NativeCall;
-    const value = this.format.value(trace.value(id), isCall ? this.graph.endOfCall(id) : id);
+    const value = this.format.value(trace.value(id), trace.momentOf(id));
     switch (trace.kind(id)) {
       case EventKind.Assign:
         return `${targetName(trace.extra(id).t)} is ${value}${this.defaultHint(id)}`;
@@ -59,7 +57,13 @@ export class Notes {
       case EventKind.Write:
         return this.writeNote(id, value);
       case EventKind.EntryWrite:
-        return `the entry ${this.keyOf(id)} becomes ${value}`;
+        return this.entryNote(id, value);
+      case EventKind.Attempt:
+        return this.attemptNote(id, value);
+      case EventKind.Part: {
+        const key = trace.c(id) === 0 ? '' : this.keyOf(id);
+        return `${key === '' ? 'the value' : /^\d+$/.test(key) ? `element ${key}` : `"${key}"`} is ${value}`;
+      }
       case EventKind.Call:
         return this.callNote(id, value);
       case EventKind.NativeCall:
@@ -79,9 +83,11 @@ export class Notes {
       case EventKind.Entry:
         if (trace.a(id)) return `called by ${this.code(trace.a(id), 50)}`;
         // Getters, setters and iterators run without a call in the source.
-        return trace.decision(id) ? 'called by the language itself' : 'called by code that is not recorded';
+        return trace.b(id)
+          ? 'called by the language itself'
+          : 'called by the language itself or by code that is not recorded';
       case EventKind.ForeignParam:
-        return `${targetName(trace.extra(id).t)} is ${value}, passed in by code that is not recorded`;
+        return `${targetName(trace.extra(id).t)} is ${value}, passed in by ${this.callerOf(trace.a(id))}`;
       case EventKind.Item:
         return this.itemNote(id, value);
       case EventKind.ItemsEnd: {
@@ -94,7 +100,9 @@ export class Notes {
       case EventKind.Yield:
         return trace.b(id) ? `next() sent ${value}` : `yields ${value}`;
       case EventKind.Delete:
-        return `deletes "${this.keyOf(id)}"`;
+        return this.isEntry(id)
+          ? `deletes ${this.format.origin(this.keyOrigin(id), id, 30)}`
+          : `deletes "${this.keyOf(id)}"`;
       case EventKind.Foreign:
         return this.foreignNote(id, value);
       case EventKind.Catch:
@@ -202,6 +210,19 @@ export class Notes {
   }
 
   private writeNote(id: number, value: string): string {
+    const { trace, objects } = this.graph;
+    const given = trace.value(trace.b(id));
+    // Typed arrays and the length of arrays convert what they get.
+    const isConverted =
+      given &&
+      this.graph.node(id)?.type === 'AssignmentExpression' &&
+      !objects.isSame(given, trace.value(id));
+    const reason = isConverted ? `, because it cannot hold ${this.format.value(given, id, 30)}` : '';
+    return `${this.targetText(id)} becomes ${value}${reason}`;
+  }
+
+  /** What an assignment is to, as the source writes it. */
+  private targetText(id: number): string {
     const node = this.graph.node(id);
     const target =
       node?.type === 'AssignmentExpression'
@@ -212,7 +233,7 @@ export class Notes {
     const key = this.keyOf(id);
     const isComputed = target?.type === 'MemberExpression' && target.computed;
     const name = target ? this.textOf(id, target, 40) : key;
-    return `${name}${isComputed ? ` (key ${JSON.stringify(key)})` : ''} becomes ${value}`;
+    return `${name}${isComputed ? ` (key ${JSON.stringify(key)})` : ''}`;
   }
 
   private paramNote(id: number, value: string): string {
@@ -239,6 +260,14 @@ export class Notes {
   }
 
   /** A default value is only used for undefined, which surprises when the value is null. */
+  /** Who called the function that began with `entry`, which is not a call in recorded code. */
+  private callerOf(entry: number): string {
+    const { trace } = this.graph;
+    const call = trace.has(entry) ? trace.a(entry) : 0;
+    if (call > 0) return this.code(call, 40);
+    return trace.has(entry) && trace.b(entry) ? 'the language itself' : 'code that is not recorded';
+  }
+
   private defaultHint(id: number): string {
     const node = this.graph.node(id);
     const source = this.graph.trace.fileOfSite(this.graph.trace.siteId(id));
@@ -255,24 +284,33 @@ export class Notes {
   /** The call with the values of its arguments, like `shipping("eu", 1.3)`. */
   callText(id: number, most = 60): string {
     const callee = oneLine(this.graph.trace.extra(id).t ?? '');
-    const origins = this.graph.arguments(id);
-    // Builtins pass more to a callback than it usually takes.
-    if (this.graph.isCallback(id))
-      while (origins.length > 1 && origins[origins.length - 1] === 0) origins.pop();
-    const parts = origins.map((origin) => this.format.origin(origin, id - 1, 28));
+    const parts = this.graph.arguments(id).map((origin) => this.format.origin(origin, id - 1, 28));
     return `${shorten(callee, 36)}(${shorten(parts.join(', '), most)})`;
+  }
+
+  /** For a function that ran: where and with what it was called. */
+  startNote(id: number): string {
+    const callee = this.graph.trace.extra(id).t ?? '';
+    if (this.graph.isCallback(id)) return `called by ${shorten(oneLine(callee), 36)}${this.givenTo(id)}`;
+    // A function that is called where it is written has no name.
+    if (callee.startsWith('(intermediate value)') && !callee.includes(').')) return 'called here';
+    return `called here: ${this.callText(id)}`;
+  }
+
+  /** What a builtin passed to a callback; it usually passes more than the function takes. */
+  private givenTo(id: number): string {
+    const isReduce = /reduce(Right)?$/.test(this.graph.trace.extra(id).t ?? '');
+    const given = this.graph.arguments(id).slice(0, isReduce ? 2 : 1);
+    return given.length
+      ? ` for ${given.map((origin) => this.format.origin(origin, id - 1, 28)).join(', ')}`
+      : '';
   }
 
   private callNote(id: number, value: string): string {
     const { trace } = this.graph;
+    if (this.graph.isCallback(id)) return `the function gave ${value}${this.givenTo(id)}`;
     const text = this.callText(id);
     if (trace.list(trace.c(id), 0) & CallFlag.Construct) return `${/^super/.test(text) ? '' : 'new '}${text}`;
-    if (this.graph.isCallback(id)) {
-      const isReduce = /reduce(Right)?$/.test(trace.extra(id).t ?? '');
-      const passed = this.graph.arguments(id).slice(0, isReduce ? 2 : 1);
-      const given = passed.map((origin) => this.format.origin(origin, id - 1, 28)).join(', ');
-      return `the function gave ${value}${given && ` for ${given}`}`;
-    }
     return trace.value(id)?.tag === Tag.Open ? `${text} did not return` : `${text} returned ${value}`;
   }
 
@@ -306,7 +344,7 @@ export class Notes {
     if (method !== 'test' && method !== 'exec') return '';
     const object = this.graph.objectId(this.graph.receiver(id));
     const start = object && this.graph.objects.stateAt(object, id - 1).named.get('lastIndex');
-    if (!start || start.value.tag !== Tag.Number || start.value.payload === 0) return '';
+    if (!start || start.value?.tag !== Tag.Number || start.value.payload === 0) return '';
     return ` (it started at lastIndex ${start.value.payload}, where the match before ended)`;
   }
 
@@ -379,11 +417,53 @@ export class Notes {
     return `element ${trace.c(id)} is ${value}`;
   }
 
+  /** Origin of the key that an event used on an object. */
+  private keyOrigin(id: number): number {
+    const { trace } = this.graph;
+    return trace.list(trace.c(id), 2);
+  }
+
+  /** Whether an event is about an entry of a Map or Set instead of a property. */
+  private isEntry(id: number): boolean {
+    const { trace } = this.graph;
+    return trace.c(id) !== 0 && trace.list(trace.c(id), 1) === 0;
+  }
+
+  private entryNote(id: number, value: string): string {
+    if (this.graph.objects.kindOf(this.objectOf(id)) === ObjectKind.Set) return `adds ${value}`;
+    return `the entry for ${this.format.origin(this.keyOrigin(id), id, 30)} becomes ${value}`;
+  }
+
+  /** An assignment that did not simply store its value. */
+  private attemptNote(id: number, value: string): string {
+    const { trace } = this.graph;
+    const effect = trace.list(trace.c(id), 3) as AssignmentEffect;
+    const target = this.targetText(id);
+    switch (effect) {
+      case AssignmentEffect.Setter:
+        return `the setter of ${target} gets ${value}`;
+      case AssignmentEffect.Proxy:
+        return `the Proxy gets ${value} for ${target}`;
+      default:
+        return `the assignment of ${value} to ${target} has no effect: the property cannot be changed`;
+    }
+  }
+
   private foreignNote(id: number, value: string): string {
     const { trace } = this.graph;
     const call = trace.a(id);
-    const by =
-      call && trace.has(call) ? `; the last such code that got the object is ${this.code(call, 40)}` : '';
-    return `${this.code(id, 40)} is ${value}: it was changed by code that is not recorded${by}`;
+    const name = this.isEntry(id)
+      ? `the entry for ${this.format.origin(this.keyOrigin(id), id, 30)}`
+      : `"${this.keyOf(id)}"`;
+    const reason = trace.list(trace.c(id), 3);
+    const hasCall = call > 0 && trace.has(call);
+    const text = hasCall ? this.code(call, 40) : '';
+    if (hasCall && reason === ChangeReason.Builtin) return `${name} is ${value} after ${text}`;
+    if (reason === ChangeReason.Memory)
+      return `${name} is ${value}: it was changed through another array for the same memory`;
+    if (hasCall && trace.extra(call).t === 'Proxy')
+      return `${name} is ${value}: it was changed through the Proxy`;
+    const last = hasCall ? `; the last such code that got the object is ${text}` : '';
+    return `${name} is ${value}: it was changed by code that is not recorded${last}`;
   }
 }

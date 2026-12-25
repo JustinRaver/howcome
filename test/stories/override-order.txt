@@ -1,13 +1,13 @@
 
 Error: Theme is light
 
-#19  override-order.js:5  if (options.theme !== 'dark') throw new Error(`Theme is ${options.theme}`);
+#18  override-order.js:5  if (options.theme !== 'dark') throw new Error(`Theme is ${options.theme}`);
                             options.theme is "light"; "light" !== "dark" is true
-#10  override-order.js:3  const options = Object.assign({}, saved, defaults);
+#9   override-order.js:3  const options = Object.assign({}, saved, defaults);
                             theme becomes "light"; Object.assign({}, { theme: "dark" }, { theme: "light", size: 12 })
                             gave { theme: "light", size: 12 }
 #2   override-order.js:1  const defaults = { theme: 'light', size: 12 };    ← defaults is { theme: "light", size: 12 }
 #6   override-order.js:2  const saved = Object.fromEntries([['theme', 'dark']]);
                             Object.fromEntries([["theme", … 1 more]]) gave { theme: "dark" }
 
-Ask about one step: howcome why '#10'
+Ask about one step: howcome why '#9'

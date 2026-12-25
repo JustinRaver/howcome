@@ -1,7 +1,8 @@
 import { FUNCTION_MARK, type LiteralValue, type Site, SiteKind } from '../instrument/sites.js';
 import { EventKind } from '../trace/kinds.js';
-import { Heap, type Shadow, shadowOf, siteOfFunction } from './heap.js';
+import { Heap, shadowOf, siteOfFunction } from './heap.js';
 import type { Log } from './log.js';
+import type { Trust } from './trust.js';
 
 /** One call that is being prepared or running. */
 export interface Frame {
@@ -20,7 +21,11 @@ export interface Frame {
   /** State of the recorder to return to after the call. */
   native: number;
   current: number;
+  /** The construction whose fields were getting their values when this call began. */
+  waiting: Frame | null;
   cell: import('./heap.js').Cell | null;
+  /** What the called code may do to the objects that it got. */
+  trust: Trust;
 }
 
 export interface EscapedError {
@@ -28,6 +33,9 @@ export interface EscapedError {
   id: number;
   error: unknown;
 }
+
+/** Nothing is running that starts functions by itself. */
+export const NO_TRIGGER = -1;
 
 const OVERFLOW_MESSAGE = 'Maximum call stack size exceeded';
 /** Nested calls that prove a recursion without end. */
@@ -57,8 +65,8 @@ export class Core {
   pending: Frame | null = null;
   /** Counts how often recorded functions were entered. Shows whether a getter or a trap ran. */
   entered = 0;
-  /** Decision of the latest property access, for getters and setters that it starts. */
-  trigger = 0;
+  /** Decision of the running property access or operator, for getters and conversions that it starts. */
+  trigger = NO_TRIGGER;
   /** Errors that left the recorded code and were not caught by it. */
   readonly escaped: EscapedError[] = [];
   /** The latest errors that unrecorded code caught: a test runner may have reported them. */
@@ -68,6 +76,7 @@ export class Core {
   constructor(maxChunks: number) {
     this.heap = new Heap(maxChunks);
     this.log = this.heap.log;
+    this.heap.compare.recalls = (origin, value) => this.recalls(origin, value);
     this.sites.push([SiteKind.Module, 0, 0]);
   }
 
@@ -93,6 +102,29 @@ export class Core {
     const literal = this.literal(origin);
     if (literal === undefined || (typeof literal === 'object' && literal !== null)) return true;
     return literal === value;
+  }
+
+  /** Whether the origin is certain to have given exactly this value. */
+  recalls(origin: number, value: unknown): boolean {
+    if (origin > 0) return this.log.recalls(origin, value);
+    const [kind, , , extra] = this.sites[-origin] ?? [];
+    if (kind === SiteKind.Function || kind === SiteKind.Class)
+      return typeof value === 'function' && this.siteOf(value) === -origin;
+    const literal = extra?.v;
+    if (literal === undefined || origin === 0) return false;
+    if (typeof literal !== 'object' || literal === null) return Object.is(literal, value);
+    if ('u' in literal) return value === undefined;
+    if ('n' in literal) return Object.is(Number(literal.n), value);
+    return value === BigInt(literal.big);
+  }
+
+  /**
+   * The origin of a value that is handed on. It always stands for exactly this value: when `origin` does not, for
+   * example because it made the object around the value, an event of its own is written.
+   */
+  carried(origin: number, value: unknown, s: number, d: number, container = 0): number {
+    if (origin !== 0 && this.recalls(origin, value)) return origin;
+    return this.log.write(EventKind.Part, s, d, origin || container, 0, 0, value);
   }
 
   siteOf(fn: object): number {
@@ -150,12 +182,6 @@ export class Core {
     const { escaped, swallowed } = this;
     while (escaped.length && escaped[escaped.length - 1]!.id > id) swallowed.push(escaped.pop()!);
     if (swallowed.length > 100) swallowed.splice(0, 50);
-  }
-
-  /** Origin of a stored value. A value that no longer fits its origin was changed by unrecorded code. */
-  protected verified(origin: number, value: unknown, shadow: Shadow, site: number, decision: number): number {
-    if (origin === 0 || this.fits(origin, value)) return origin;
-    return this.log.write(EventKind.Foreign, site, decision, shadow.handedTo, origin, 0, value);
   }
 }
 

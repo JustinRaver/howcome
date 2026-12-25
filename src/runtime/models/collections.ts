@@ -1,8 +1,8 @@
 import { types } from 'node:util';
 import { EventKind } from '../../trace/kinds.js';
-import { type Frame, isObject } from '../core.js';
-import { SafeMap, SafeWeakMap } from '../safe.js';
-import { type EntryOrigins, entryName, type Shadow, shadowOf } from '../heap.js';
+import type { Frame } from '../core.js';
+import { eachEntry, isArray, SafeMap, SafeWeakMap } from '../safe.js';
+import { type EntryOrigins, newSlots, type Shadow, shadowOf } from '../heap.js';
 import { StepCell } from '../iteration.js';
 import type { Modules } from '../modules.js';
 import { elementOrigins } from './array.js';
@@ -18,61 +18,91 @@ type CollectionModel = (
 const entriesOf = (shadow: Shadow, weak = false): EntryOrigins =>
   (shadow.entries ??= weak ? (new SafeWeakMap() as unknown as EntryOrigins) : new SafeMap());
 
-function wroteEntry(
+const { get: sizeOfMap } = Object.getOwnPropertyDescriptor(Map.prototype, 'size')!;
+const { get: sizeOfSet } = Object.getOwnPropertyDescriptor(Set.prototype, 'size')!;
+const { keys: keysOfMap } = Map.prototype;
+const { keys: keysOfSet } = Set.prototype;
+
+/** The collection has another number of entries now. */
+function resized(shadow: Shadow, self: unknown): void {
+  if (types.isMap(self)) shadow.size = Reflect.apply(sizeOfMap!, self, []) as number;
+  else if (types.isSet(self)) shadow.size = Reflect.apply(sizeOfSet!, self, []) as number;
+}
+
+/** Notes a change of an entry. The key is told by an origin that gave exactly this key. */
+function noteEntry(
   r: Modules,
   frame: Frame,
-  key: unknown,
-  keyOrigin: number,
+  shadow: Shadow,
+  kind: typeof EventKind.EntryWrite | typeof EventKind.Delete,
   value: unknown,
   origin: number,
-): number {
-  const list = [r.heap.see(frame.self as object), r.log.key(entryName(key)), keyOrigin];
-  return r.note(EventKind.EntryWrite, frame, list, [], value, origin);
+): { key: number; event: number } {
+  resized(shadow, frame.self);
+  const { 0: given } = frame.args;
+  // Collections store -0 as 0.
+  const key = r.carried(frame.origins![0] ?? 0, given === 0 ? 0 : given, frame.site, frame.id);
+  const event = r.note(kind, frame, [shadow.id, 0, key], [], value, origin);
+  return { key, event };
 }
 
 const setModel =
   (weak: boolean): CollectionModel =>
   (r, frame, shadow, run) => {
     const result = run();
-    const { 0: key, 1: value } = frame.args;
-    const { 0: keyOrigin = 0, 1: valueOrigin = 0 } = frame.origins!;
-    const event = wroteEntry(r, frame, key, keyOrigin, value, valueOrigin);
-    entriesOf(shadow, weak).set(key, { key: keyOrigin, value: event });
+    const { 0: given, 1: value } = frame.args;
+    const { key, event } = noteEntry(r, frame, shadow, EventKind.EntryWrite, value, frame.origins![1] ?? 0);
+    entriesOf(shadow, weak).set(given, { key, value: event });
+    r.shares(shadow, given);
+    r.shares(shadow, value);
     r.moved = frame.selfOrigin;
     return result;
   };
 
 const getModel: CollectionModel = (r, frame, shadow, run) => {
   const result = run();
+  if (result === undefined) return result;
   const origin = shadow.entries?.get(frame.args[0])?.value ?? 0;
-  r.moved = result === undefined && !origin ? 0 : origin && r.fits(origin, result) ? origin : shadow.base;
+  r.moved = origin && r.fits(origin, result) ? origin : r.inherit(shadow.base, result);
   return result;
 };
 
 const addModel =
   (weak: boolean): CollectionModel =>
   (r, frame, shadow, run) => {
+    const { self, args } = frame;
+    const { 0: value } = args;
+    const isNew = !Reflect.apply(weak ? hasWeakly : hasMember, self, [value]);
     const result = run();
-    const { 0: value } = frame.args;
-    const entries = entriesOf(shadow, weak);
-    if (!entries.get(value)) {
-      const event = wroteEntry(r, frame, value, 0, value, frame.origins![0] ?? 0);
-      entries.set(value, { key: event, value: event });
+    if (isNew) {
+      const { event } = noteEntry(
+        r,
+        frame,
+        shadow,
+        EventKind.EntryWrite,
+        value === 0 ? 0 : value,
+        frame.origins![0] ?? 0,
+      );
+      entriesOf(shadow, weak).set(value, { key: event, value: event });
+      r.shares(shadow, value);
     }
     r.moved = frame.selfOrigin;
     return result;
   };
+const hasMember = Set.prototype.has;
+const hasWeakly = WeakSet.prototype.has;
 
 const deleteModel: CollectionModel = (r, frame, shadow, run) => {
   const result = run();
   shadow.entries?.delete(frame.args[0]);
-  if (result) r.note(EventKind.Delete, frame, [shadow.id, r.log.key(entryName(frame.args[0])), 0], []);
+  if (result) noteEntry(r, frame, shadow, EventKind.Delete, undefined, 0);
   return result;
 };
 
 const clearModel: CollectionModel = (r, frame, shadow, run) => {
   const result = run();
-  shadow.entries = null;
+  shadow.entries = new SafeMap();
+  resized(shadow, frame.self);
   r.note(EventKind.Refill, frame, [shadow.id, 0], []);
   return result;
 };
@@ -83,7 +113,9 @@ const forEachModel: CollectionModel = (r, frame, shadow, run) => {
   return run([
     (value: unknown, key: unknown, collection: unknown) => {
       const known = shadow.entries?.get(key);
-      const origins = [known?.value ?? shadow.base, known?.key ?? shadow.base, frame.selfOrigin];
+      const from = (origin: number | undefined, of: unknown): number =>
+        r.carried(origin ?? 0, of, frame.site, frame.id, r.inherit(shadow.base, of));
+      const origins = [from(known?.value, value), from(known?.key, key), frame.selfOrigin];
       return r.invoke(frame, callback, frame.origins![0]!, thisArg, [value, key, collection], origins);
     },
   ]);
@@ -93,28 +125,24 @@ const iteratorModel =
   (what: 'keys' | 'values' | 'entries', isMap: boolean): CollectionModel =>
   (r, frame, shadow, run) => {
     const result = run() as object;
-    const keys = [...(frame.self as Map<unknown, unknown>).keys()];
-    const known = keys.map((key) => shadow.entries?.get(key));
-    const cell =
-      what === 'entries'
-        ? pairCell(r, known, isMap)
-        : new StepCell(known.map((one) => one?.[what === 'keys' ? 'key' : 'value'] ?? shadow.base));
-    r.heap.shadow(result).cell = cell;
+    // Runs beside the iterator of the program, so it also meets entries that are added or deleted on the way.
+    const keys = Reflect.apply(isMap ? keysOfMap : keysOfSet, frame.self, []) as Iterator<unknown>;
+    r.heap.shadow(result).cell = new StepCell((value) => {
+      const { value: key } = keys.next();
+      const known = shadow.entries?.get(key);
+      if (what !== 'entries') {
+        const origin = known?.[what === 'keys' ? 'key' : 'value'] ?? 0;
+        return origin && r.fits(origin, value) ? origin : r.inherit(shadow.base, value);
+      }
+      if (isArray(value)) {
+        const of = r.heap.shadow(value);
+        of.base = shadow.base || frame.id;
+        if (known) of.elements = [known.key, isMap ? known.value : known.key];
+      }
+      return 0;
+    });
     return result;
   };
-
-function pairCell(
-  r: Modules,
-  known: ({ key: number; value: number } | undefined)[],
-  isMap: boolean,
-): StepCell {
-  let step = 0;
-  return new StepCell([], (pair) => {
-    if (!isObject(pair)) return;
-    const one = known[step++];
-    if (one) r.heap.shadow(pair as object).elements = [one.key, isMap ? one.value : one.key];
-  });
-}
 
 const mapModels: Record<string, CollectionModel> = {
   set: setModel(false),
@@ -145,22 +173,22 @@ function construction(r: Modules, frame: Frame, isMap: boolean): unknown {
   shadow.base = frame.id;
   const entries = entriesOf(shadow);
   if (r.isPlainArray(source)) {
-    const origins = elementOrigins(r, frame, source);
+    const origins = elementOrigins(r, source);
     source.forEach((element, i) => {
       if (!isMap) {
         if (!entries.get(element)) entries.set(element, { key: origins[i]!, value: origins[i]! });
       } else if (r.isPlainArray(element)) {
-        const [key = 0, value = 0] = elementOrigins(r, frame, element);
+        const [key = 0, value = 0] = elementOrigins(r, element);
         entries.set(element[0], { key, value });
       }
     });
   } else if (typeof source === 'object' && source !== null) {
     const from = shadowOf(source)?.entries;
-    if (from)
-      for (const key of made.keys()) {
-        const known = from.get(key);
-        if (known) entries.set(key, known);
-      }
+    if (from && (types.isMap(source) || types.isSet(source)))
+      eachEntry(made, isMap, Infinity, (key, value) => {
+        const known = from.get(isMap || types.isSet(source) ? key : (key as unknown[])[0]);
+        if (known && r.recalls(known.key, key) && r.recalls(known.value, value)) entries.set(key, known);
+      });
   }
   return made;
 }
@@ -170,13 +198,12 @@ function next(r: Modules, frame: Frame): unknown {
   const cell = typeof frame.self === 'object' && frame.self !== null ? shadowOf(frame.self)?.cell : undefined;
   if (!cell) return Reflect.apply(frame.fn as Method, frame.self, frame.args);
   cell.sent = frame.origins![0] ?? 0;
-  const announce = (result: { value?: unknown }): void => {
+  const announce = (result: { value?: unknown; done?: boolean }): void => {
     const shadow = r.heap.shadow(result);
-    cell.settle?.(result.value);
-    const origin = r.cellOrigin(cell);
-    shadow.named = Object.assign(Object.create(null) as object, {
-      value: r.fits(origin, result.value) ? origin : 0,
-    });
+    if (!result.done) cell.settle?.(result.value);
+    const origin = result.done && cell.settle ? 0 : r.cellOrigin(cell);
+    shadow.named = newSlots();
+    shadow.named.value = r.recalls(origin, result.value) ? origin : 0;
     shadow.base = frame.id;
   };
   const result = Reflect.apply(frame.fn as Method, frame.self, frame.args) as object;

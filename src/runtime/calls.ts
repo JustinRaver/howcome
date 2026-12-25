@@ -1,13 +1,14 @@
 import { types } from 'node:util';
-import { CallFlag, EventKind, ObjectKind } from '../trace/kinds.js';
+import { CallFlag, EventKind } from '../trace/kinds.js';
 import { restoreAssertMessage } from './assertions.js';
-import { type EscapedError, type Frame, isObject } from './core.js';
+import { type EscapedError, type Frame, isObject, NO_TRIGGER } from './core.js';
 import { type Cell, newCell, shadowOf } from './heap.js';
 import { SafeMap } from './safe.js';
-import { Properties, type SpreadValues } from './properties.js';
+import { Literals, type SpreadValues } from './literals.js';
+import { Trust, Trusted } from './trust.js';
 
 const { apply, construct } = Reflect;
-const { getPrototypeOf } = Object;
+const { getPrototypeOf, getOwnPropertyDescriptor, hasOwn } = Object;
 
 /**
  * Does the work of a builtin function so that origins move along with the values. It returns what the builtin
@@ -16,7 +17,7 @@ const { getPrototypeOf } = Object;
 export type Model = (recorder: Calls, frame: Frame) => unknown;
 
 /** Calls: how origins travel with arguments and results, and what happens at the border to unrecorded code. */
-export class Calls extends Properties {
+export class Calls extends Literals {
   /** What the generated code applies right after `call` or `create`. */
   f: unknown = undefined;
   self: unknown = undefined;
@@ -30,12 +31,16 @@ export class Calls extends Properties {
   readonly models = new SafeMap<unknown, Model>();
   /** Models for `new`. */
   readonly constructors = new SafeMap<unknown, Model>();
+  readonly trusted = new Trusted();
 
   /** The call whose function starts now; its parameters are read from here. */
   private frame: Frame | null = null;
   private entry = 0;
   /** The unrecorded call that starts now. */
   private outside: Frame | null = null;
+
+  /** What the running unrecorded call may do. */
+  private nativeTrust: Trust = Trust.Keeps;
 
   private readonly rejected: EscapedError[] = [];
 
@@ -70,6 +75,7 @@ export class Calls extends Properties {
   ): Frame {
     const isConstruct = (flags & CallFlag.Construct) !== 0;
     if (typeof fn !== 'function') this.notCallable(s, d, fo, isConstruct ? 'constructor' : 'function');
+    this.lookAt(self, args);
     const target = isConstruct ? this.constructorSite(fn as object) : this.siteOf(fn as object);
     const kind = target > 0 ? EventKind.Call : EventKind.NativeCall;
     const list = this.list([flags, so, origins.length], origins);
@@ -88,7 +94,9 @@ export class Calls extends Properties {
       construct: isConstruct,
       native: this.native,
       current: this.current,
+      waiting: this.pending,
       cell: null,
+      trust: Trust.Reads,
     };
     if (target > 0) {
       this.pending = frame;
@@ -111,6 +119,12 @@ export class Calls extends Properties {
       this.a = args;
     }
     return frame;
+  }
+
+  /** Unrecorded code may have changed objects since they were last used. */
+  private lookAt(self: unknown, args: unknown[]): void {
+    if (isObject(self)) this.heap.see(self);
+    for (let i = 0; i < args.length; i++) if (isObject(args[i])) this.heap.see(args[i] as object);
   }
 
   private notCallable(s: number, d: number, fo: number, what: 'function' | 'constructor'): never {
@@ -149,7 +163,7 @@ export class Calls extends Properties {
         self = args[0];
         so = origins[0] ?? 0;
         const list = args[1];
-        origins = list ? this.originsOf(list, origins[1]!) : [];
+        origins = list ? this.originsOf(list, origins[1]!, s, d) : [];
         args = list ? Array.from(list) : [];
       } else {
         const bound = typeof fn === 'function' ? shadowOf(fn)?.bound : null;
@@ -169,10 +183,11 @@ export class Calls extends Properties {
   }
 
   /** Origins of all elements of an array or an `arguments` object. */
-  originsOf(list: unknown[], otherwise = 0): number[] {
-    const { elements, base } = this.heap.shadow(list);
+  private originsOf(list: unknown[], otherwise: number, s: number, d: number): number[] {
+    const shadow = this.heap.shadow(list);
     const origins: number[] = [];
-    for (let i = 0; i < list.length; i++) origins.push(elements?.[i] || base || otherwise);
+    for (let i = 0; i < list.length; i++)
+      origins.push(hasOwn(list, i) ? this.partOf(list, shadow, i, list[i], otherwise, s, d) : 0);
     return origins;
   }
 
@@ -197,28 +212,58 @@ export class Calls extends Properties {
   done(frame: Frame, value: unknown): unknown {
     const { id } = frame;
     if (frame.target === 0) {
-      this.log.finish(id, this.moved, value);
-      if (isObject(value) && this.moved === 0) this.adopt(value, id);
+      const { moved } = this;
       this.moved = 0;
+      this.settleObjects(frame, value, moved === 0);
+      this.log.finish(id, moved, value);
       if (this.escaped.length) this.settleErrorsSince(id);
       if (this.rejected.length) this.escaped.push(...this.rejected.splice(0));
     } else {
       // The result of an async function or a generator comes later, through its cell.
-      this.log.finish(id, frame.construct || frame.cell ? 0 : this.o, value);
+      const from = frame.construct || frame.cell ? 0 : this.o;
       if (frame.cell && isObject(value)) this.heap.shadow(value).cell = frame.cell;
-      if (frame.construct && isObject(value)) this.adopt(value, id);
+      if ((frame.construct || frame.cell) && isObject(value)) this.adopt(value, id);
+      this.log.finish(id, from, value);
     }
-    this.pending = null;
+    this.pending = frame.waiting;
     this.native = frame.native;
     this.current = frame.current;
     this.o = id;
     return value;
   }
 
+  /** Notes what a call of unrecorded code means for the objects that took part in it. */
+  private settleObjects(frame: Frame, value: unknown, isNew: boolean): void {
+    const { trust, id, self, args } = frame;
+    if (trust >= Trust.Changes) this.heap.epoch++;
+    // A builtin that keeps nothing has changed them now or never.
+    if (trust === Trust.Changes) {
+      const { isMistrusted } = this.heap;
+      this.heap.isMistrusted = true;
+      this.changedBy = id;
+      this.heap.isAfterCall = true;
+      this.lookAt(self, args);
+      this.heap.isAfterCall = false;
+      this.changedBy = 0;
+      this.heap.isMistrusted = isMistrusted;
+    }
+    if (!isObject(value) || !isNew) return;
+    if (trust === Trust.Keeps && this.heap.shadow(value).description === 0)
+      this.heap.release(value, id, true);
+    this.adopt(value, id);
+  }
+
   /** An object that a call made: whatever is not known about it comes from that call. */
   private adopt(value: object, id: number): void {
     const shadow = this.heap.shadow(value);
-    if (shadow.base === 0 && shadow.elements === null && shadow.shared === null && shadow.named === null)
+    if (
+      shadow.description === 0 &&
+      shadow.base === 0 &&
+      shadow.elements === null &&
+      shadow.shared === null &&
+      shadow.named === null &&
+      shadow.entries === null
+    )
       shadow.base = id;
   }
 
@@ -248,13 +293,22 @@ export class Calls extends Properties {
   });
 
   private guard(frame: Frame, model: Model | false | null, run: () => unknown): unknown {
-    const { native } = this;
+    const { native, nativeTrust } = this;
     this.native = frame.id;
-    if (!model) this.handOver(frame);
+    const shadow = this.heap.shadow(frame.fn as object);
+    if (shadow.trust === Trust.Unknown) shadow.trust = this.trustOf(frame.fn as object);
+    this.nativeTrust = shadow.trust;
+    if (!model) this.handOver(frame, shadow.trust);
     this.moved = 0;
     try {
-      return run();
+      const value = run();
+      this.nativeTrust = nativeTrust;
+      return value;
     } catch (error) {
+      this.nativeTrust = nativeTrust;
+      // The builtin may have done a part of its work, which the model has not noted.
+      if (model) this.handOver(frame, Trust.Changes);
+      this.settleObjects(frame, undefined, false);
       this.native = native;
       this.moved = 0;
       restoreAssertMessage(error, () => this.codeAt(frame.site));
@@ -263,13 +317,22 @@ export class Calls extends Properties {
     }
   }
 
+  /** What a function may do. A recorded class without a constructor runs the one that it inherits. */
+  private trustOf(fn: object): Trust {
+    let at: object | null = fn;
+    while (at && !types.isProxy(at) && this.isRecorded(at)) at = getPrototypeOf(at) as object | null;
+    return at && !types.isProxy(at) ? this.trusted.of(at) : Trust.Keeps;
+  }
+
   /** Remembers which unrecorded call got an object, because it may change the object unseen. */
-  private handOver(frame: Frame): void {
-    if (isObject(frame.self)) this.heap.shadow(frame.self).handedTo = frame.id;
-    const { args } = frame;
+  handOver(frame: Frame, trust: Trust): void {
+    frame.trust = trust;
+    if (trust !== Trust.Keeps) return;
+    const { args, self, id } = frame;
+    if (isObject(self)) this.heap.release(self, id, true);
     for (let i = 0; i < args.length; i++) {
       const arg = args[i];
-      if (isObject(arg)) this.heap.shadow(arg).handedTo = frame.id;
+      if (isObject(arg)) this.heap.release(arg, id, true);
     }
   }
 
@@ -294,7 +357,9 @@ export class Calls extends Properties {
       construct: true,
       native: this.native,
       current: this.current,
+      waiting: this.pending,
       cell: null,
+      trust: Trust.Reads,
     };
     this.pending = frame;
     this.native = 0;
@@ -303,7 +368,8 @@ export class Calls extends Properties {
   }
 
   superDone(frame: Frame, value: object): object {
-    this.pending = null;
+    if (this.pending === frame) this.madeOutside(frame, value);
+    this.pending = frame.waiting;
     this.native = frame.native;
     this.current = frame.current;
     this.log.finish(frame.id, 0, value);
@@ -311,11 +377,27 @@ export class Calls extends Properties {
     return value;
   }
 
+  /** A class that is not recorded made `value` for a recorded one that extends it. */
+  private madeOutside(frame: Frame, value: object): void {
+    const prototype = types.isProxy(value) ? null : (getPrototypeOf(value) as object | null);
+    const made = prototype && (getOwnPropertyDescriptor(prototype, 'constructor')?.value as unknown);
+    const trust = isObject(made) ? this.trustOf(made) : Trust.Keeps;
+    if (trust === Trust.Keeps) {
+      this.heap.epoch++;
+      this.heap.release(value, frame.id, true);
+    } else this.heap.shadow(value).isMade = true;
+  }
+
+  private isRecorded(fn: unknown): boolean {
+    return typeof fn === 'function' && this.siteOf(fn) > 0;
+  }
+
   // Inside the called function
 
   enter(s: number): number {
     this.entered++;
     const frame = this.pending;
+    // The fields of a class get their values before its constructor starts, and other functions may run for that.
     this.pending = null;
     if (frame && (frame.target === s || (frame.target === -1 && !this.sites[s]![3]?.f?.arrow))) {
       this.frame = frame;
@@ -323,12 +405,42 @@ export class Calls extends Properties {
       this.receiver = frame.selfOrigin;
       return (this.current = frame.id);
     }
+    if (frame?.construct) this.pending = frame;
     this.frame = null;
     this.receiver = 0;
     const by = this.native;
-    this.entry = this.log.write(EventKind.Entry, s, by || this.trigger, by, 0, 0, undefined);
-    this.trigger = 0;
+    // Getters and conversions are started by the language, not by unrecorded code.
+    const isTriggered = by === 0 && this.trigger !== NO_TRIGGER;
+    if (!isTriggered) this.heap.epoch++;
+    this.entry = this.log.write(
+      EventKind.Entry,
+      s,
+      isTriggered ? this.trigger : by,
+      by,
+      Number(isTriggered),
+      0,
+      undefined,
+    );
+    this.trigger = NO_TRIGGER;
+    this.interrupted.push(this.entry, this.current);
     return (this.current = this.entry);
+  }
+
+  /** Entries without a call in recorded code, and what ran before: nobody else can go back to it. */
+  private readonly interrupted: number[] = [];
+
+  /** The function that began with `entry` ends, or an error left everything that began after `entry`. */
+  private leave(entry: number, isEnd: boolean): void {
+    const { interrupted } = this;
+    while (interrupted.length > 0 && interrupted[interrupted.length - 2]! >= entry + Number(!isEnd)) {
+      this.current = interrupted.pop()!;
+      interrupted.pop();
+    }
+  }
+
+  /** The decision under which the fields of a class get their values. */
+  get maker(): number {
+    return this.pending?.id ?? (this.native || this.current);
   }
 
   param(s: number, position: number, value: unknown): number {
@@ -341,7 +453,14 @@ export class Calls extends Properties {
     // An error that reaches a handler is dealt with.
     const thrown = isObject(value) ? (shadowOf(value)?.thrown ?? 0) : 0;
     if (thrown) this.settleError(value);
+    if (isObject(value) && !shadowOf(value)?.description) this.receive(value);
     return this.log.write(EventKind.ForeignParam, s, entry, entry, thrown, position, value);
+  }
+
+  /** An object that unrecorded code has made and passed in. */
+  private receive(value: object): void {
+    const { native, nativeTrust } = this;
+    this.heap.release(value, native, native === 0 || nativeTrust === Trust.Keeps);
   }
 
   restParam(s: number, position: number, value: unknown[]): number {
@@ -374,14 +493,16 @@ export class Calls extends Properties {
     return cell;
   }
 
-  returned(s: number, d: number, value: unknown, origin: number, cell?: Cell): unknown {
-    this.o = this.log.write(EventKind.Return, s, d, origin, this.current, 0, value);
+  returned(s: number, d: number, entry: number, value: unknown, origin: number, cell?: Cell): unknown {
+    this.o = this.log.write(EventKind.Return, s, d, origin, entry, 0, value);
+    this.leave(entry, true);
     if (cell) this.fulfil(cell, value);
     return value;
   }
 
-  end(s: number, d: number, cell?: Cell): void {
-    this.o = this.log.write(EventKind.Return, s, d, 0, this.current, 0, undefined);
+  end(s: number, d: number, entry: number, cell?: Cell): void {
+    this.o = this.log.write(EventKind.Return, s, d, 0, entry, 0, undefined);
+    this.leave(entry, true);
     if (cell) this.fulfil(cell, undefined);
   }
 
@@ -398,6 +519,7 @@ export class Calls extends Properties {
   caught(s: number, d: number, error: unknown, native: number, entry: number): number {
     this.noteOverflow(error);
     this.native = native;
+    this.leave(entry, false);
     this.current = entry;
     this.pending = null;
     this.settleError(error);
@@ -421,10 +543,6 @@ export class Calls extends Properties {
   /** The error of a promise executor is not settled when the constructor returns: it rejects the promise. */
   keepEscaped(error: unknown): void {
     this.rejected.push({ id: this.thrownAt(error), error });
-  }
-
-  isProxy(object: object): boolean {
-    return this.heap.kinds.data[this.heap.see(object)] === ObjectKind.Proxy;
   }
 }
 

@@ -1,5 +1,5 @@
 import { EventKind } from '../trace/kinds.js';
-import { Core } from './core.js';
+import { Core, NO_TRIGGER } from './core.js';
 import { LONGEST_STRING } from './log.js';
 
 const { Operation } = EventKind;
@@ -11,12 +11,14 @@ export class Operations extends Core {
   oldOrigin = 0;
 
   result(s: number, d: number, value: unknown, a: number, b: number): unknown {
+    this.trigger = NO_TRIGGER;
     this.o = this.log.write(Operation, s, d, a, b, 0, value);
     return value;
   }
 
   /** An operator threw, for example because it mixes a BigInt with a number. */
   protected failed(s: number, d: number, error: unknown, a: number, b: number): never {
+    this.trigger = NO_TRIGGER;
     // Otherwise the error comes from recorded code that converts the operand, such as `toString`.
     if (this.thrownAt(error) === 0) {
       const operation = this.log.write(Operation, s, d, a, b, 0, undefined);
@@ -30,6 +32,7 @@ export class Operations extends Core {
   /* eslint-disable @typescript-eslint/no-explicit-any */
   add(s: number, d: number, a: any, ao: number, b: any, bo: number): unknown {
     let value: unknown;
+    this.trigger = d;
     try {
       value = a + b;
     } catch (error) {
@@ -50,6 +53,7 @@ export class Operations extends Core {
   }
   sub(s: number, d: number, a: any, ao: number, b: any, bo: number): unknown {
     let value: unknown;
+    this.trigger = d;
     try {
       value = a - b;
     } catch (error) {
@@ -59,6 +63,7 @@ export class Operations extends Core {
   }
   mul(s: number, d: number, a: any, ao: number, b: any, bo: number): unknown {
     let value: unknown;
+    this.trigger = d;
     try {
       value = a * b;
     } catch (error) {
@@ -68,6 +73,7 @@ export class Operations extends Core {
   }
   div(s: number, d: number, a: any, ao: number, b: any, bo: number): unknown {
     let value: unknown;
+    this.trigger = d;
     try {
       value = a / b;
     } catch (error) {
@@ -77,6 +83,7 @@ export class Operations extends Core {
   }
   mod(s: number, d: number, a: any, ao: number, b: any, bo: number): unknown {
     let value: unknown;
+    this.trigger = d;
     try {
       value = a % b;
     } catch (error) {
@@ -86,6 +93,7 @@ export class Operations extends Core {
   }
   pow(s: number, d: number, a: any, ao: number, b: any, bo: number): unknown {
     let value: unknown;
+    this.trigger = d;
     try {
       value = a ** b;
     } catch (error) {
@@ -95,6 +103,7 @@ export class Operations extends Core {
   }
   and(s: number, d: number, a: any, ao: number, b: any, bo: number): unknown {
     let value: unknown;
+    this.trigger = d;
     try {
       value = a & b;
     } catch (error) {
@@ -104,6 +113,7 @@ export class Operations extends Core {
   }
   or(s: number, d: number, a: any, ao: number, b: any, bo: number): unknown {
     let value: unknown;
+    this.trigger = d;
     try {
       value = a | b;
     } catch (error) {
@@ -113,6 +123,7 @@ export class Operations extends Core {
   }
   xor(s: number, d: number, a: any, ao: number, b: any, bo: number): unknown {
     let value: unknown;
+    this.trigger = d;
     try {
       value = a ^ b;
     } catch (error) {
@@ -122,6 +133,7 @@ export class Operations extends Core {
   }
   shl(s: number, d: number, a: any, ao: number, b: any, bo: number): unknown {
     let value: unknown;
+    this.trigger = d;
     try {
       value = a << b;
     } catch (error) {
@@ -131,6 +143,7 @@ export class Operations extends Core {
   }
   shr(s: number, d: number, a: any, ao: number, b: any, bo: number): unknown {
     let value: unknown;
+    this.trigger = d;
     try {
       value = a >> b;
     } catch (error) {
@@ -140,6 +153,7 @@ export class Operations extends Core {
   }
   ushr(s: number, d: number, a: any, ao: number, b: any, bo: number): unknown {
     let value: unknown;
+    this.trigger = d;
     try {
       value = a >>> b;
     } catch (error) {
@@ -149,6 +163,7 @@ export class Operations extends Core {
   }
   eq(s: number, d: number, a: any, ao: number, b: any, bo: number): unknown {
     let value: unknown;
+    this.trigger = d;
     try {
       value = a == b;
     } catch (error) {
@@ -158,6 +173,7 @@ export class Operations extends Core {
   }
   ne(s: number, d: number, a: any, ao: number, b: any, bo: number): unknown {
     let value: unknown;
+    this.trigger = d;
     try {
       value = a != b;
     } catch (error) {
@@ -173,6 +189,7 @@ export class Operations extends Core {
   }
   lt(s: number, d: number, a: any, ao: number, b: any, bo: number): unknown {
     let value: unknown;
+    this.trigger = d;
     try {
       value = a < b;
     } catch (error) {
@@ -182,6 +199,7 @@ export class Operations extends Core {
   }
   le(s: number, d: number, a: any, ao: number, b: any, bo: number): unknown {
     let value: unknown;
+    this.trigger = d;
     try {
       value = a <= b;
     } catch (error) {
@@ -191,6 +209,7 @@ export class Operations extends Core {
   }
   gt(s: number, d: number, a: any, ao: number, b: any, bo: number): unknown {
     let value: unknown;
+    this.trigger = d;
     try {
       value = a > b;
     } catch (error) {
@@ -200,6 +219,7 @@ export class Operations extends Core {
   }
   ge(s: number, d: number, a: any, ao: number, b: any, bo: number): unknown {
     let value: unknown;
+    this.trigger = d;
     try {
       value = a >= b;
     } catch (error) {
@@ -209,6 +229,7 @@ export class Operations extends Core {
   }
   has(s: number, d: number, a: any, ao: number, b: any, bo: number): unknown {
     let value: unknown;
+    this.trigger = d;
     try {
       value = a in b;
     } catch (error) {
@@ -218,6 +239,7 @@ export class Operations extends Core {
   }
   inst(s: number, d: number, a: any, ao: number, b: any, bo: number): unknown {
     let value: unknown;
+    this.trigger = d;
     try {
       value = a instanceof b;
     } catch (error) {
@@ -230,6 +252,7 @@ export class Operations extends Core {
   }
   neg(s: number, d: number, a: any, ao: number): unknown {
     let value: unknown;
+    this.trigger = d;
     try {
       value = -a;
     } catch (error) {
@@ -239,6 +262,7 @@ export class Operations extends Core {
   }
   pos(s: number, d: number, a: any, ao: number): unknown {
     let value: unknown;
+    this.trigger = d;
     try {
       value = +a;
     } catch (error) {
@@ -248,6 +272,7 @@ export class Operations extends Core {
   }
   inv(s: number, d: number, a: any, ao: number): unknown {
     let value: unknown;
+    this.trigger = d;
     try {
       value = ~a;
     } catch (error) {

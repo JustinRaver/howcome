@@ -251,6 +251,13 @@ export class Graph {
       case EventKind.Refill:
         add(trace.decision(id), 'operand', 'object');
         break;
+      case EventKind.Part:
+        add(a, 'move');
+        break;
+      case EventKind.Attempt:
+        add(b, 'operand');
+        add(a, 'access');
+        break;
       case EventKind.Foreign:
         add(a, 'operand');
         add(b, 'operand');
@@ -274,7 +281,7 @@ export class Graph {
     const object = this.objectId(trace.a(id));
     if (!object) return;
     if (stored === 0) this.addStructure(trace.a(id), id, add);
-    else if (trace.kind(id) === EventKind.ReadComputed && trace.heap.kinds[object] === ObjectKind.Array) {
+    else if (trace.kind(id) === EventKind.ReadComputed && this.objects.kindOf(object) === ObjectKind.Array) {
       // What stands at a position also depends on everything that moved elements.
       const moves = this.objects
         .changesOf(object)
@@ -356,6 +363,20 @@ export class Graph {
     return value?.tag === Tag.Object ? value.payload : 0;
   }
 
+  /** The changes that made the object in the answer to a question what it was at that moment. */
+  changesFor(root: number): Edge[] {
+    const { trace } = this;
+    if (root <= 0 || !trace.has(root) || trace.kind(root) === EventKind.Throw) return [];
+    const object = this.objectId(root);
+    if (!object || this.objects.kindOf(object) === ObjectKind.Error) return [];
+    const moment = trace.momentOf(root);
+    const isDate = this.objects.kindOf(object) === ObjectKind.Date;
+    return (isDate ? this.handedTo(object) : this.objects.changesOf(object))
+      .filter((change) => change <= moment && change !== root)
+      .slice(-MOST_CONTENTS)
+      .map((to) => ({ to, kind: 'content', mode: 'value' }));
+  }
+
   /** What shaped an object: its creation and the changes to it, without the stored values themselves. */
   private addStructure(
     origin: number,
@@ -388,10 +409,10 @@ export class Graph {
       for (const change of this.objects.changesOf(object))
         if (change <= moment) add(change, 'content', 'run');
       for (const decision of this.omissions.ofContents(object, moment)) add(decision, 'omission', 'run');
-      for (const slot of [...state.elements, ...state.named.values()]) {
+      for (const slot of [...state.elements, ...state.named.values(), ...state.entries]) {
         if (!slot || ++count > MOST_CONTENTS) continue;
         add(slot.origin, 'content');
-        if (slot.value.tag === Tag.Object) seen.add(slot.value.payload);
+        if (slot.value?.tag === Tag.Object) seen.add(slot.value.payload);
       }
       for (const call of this.handedTo(object)) if (call < moment) add(call, 'content');
     }
@@ -406,7 +427,7 @@ export class Graph {
       for (let id = trace.first; id < trace.end; id++) {
         if (trace.kind(id) !== EventKind.NativeCall) continue;
         const receiver = this.objectId(this.receiver(id));
-        if (!receiver || !HIDES_STATE.has(trace.heap.kinds[receiver] as ObjectKind)) continue;
+        if (!receiver || !HIDES_STATE.has(this.objects.kindOf(receiver))) continue;
         const known = this.handed.get(receiver);
         if (known) known.push(id);
         else this.handed.set(receiver, [id]);

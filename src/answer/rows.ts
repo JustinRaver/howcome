@@ -159,7 +159,7 @@ export class RowBuilder {
   private runNote(cause: Cause, note: string): string {
     const { trace } = this.graph;
     const { id, edge } = cause;
-    if (trace.kind(id) === EventKind.Call) return `called here: ${this.notes.callText(id)}`;
+    if (trace.kind(id) === EventKind.Call) return this.notes.startNote(id);
     if (edge!.kind !== 'omission') return note;
     const parent = cause.parent!.id;
     const definition = parent > 0 ? this.changedName(id, parent) : '';

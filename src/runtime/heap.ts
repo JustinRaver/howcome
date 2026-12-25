@@ -1,90 +1,21 @@
-import { isArray, SafeWeakMap } from './safe.js';
+import { Module } from 'node:module';
 import { env } from 'node:process';
 import { types } from 'node:util';
 import { ObjectKind, Tag } from '../trace/kinds.js';
 import { Log } from './log.js';
+import { eachEntry, isArray, SafeWeakMap } from './safe.js';
+import { Comparison } from './compare.js';
+import { attach, Shadow, shadowOf } from './shadow.js';
 
-/** Origins of the named properties of an object. No prototype, so every key is safe. */
-export type Slots = Record<PropertyKey, number>;
-const SlotTable = function () {} as unknown as new () => Slots;
-SlotTable.prototype = Object.create(null) as object;
-export const newSlots = (): Slots => new SlotTable();
-
-/** Where the result of a promise, or the values handed out by a generator, come from. */
-export interface Cell {
-  origin: number;
-  /** The promise that this one takes its result from. */
-  link: Cell | null;
-  /** Fills in what can only be known when the result is there. */
-  settle: ((value: unknown) => void) | null;
-  /** Origin of the value that `next` sent into a generator. */
-  sent: number;
-}
-
-export const newCell = (origin = 0): Cell => ({ origin, link: null, settle: null, sent: 0 });
-
-export interface EntryOrigins {
-  get(key: unknown): { key: number; value: number } | undefined;
-  set(key: unknown, origins: { key: number; value: number }): unknown;
-  delete(key: unknown): boolean;
-}
-
-/** What the recorder knows about one object. It is attached to the object invisibly. */
-export class Shadow {
-  /** Origins of array elements. */
-  elements: (number | undefined)[] | null = null;
-  named: Slots | null = null;
-  /** Origins that all objects of one literal share, as long as they are not overwritten. */
-  shared: Slots | null = null;
-  /** Origins of the values in a Map, or of the members of a Set, by key. */
-  entries: EntryOrigins | null = null;
-  /** Origin of every property that has no origin of its own: the call that made the object. */
-  base = 0;
-  /** The last call of unrecorded code that got the object. */
-  handedTo = 0;
-  /** For arrays: some element is a getter, so reading it would run code. */
-  hasAccessors = false;
-  /** The throw event, for errors. */
-  thrown = 0;
-  cell: Cell | null = null;
-  /** For functions made by `bind`: what they call. */
-  bound: {
-    fn: unknown;
-    origin: number;
-    self: unknown;
-    selfOrigin: number;
-    args: unknown[];
-    origins: number[];
-  } | null = null;
-  /** For functions: site of a recorded function, -1 for other functions, 0 when not looked up yet. */
-  site = 0;
-  model: unknown = null;
-  described = false;
-  constructor(readonly id: number) {}
-}
-
-class Identity {
-  constructor(target: object) {
-    return target;
-  }
-}
-
-/**
- * Attaches the shadow as a private field. That is invisible to the program, works for frozen objects and proxies,
- * and unlike a WeakMap costs nothing in the garbage collector.
- */
-class Attached extends Identity {
-  #shadow: Shadow;
-  constructor(target: object, shadow: Shadow) {
-    super(target);
-    this.#shadow = shadow;
-  }
-  static of(target: object): Shadow | undefined {
-    return #shadow in target ? target.#shadow : undefined;
-  }
-}
-
-export const shadowOf = Attached.of;
+export {
+  type Cell,
+  type EntryOrigins,
+  newCell,
+  newSlots,
+  type Shadow,
+  shadowOf,
+  type Slots,
+} from './shadow.js';
 
 class Column<T extends Int32Array | Uint8Array | Float64Array> {
   constructor(public data: T) {}
@@ -98,136 +29,295 @@ class Column<T extends Int32Array | Uint8Array | Float64Array> {
   }
 }
 
-const DESCRIBED_PROPERTIES = 100;
-const MOST_DESCRIPTIONS = 24_000_000;
+export const DESCRIBED_PROPERTIES = 100;
+const MOST_DESCRIBED_VALUES = 24_000_000;
+/** Objects inside of an object are described together with it, because an answer shows them. */
+const DESCRIBED_LEVELS = 2;
+/** Objects inside of an object that are compared again with it. An answer has no room for more of them. */
+const MOST_REFRESHED = 24;
 const { getPrototypeOf, getOwnPropertyDescriptor, keys: ownKeys } = Object;
 const toStringOfFunction = Function.prototype.toString;
 
-/** Every object the program showed to the recorder, with a description of its first state. */
+const isReference = (value: unknown): value is object =>
+  (typeof value === 'object' && value !== null) || typeof value === 'function';
+
+/**
+ * What objects looked like at certain moments. The first description is made before the first change, and recorded
+ * changes are events. An object that unrecorded code can reach is compared again whenever such code may have run.
+ */
 export class Heap {
-  /** Per object: kind, string id of the class name, and where its properties start in the property columns. */
+  /** Per description: the object and the first event after it. */
+  readonly objects = new Column(new Int32Array(1024));
+  readonly moments = new Column(new Int32Array(1024));
+  /** Per description: kind, string id of the class name, and where its properties start in the property columns. */
   readonly kinds = new Column(new Uint8Array(1024));
   readonly classNames = new Column(new Int32Array(1024));
   readonly starts = new Column(new Int32Array(1024));
+  /** Number of described properties; -1 when the contents were left out. */
   readonly counts = new Column(new Int32Array(1024));
   /** Number of elements or properties, which may be larger than the number of described ones. */
   readonly sizes = new Column(new Int32Array(1024));
   readonly keys = new Column(new Int32Array(4096));
   readonly tags = new Column(new Uint8Array(4096));
   readonly values = new Column(new Float64Array(4096));
+  /** Calls that gave an object, and the last events before they did. */
+  readonly calls = new Column(new Int32Array(1024));
+  readonly ends = new Column(new Int32Array(1024));
+  results = 0;
+  /** Set while the result of a call is looked at: what is seen then belongs to the events before. */
+  isAfterCall = false;
   count = 0;
+  descriptions = 0;
   properties = 0;
+  /** Goes up whenever unrecorded code may have run. */
+  epoch = 1;
   readonly log: Log;
+  readonly compare: Comparison;
+  /** Set by the recorder: notes that unrecorded code has changed a property or the entry with a key. */
+  onChange: (object: object, shadow: Shadow, key: unknown) => void = () => {};
+  /** Some code of the program itself is not recorded, so every object may change unseen. */
+  isMistrusted = false;
   private readonly classNameOf = new SafeWeakMap<object, number>();
 
   constructor(maxChunks: number) {
     this.log = new Log(this, maxChunks);
+    this.compare = new Comparison(this);
   }
 
   shadow(object: object): Shadow {
-    const known = Attached.of(object);
+    const known = shadowOf(object);
     if (known) return known;
     const shadow = new Shadow(++this.count);
-    new Attached(object, shadow);
+    attach(object, shadow);
     return shadow;
   }
 
   idOf(object: object): number {
-    return Attached.of(object)?.id ?? 0;
+    return shadowOf(object)?.id ?? 0;
   }
 
-  /** The id of an object that is the value of an event. Its present state is described the first time. */
+  /** The time of a description: twice the id of the event that follows, or one more than for the last event. */
+  private now(): number {
+    const { nextId } = this.log;
+    return this.isAfterCall ? 2 * nextId - 1 : 2 * nextId;
+  }
+
+  /** Notes that a call gave an object only after other events. */
+  finished(call: number): void {
+    const last = this.log.nextId - 1;
+    if (last === call) return;
+    this.calls.put(this.results, call);
+    this.ends.put(this.results++, last);
+  }
+
+  /** The id of an object that is the value of an event. Its present state is known from now on. */
   see(object: object): number {
     const shadow = this.shadow(object);
-    if (!shadow.described) {
-      shadow.described = true;
-      this.describe(object, shadow.id);
-    }
+    if (shadow.description === 0 || shadow.isBrief) {
+      // Nobody noticed how it was made, so unrecorded code may have it as well.
+      if (shadow.description === 0 && !shadow.isReleased && !isMadeByProgram(shadow))
+        this.release(object, 0, true);
+      this.describe(object, shadow, 0);
+    } else if (shadow.epoch !== this.epoch) this.refresh(object, shadow, 0);
+    else if (!shadow.isDeep) this.deepen(object, shadow);
     return shadow.id;
   }
 
-  private describe(object: object, id: number): void {
-    let kind: ObjectKind = ObjectKind.Object;
-    let className = 0;
-    let count = 0;
-    let size = 0;
-    const start = this.properties;
-    if (types.isProxy(object)) {
-      // Looking into a proxy would run the program's traps.
-      kind = ObjectKind.Proxy;
-      className = this.log.string('Proxy');
-    } else if (typeof object === 'function') {
-      kind = ObjectKind.Function;
-      const name = getOwnPropertyDescriptor(object, 'name')?.value as unknown;
-      className = this.log.string(typeof name === 'string' ? name : '');
-    } else {
-      kind = object === env ? ObjectKind.Environment : kindOf(object);
-      className = this.classNameFor(object);
-      if (kind !== ObjectKind.Environment && this.properties < MOST_DESCRIPTIONS) {
-        if (kind === ObjectKind.Map) {
-          size = (object as Map<unknown, unknown>).size;
-          for (const [key, value] of mapEntries.call(object as Map<unknown, unknown>)) {
-            if (count++ === DESCRIBED_PROPERTIES) break;
-            this.property(this.log.key(entryName(key)), value);
-          }
-        } else if (kind === ObjectKind.Set) {
-          size = (object as Set<unknown>).size;
-          for (const value of setValues.call(object as Set<unknown>)) {
-            if (count++ === DESCRIBED_PROPERTIES) break;
-            this.property(-count, value);
-          }
-        } else if (kind === ObjectKind.Date)
-          this.property(this.log.string('time'), dateTime.call(object as Date));
-        else if (kind === ObjectKind.RegExp)
-          this.property(this.log.string('source'), regExpText(object as RegExp));
-        else size = this.describeProperties(object, kind);
-      }
-      count = this.properties - start;
-    }
-    this.kinds.put(id, kind);
-    this.classNames.put(id, className);
-    this.starts.put(id, start);
-    this.counts.put(id, count);
-    this.sizes.put(id, size);
+  /** Whether something else than recorded assignments and builtins could have changed the object. */
+  private canHaveChanged(shadow: Shadow): boolean {
+    return shadow.isReleased || this.isMistrusted || (shadow.memory !== null && shadow.memory.isShared);
   }
 
-  private describeProperties(object: object, kind: ObjectKind): number {
-    if (kind === ObjectKind.Array || ArrayBuffer.isView(object)) {
-      const length = (object as { length?: number }).length ?? 0;
-      const shown = Math.min(length, DESCRIBED_PROPERTIES);
-      for (let i = 0; i < shown; i++) {
-        const descriptor = getOwnPropertyDescriptor(object, i);
-        if (descriptor && 'value' in descriptor) this.property(-(i + 1), descriptor.value);
-      }
-      return length;
+  /** An object that was only described as a part of another one is now looked at itself. */
+  private deepen(object: object, shadow: Shadow): void {
+    shadow.isDeep = true;
+    let count = 0;
+    forEachContent(object, (part) => {
+      if (count++ >= DESCRIBED_PROPERTIES) return;
+      const known = this.shadow(part);
+      if (known.description !== 0 && !known.isBrief) return;
+      if (shadow.isReleased && !known.isReleased) this.release(part, shadow.handedTo, shadow.isKept);
+      this.describe(part, known, 1);
+    });
+  }
+
+  /** Looks for changes by unrecorded code, also in the objects inside that an answer shows. */
+  private refresh(object: object, shadow: Shadow, level: number): void {
+    shadow.epoch = this.epoch;
+    const kind = this.kinds.data[shadow.description] as ObjectKind;
+    if (shadow.isBrief) {
+      if (kind === ObjectKind.Array && sizeOf(object, kind) !== shadow.size)
+        this.describe(object, shadow, level);
+      return;
     }
-    if (kind === ObjectKind.Error) {
-      const message = getOwnPropertyDescriptor(object, 'message');
-      if (message && 'value' in message) this.property(this.log.string('message'), message.value);
+    const changed = this.canHaveChanged(shadow) ? this.compare.changes(object, shadow, kind) : null;
+    if (changed !== null) {
+      this.describe(object, shadow, level);
+      for (let i = 0; i < changed.length; i++) this.onChange(object, shadow, changed[i]);
+    }
+    if (level === DESCRIBED_LEVELS) return;
+    let count = 0;
+    forEachContent(object, (part) => {
+      if (count++ >= MOST_REFRESHED) return;
+      const known = this.shadow(part);
+      if (known.description === 0 || (known.isBrief && level + 1 < DESCRIBED_LEVELS)) {
+        if (shadow.isReleased && !known.isReleased) this.release(part, shadow.handedTo, shadow.isKept);
+        this.describe(part, known, level + 1);
+      } else if (known.epoch !== this.epoch) this.refresh(part, known, level + 1);
+    });
+  }
+
+  kindOf(shadow: Shadow): ObjectKind | undefined {
+    return shadow.description ? (this.kinds.data[shadow.description] as ObjectKind) : undefined;
+  }
+
+  /**
+   * Unrecorded code got the object, and with it everything inside: from now on it can change unseen. `isKept`
+   * tells that this code may hold on to it.
+   */
+  release(object: object, by: number, isKept: boolean): void {
+    const list = [object];
+    for (let next = list.pop(); next; next = list.pop()) {
+      const shadow = this.shadow(next);
+      if (by) shadow.handedTo = by;
+      if (shadow.isReleased && (shadow.isKept || !isKept)) continue;
+      shadow.isReleased = true;
+      shadow.isKept ||= isKept;
+      forEachContent(next, (value) => {
+        const known = shadowOf(value);
+        if (!known?.isReleased || (isKept && !known.isKept)) list.push(value);
+        else if (by) known.handedTo = by;
+      });
+    }
+  }
+
+  // Descriptions
+
+  private describe(object: object, shadow: Shadow, level: number): void {
+    const kind = kindOf(object);
+    const index = ++this.descriptions;
+    const isBrief = level === DESCRIBED_LEVELS || this.properties >= MOST_DESCRIBED_VALUES;
+    this.objects.put(index, shadow.id);
+    this.moments.put(index, this.now());
+    this.kinds.put(index, kind);
+    this.classNames.put(index, this.classNameFor(object, kind));
+    const start = this.properties;
+    this.starts.put(index, start);
+    if (ArrayBuffer.isView(object)) this.findMemory(object, shadow);
+    const inside: object[] = [];
+    if (!isBrief) this.describeContents(object, kind, inside);
+    this.counts.put(index, isBrief ? -1 : this.properties - start);
+    shadow.size = sizeOf(object, kind);
+    this.sizes.put(index, shadow.size);
+    shadow.description = index;
+    shadow.isBrief = isBrief;
+    shadow.isMoved = false;
+    shadow.isDeep = level === 0;
+    shadow.epoch = this.epoch;
+    for (let i = 0; i < inside.length; i++) {
+      const part = inside[i]!;
+      const known = this.shadow(part);
+      if (known.description !== 0 && !(known.isBrief && level + 1 < DESCRIBED_LEVELS)) {
+        if (known.epoch !== this.epoch) this.refresh(part, known, level + 1);
+        continue;
+      }
+      if (shadow.isReleased && !known.isReleased) this.release(part, 0, shadow.isKept);
+      this.describe(part, known, level + 1);
+    }
+  }
+
+  /** Several arrays of bytes can look at the same memory, so that a change of one is a change of all. */
+  private findMemory(view: ArrayBufferView, shadow: Shadow): void {
+    const memory = this.shadow(view.buffer);
+    shadow.memory = memory;
+    if (memory.owner === 0) memory.owner = shadow.id;
+    else if (memory.owner !== shadow.id) memory.isShared = true;
+  }
+
+  private describeContents(object: object, kind: ObjectKind, inside: object[]): void {
+    switch (kind) {
+      case ObjectKind.Map:
+      case ObjectKind.Set:
+        eachEntry(object, kind === ObjectKind.Map, DESCRIBED_PROPERTIES, (key, value) => {
+          this.property(0, key, inside);
+          if (kind === ObjectKind.Map) this.property(0, value, inside);
+        });
+        return;
+      case ObjectKind.Array:
+        this.describeElements(object as unknown[], inside);
+        return;
+      case ObjectKind.Date:
+        this.property(this.log.string('time'), dateTime.call(object as Date), inside);
+        return;
+      case ObjectKind.RegExp:
+        this.property(this.log.string('source'), regExpText(object as RegExp), inside);
+        this.property(this.log.string('lastIndex'), (object as RegExp).lastIndex, inside);
+        return;
+      case ObjectKind.Error: {
+        const message = getOwnPropertyDescriptor(object, 'message');
+        if (message && 'value' in message) this.property(this.log.string('message'), message.value, inside);
+        break;
+      }
+      case ObjectKind.Object:
+        break;
+      default:
+        // Functions are shown by name, and looking into a proxy would run the traps of the program.
+        return;
     }
     const names = ownKeys(object);
     const shown = Math.min(names.length, DESCRIBED_PROPERTIES);
-    for (let i = 0; i < shown; i++) {
-      const descriptor = getOwnPropertyDescriptor(object, names[i]!);
-      if (descriptor && 'value' in descriptor) this.property(this.log.key(names[i]!), descriptor.value);
-    }
-    return names.length;
+    for (let i = 0; i < shown; i++) this.own(object, names[i]!, this.log.key(names[i]!), inside);
   }
 
-  private property(key: number, value: unknown): void {
-    const { log } = this;
-    // A nested object only gets an id here: it is described when the program itself looks at it.
-    if ((typeof value === 'object' && value !== null) || typeof value === 'function') {
-      log.payload = this.shadow(value).id;
-      log.tag = Tag.Object;
-    } else log.encode(value);
+  private describeElements(array: unknown[], inside: object[]): void {
+    const shown = Math.min(array.length, DESCRIBED_PROPERTIES);
+    for (let i = 0; i < shown; i++) this.own(array, i, -(i + 1), inside);
+  }
+
+  private own(object: object, name: PropertyKey, key: number, inside: object[]): void {
+    const descriptor = getOwnPropertyDescriptor(object, name);
+    if (!descriptor) return;
+    if ('value' in descriptor) this.property(key, descriptor.value, inside);
+    else {
+      this.log.tag = Tag.Getter;
+      this.log.payload = 0;
+      this.store(key);
+    }
+  }
+
+  private property(key: number, value: unknown, inside: object[]): void {
+    this.encodeInside(value);
+    if (isReference(value)) inside.push(value);
+    this.store(key);
+  }
+
+  private store(key: number): void {
     const i = this.properties++;
     this.keys.put(i, key);
-    this.tags.put(i, log.tag);
-    this.values.put(i, log.payload);
+    this.tags.put(i, this.log.tag);
+    this.values.put(i, this.log.payload);
   }
 
-  private classNameFor(object: object): number {
+  /** Encodes a value without looking into it when it is an object. */
+  encodeInside(value: unknown): void {
+    const { log } = this;
+    if (isReference(value)) {
+      const { id } = this.shadow(value);
+      log.payload = id;
+      log.tag = Tag.Object;
+    } else log.encode(value);
+  }
+
+  private classNameFor(object: object, kind: ObjectKind): number {
+    // Looking at the prototype of a proxy would run a trap.
+    if (kind === ObjectKind.Proxy) return this.log.string('Proxy');
+    if (kind === ObjectKind.Function) {
+      const name = getOwnPropertyDescriptor(object, 'name')?.value as unknown;
+      // Only the prototype of a class cannot be replaced.
+      const isClass = getOwnPropertyDescriptor(object, 'prototype')?.writable === false;
+      const what = isClass ? 'class' : 'function';
+      return this.log.string(typeof name === 'string' && name !== '' ? `${what} ${name}` : `a ${what}`);
+    }
     const prototype = getPrototypeOf(object) as object | null;
     if (prototype === null) return this.log.string('');
     let name = this.classNameOf.get(prototype);
@@ -235,10 +325,13 @@ export class Heap {
       const constructor = types.isProxy(prototype)
         ? undefined
         : (getOwnPropertyDescriptor(prototype, 'constructor')?.value as unknown);
+      // Iterators of the language have no constructor of their own, but a tag such as "Array Iterator".
       const own =
         typeof constructor === 'function' && !types.isProxy(constructor)
           ? (getOwnPropertyDescriptor(constructor, 'name')?.value as unknown)
-          : '';
+          : types.isProxy(prototype)
+            ? ''
+            : (getOwnPropertyDescriptor(prototype, Symbol.toStringTag)?.value as unknown);
       name = this.log.string(typeof own === 'string' ? own : '');
       this.classNameOf.set(prototype, name);
     }
@@ -246,21 +339,71 @@ export class Heap {
   }
 }
 
-const mapEntries = Map.prototype.entries;
-const setValues = Set.prototype.values;
-const dateTime = Date.prototype.getTime;
+const isMadeByProgram = (shadow: Shadow): boolean =>
+  shadow.isMade ||
+  shadow.base !== 0 ||
+  shadow.site > 0 ||
+  shadow.elements !== null ||
+  shadow.named !== null ||
+  shadow.shared !== null ||
+  shadow.entries !== null;
+
+/** Calls `visit` with every object that is directly inside another one, without running code of the program. */
+function forEachContent(object: object, visit: (value: object) => void): void {
+  if (types.isProxy(object) || object === env || types.isModuleNamespaceObject(object)) return;
+  // Node keeps the exports of every file, and no package looks for the objects in them.
+  if (getPrototypeOf(object) === Module.prototype) return;
+  if (types.isMap(object) || types.isSet(object))
+    eachEntry(object, types.isMap(object), Infinity, (key, value) => {
+      if (isReference(key)) visit(key);
+      if (isReference(value) && value !== key) visit(value);
+    });
+  if (ArrayBuffer.isView(object)) return;
+  if (isArray(object)) {
+    for (let i = 0; i < object.length; i++) {
+      const value = getOwnPropertyDescriptor(object, i)?.value as unknown;
+      if (isReference(value)) visit(value);
+    }
+    return;
+  }
+  const names = ownKeys(object);
+  for (let i = 0; i < names.length; i++) {
+    const value = getOwnPropertyDescriptor(object, names[i]!)?.value as unknown;
+    if (isReference(value)) visit(value);
+  }
+}
+
+export function sizeOf(object: object, kind: ObjectKind): number {
+  switch (kind) {
+    case ObjectKind.Array:
+      return (object as unknown[]).length;
+    case ObjectKind.Map:
+      return mapSize.call(object as Map<unknown, unknown>);
+    case ObjectKind.Set:
+      return setSize.call(object as Set<unknown>);
+    case ObjectKind.Object:
+    case ObjectKind.Error:
+      return ownKeys(object).length;
+    default:
+      return 0;
+  }
+}
+
+const mapSize = getOwnPropertyDescriptor(Map.prototype, 'size')!.get! as (
+  this: Map<unknown, unknown>,
+) => number;
+const setSize = getOwnPropertyDescriptor(Set.prototype, 'size')!.get! as (this: Set<unknown>) => number;
+
+export const dateTime = Date.prototype.getTime;
 const regExpSource = getOwnPropertyDescriptor(RegExp.prototype, 'source')!.get!;
 const regExpFlags = getOwnPropertyDescriptor(RegExp.prototype, 'flags')!.get!;
 const regExpText = (value: RegExp): string => `/${regExpSource.call(value)}/${regExpFlags.call(value)}`;
 
-export function entryName(key: unknown): PropertyKey {
-  if (typeof key === 'string' || typeof key === 'number') return key;
-  if (typeof key === 'object' && key !== null) return `object`;
-  return typeof key === 'function' ? 'function' : String(key);
-}
-
 function kindOf(object: object): ObjectKind {
-  if (isArray(object)) return ObjectKind.Array;
+  if (types.isProxy(object)) return ObjectKind.Proxy;
+  if (typeof object === 'function') return ObjectKind.Function;
+  if (object === env) return ObjectKind.Environment;
+  if (isArray(object) || types.isTypedArray(object)) return ObjectKind.Array;
   if (types.isMap(object)) return ObjectKind.Map;
   if (types.isSet(object)) return ObjectKind.Set;
   if (types.isDate(object)) return ObjectKind.Date;

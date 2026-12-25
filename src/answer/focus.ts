@@ -125,7 +125,7 @@ function fromBuiltin(graph: Graph, id: number, text: string, focus: Focus): Part
     for (let i = 0; i < elements.length; i++) {
       if (i > 0) pieces.push({ origin: first, text: separator });
       const slot = elements[i];
-      const isEmpty = !slot || slot.value.tag === Tag.Undefined || slot.value.tag === Tag.Null;
+      const isEmpty = !slot || slot.value?.tag === Tag.Undefined || slot.value?.tag === Tag.Null;
       pieces.push({ origin: slot?.origin ?? 0, text: isEmpty ? '' : textOf(graph, slot.value) });
     }
     return within(pieces, text, focus);

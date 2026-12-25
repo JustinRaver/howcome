@@ -57,6 +57,8 @@ export interface TraceHeader {
 
 export const EVENT_COLUMNS = ['kind', 'tag', 'site', 'decision', 'a', 'b', 'c', 'value'] as const;
 export const HEAP_COLUMNS = [
+  'objects',
+  'moments',
   'kinds',
   'classNames',
   'starts',
@@ -65,6 +67,8 @@ export const HEAP_COLUMNS = [
   'keys',
   'tags',
   'values',
+  'calls',
+  'ends',
 ] as const;
 export type SectionName =
   (typeof EVENT_COLUMNS)[number] | `heap.${(typeof HEAP_COLUMNS)[number]}` | 'pool' | 'strings';

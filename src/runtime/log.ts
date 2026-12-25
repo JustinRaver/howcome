@@ -118,7 +118,7 @@ export class Log {
     c: number,
     value: unknown,
   ): number {
-    // Encoding may add an object to the heap, but it never writes an event.
+    // Encoding an object can write events about its changes, so it comes first.
     this.encode(value);
     let i = this.fill;
     if (i === CHUNK_SIZE) {
@@ -185,13 +185,42 @@ export class Log {
 
   /** Fills in the result of an event that was written before the result was known. */
   finish(id: number, b: number, value: unknown): void {
+    // Encoding an object can write events about its changes, so it comes first.
+    this.heap.isAfterCall = true;
+    this.encode(value);
+    this.heap.isAfterCall = false;
+    if (this.tag === Tag.Object) this.heap.finished(id);
     const chunk = this.chunkOf(id);
     if (!chunk) return;
-    this.encode(value);
     const i = id & CHUNK_MASK;
     chunk.b[i] = b;
     chunk.tag[i] = this.tag;
     chunk.value[i] = this.payload;
+  }
+
+  textOf(id: number): string {
+    let stored = this.strings[id]!;
+    while (typeof stored !== 'string') stored = this.strings[stored[0]]!;
+    return stored;
+  }
+
+  /** Whether the event `id` is still stored and has produced `value`. */
+  recalls(id: number, value: unknown): boolean {
+    const chunk = this.chunkOf(id);
+    if (!chunk) return false;
+    const i = id & CHUNK_MASK;
+    switch (chunk.tag[i]) {
+      case Tag.Symbol:
+        return typeof value === 'symbol' && this.string(value.description ?? '') === chunk.value[i];
+      case Tag.BigInt:
+        return typeof value === 'bigint' && this.string(bigIntText(value)) === chunk.value[i];
+      case Tag.Number:
+        return Object.is(chunk.value[i], value);
+      case Tag.Open:
+        return false;
+      default:
+        return this.holds(id, value);
+    }
   }
 
   /** Whether the event `id` is known to have produced `value`. Unknown cases count as yes. */

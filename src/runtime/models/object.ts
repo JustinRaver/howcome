@@ -5,18 +5,17 @@ import { newSlots, shadowOf } from '../heap.js';
 import type { Model } from '../calls.js';
 import type { Modules } from '../modules.js';
 import { isArray, SafeMap } from '../safe.js';
+import { Trust } from '../trust.js';
 import { elementOrigins, setElements } from './array.js';
 
 type ObjectModel = (r: Modules, frame: Frame, run: (args?: unknown[]) => unknown) => unknown;
 
-/** Origin of a property for a builtin that reads it. */
-export function propertyOrigin(r: Modules, object: object, key: PropertyKey, value: unknown): number {
+/** Origin of a property that a builtin has read, when it is known to have given exactly this value. */
+function knownOrigin(r: Modules, object: object, key: PropertyKey, value: unknown): number {
   const shadow = shadowOf(object);
   if (!shadow) return 0;
-  const position = shadow.elements && typeof key === 'string' && /^\d+$/.test(key) ? Number(key) : key;
-  const origin = r.slot(shadow, position);
-  if (origin === 0) return shadow.base && r.inherit(shadow.base, value);
-  return r.fits(origin, value) ? origin : shadow.handedTo;
+  const origin = r.slot(shadow, isArray(object) && typeof key === 'string' ? Number(key) : key);
+  return r.recalls(origin, value) ? origin : 0;
 }
 
 /** Notes that a builtin wrote a property. */
@@ -28,9 +27,10 @@ export function wrote(
   origin: number,
   value: unknown,
 ): void {
-  const list = [r.heap.see(object), r.log.key(key), 0];
-  const event = r.note(EventKind.Write, frame, list, [], value, origin);
-  r.setSlot(object, r.heap.shadow(object), key, event);
+  const shadow = r.heap.shadow(object);
+  const event = r.note(EventKind.Write, frame, [shadow.id, r.log.key(key), 0], [], value, origin);
+  r.setSlot(object, shadow, key, event);
+  r.shares(shadow, value);
 }
 
 const same: ObjectModel = (r, frame, run) => {
@@ -47,15 +47,19 @@ const objectModels: Record<string, ObjectModel> = {
     const result = run() as object;
     const target = frame.args[0];
     const sources = frame.args.slice(1);
-    if (canLookInto(r, target)) {
+    if (sources.some((source) => isObject(source) && r.isProxy(source))) r.handOver(frame, Trust.Changes);
+    else if (canLookInto(r, target)) {
+      /** The last source with a key gives its value. */
+      const last = new SafeMap<string, number>();
       sources.forEach((source, i) => {
-        if (!canLookInto(r, source)) return;
-        for (const key of keysOf(source)) {
-          const descriptor = Reflect.getOwnPropertyDescriptor(target, key);
-          if (!descriptor || !('value' in descriptor)) continue;
-          const from = propertyOrigin(r, source, key, descriptor.value) || frame.origins![i + 1]!;
-          wrote(r, frame, target, key, from, descriptor.value);
-        }
+        if (canLookInto(r, source)) for (const key of keysOf(source)) last.set(key, i);
+      });
+      last.forEach((i, key) => {
+        const descriptor = Reflect.getOwnPropertyDescriptor(target, key);
+        if (!descriptor || !('value' in descriptor)) return;
+        const { value } = descriptor as { value: unknown };
+        const from = r.copied(sources[i] as object, key, value, frame.origins![i + 1]!, frame.site, frame.id);
+        wrote(r, frame, target, key, from, value);
       });
       r.moved = frame.origins![0]!;
     }
@@ -66,7 +70,7 @@ const objectModels: Record<string, ObjectModel> = {
     const pairs = run() as [string, unknown][];
     if (canLookInto(r, object)) {
       for (const pair of pairs) {
-        r.heap.shadow(pair).elements = [frame.id, propertyOrigin(r, object, pair[0], pair[1]) || frame.id];
+        setElements(r, pair, [0, knownOrigin(r, object, pair[0], pair[1])], frame.id);
       }
     }
     return pairs;
@@ -77,11 +81,8 @@ const objectModels: Record<string, ObjectModel> = {
     if (canLookInto(r, object)) {
       const keys = keysOf(object);
       if (keys.length === values.length) {
-        setElements(
-          r,
-          values,
-          keys.map((key, i) => propertyOrigin(r, object, key, values[i]) || frame.id),
-        );
+        const origins = keys.map((key, i) => knownOrigin(r, object, key, values[i]));
+        setElements(r, values, origins, frame.id);
       }
     }
     return values;
@@ -93,11 +94,11 @@ const objectModels: Record<string, ObjectModel> = {
     const named = newSlots();
     if (r.isPlainArray(source)) {
       for (const pair of source) {
-        if (r.isPlainArray(pair)) named[pair[0] as string] = elementOrigins(r, frame, pair)[1] ?? 0;
+        if (r.isPlainArray(pair)) named[pair[0] as string] = elementOrigins(r, pair)[1] ?? 0;
       }
     } else if (types.isMap(source) && canLookInto(r, source)) {
       const { entries } = r.heap.shadow(source);
-      for (const key of source.keys()) named[key as string] = entries?.get(key)?.value ?? 0;
+      source.forEach((_value, key) => (named[key as string] = entries?.get(key)?.value ?? 0));
     }
     shadow.named = named;
     shadow.base = frame.id;
@@ -105,12 +106,14 @@ const objectModels: Record<string, ObjectModel> = {
   },
   defineProperty(r, frame, run) {
     const { 0: object, 1: key, 2: descriptor } = frame.args;
+    const isAccessor = isObject(descriptor) && ('get' in descriptor || 'set' in descriptor);
+    if (isArray(object) && isAccessor) r.heap.shadow(object).hasAccessors = true;
+    if (isAccessor) r.handOver(frame, Trust.Changes);
     const result = run();
-    if (isArray(object) && isObject(descriptor) && !Object.hasOwn(descriptor, 'value'))
-      r.heap.shadow(object).hasAccessors = true;
     if (canLookInto(r, object) && canLookInto(r, descriptor) && Object.hasOwn(descriptor, 'value')) {
       const { value } = descriptor as { value: unknown };
-      wrote(r, frame, object, r.key(key), propertyOrigin(r, descriptor, 'value', value), value);
+      const from = r.copied(descriptor, 'value', value, frame.origins![2] ?? 0, frame.site, frame.id);
+      wrote(r, frame, object, r.key(key), from, value);
     }
     r.moved = frame.origins![0] ?? 0;
     return result;
@@ -120,7 +123,7 @@ const objectModels: Record<string, ObjectModel> = {
     const result = run();
     if (isObject(result) && canLookInto(r, object) && 'value' in result) {
       const named = newSlots();
-      named.value = propertyOrigin(r, object, r.key(key), (result as { value: unknown }).value);
+      named.value = knownOrigin(r, object, r.key(key), (result as { value: unknown }).value);
       Object.assign(r.heap.shadow(result), { named, base: frame.id });
     }
     return result;
@@ -128,6 +131,7 @@ const objectModels: Record<string, ObjectModel> = {
   defineProperties(r, frame, run) {
     const { 0: object } = frame.args;
     if (isArray(object)) r.heap.shadow(object).hasAccessors = true;
+    r.handOver(frame, Trust.Changes);
     r.moved = frame.origins![0] ?? 0;
     return run();
   },
@@ -135,10 +139,18 @@ const objectModels: Record<string, ObjectModel> = {
     const { args, origins } = frame;
     if (typeof args[1] !== 'function' || !r.isPlainArray(args[0])) return run();
     const groups = new SafeMap<PropertyKey, number[]>();
-    const known = elementOrigins(r, frame, args[0]);
+    const list = args[0];
+    const known = elementOrigins(r, list);
     const callback = (value: unknown, index: number): unknown => {
       const key = r.key(
-        r.invoke(frame, args[1], origins![1]!, undefined, [value, index], [known[index]!, 0]),
+        r.invoke(
+          frame,
+          args[1],
+          origins![1]!,
+          undefined,
+          [value, index],
+          [r.partOf(list, r.heap.shadow(list), index, value, 0, frame.site, frame.id), 0],
+        ),
       );
       const group = groups.get(typeof key === 'number' ? String(key) : key);
       if (group) group.push(known[index]!);
@@ -146,7 +158,7 @@ const objectModels: Record<string, ObjectModel> = {
       return key;
     };
     const result = run([args[0], callback]) as Record<PropertyKey, unknown>;
-    for (const [key, group] of groups) setElements(r, result[key], group);
+    groups.forEach((group, key) => setElements(r, result[key], group, frame.id));
     return result;
   },
   freeze: same,
@@ -161,15 +173,31 @@ const reflectModels: Record<string, ObjectModel> = {
     const result = run();
     const { 0: object, 1: key } = frame.args;
     if (r.entered !== entered) r.moved = r.o;
-    else if (canLookInto(r, object)) r.moved = propertyOrigin(r, object, r.key(key), result);
+    else if (canLookInto(r, object)) r.moved = knownOrigin(r, object, r.key(key), result);
     return result;
   },
   set(r, frame, run) {
     const { entered } = r;
     const result = run();
     const { 0: object, 1: key, 2: value } = frame.args;
-    if (result && r.entered === entered && frame.args.length === 3 && canLookInto(r, object)) {
-      wrote(r, frame, object, r.key(key), frame.origins![2]!, value);
+    if (!result || r.entered !== entered) return result;
+    const name = r.key(key);
+    const now = canLookInto(r, object) ? Reflect.getOwnPropertyDescriptor(object, name) : undefined;
+    // With a receiver, or for a proxy, another object may have changed.
+    if (frame.args.length === 3 && now && Object.is(now.value, value))
+      wrote(r, frame, object as object, name, frame.origins![2] ?? 0, value);
+    else r.handOver(frame, Trust.Changes);
+    return result;
+  },
+  deleteProperty(r, frame, run) {
+    const { 0: object, 1: key } = frame.args;
+    const name = r.key(key);
+    if (!canLookInto(r, object) || !Object.hasOwn(object, name)) return run();
+    const result = run();
+    if (result) {
+      const shadow = r.heap.shadow(object);
+      const list = [shadow.id, r.log.key(name), frame.origins![1] ?? 0];
+      r.setSlot(object, shadow, name, r.note(EventKind.Delete, frame, list, []));
     }
     return result;
   },
@@ -191,20 +219,22 @@ const bind: Model = (r, frame) => {
   return bound;
 };
 
-/** Copies the origins from an object graph to its clone. */
-function cloneOrigins(r: Modules, from: unknown, to: unknown, seen: Set<unknown>): void {
+/** Copies the origins from an object graph to its clone, for values that are the same in both. */
+function cloneOrigins(r: Modules, from: unknown, to: unknown, call: number, seen: Set<unknown>): void {
   if (!canLookInto(r, from) || !isObject(to) || seen.has(from)) return;
   seen.add(from);
-  const source = r.heap.shadow(from);
   const target = r.heap.shadow(to);
-  target.elements = source.elements && source.elements.slice();
-  target.named = source.named && Object.assign(newSlots(), source.named);
-  target.shared = source.shared;
+  target.base = call;
+  const named = newSlots();
   for (const key of keysOf(to)) {
+    const value = (to as Record<string, unknown>)[key];
     const descriptor = Reflect.getOwnPropertyDescriptor(from, key);
-    if (descriptor && 'value' in descriptor)
-      cloneOrigins(r, descriptor.value, (to as Record<string, unknown>)[key], seen);
+    if (!descriptor || !('value' in descriptor)) continue;
+    if (isObject(value)) cloneOrigins(r, descriptor.value, value, call, seen);
+    else named[key] = knownOrigin(r, from, key, value);
   }
+  if (!isArray(to)) target.named = named;
+  else target.elements = Array.from(to, (_, i) => named[i] ?? 0);
 }
 
 export function installObjectModels(recorder: Modules): void {
@@ -227,7 +257,7 @@ export function installObjectModels(recorder: Modules): void {
         frame.self,
         frame.args as [unknown],
       ) as unknown;
-      cloneOrigins(recorder, frame.args[0], result, new Set());
+      cloneOrigins(recorder, frame.args[0], result, frame.id, new Set());
       return result;
     });
   }

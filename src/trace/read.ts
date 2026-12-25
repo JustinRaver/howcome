@@ -35,7 +35,10 @@ export class Trace {
   private readonly columns: { a: Int32Array; b: Int32Array; c: Int32Array };
   private readonly values: Float64Array;
   private readonly pool: Int32Array;
+  /** Descriptions of objects, and the properties that they consist of; see `Heap` in the recorder. */
   readonly heap: {
+    objects: Int32Array;
+    moments: Int32Array;
     kinds: Uint8Array;
     classNames: Int32Array;
     starts: Int32Array;
@@ -45,6 +48,7 @@ export class Trace {
     tags: Uint8Array;
     values: Float64Array;
   };
+  private readonly endOf = new Map<number, number>();
   private readonly lineIndexes = new Map<TraceFile, LineIndex>();
 
   constructor(readonly path: string) {
@@ -64,6 +68,8 @@ export class Trace {
     this.values = float64('value');
     this.pool = int32('pool');
     this.heap = {
+      objects: int32('heap.objects'),
+      moments: int32('heap.moments'),
       kinds: uint8('heap.kinds'),
       classNames: int32('heap.classNames'),
       starts: int32('heap.starts'),
@@ -73,6 +79,9 @@ export class Trace {
       tags: uint8('heap.tags'),
       values: float64('heap.values'),
     };
+    const calls = int32('heap.calls');
+    const ends = int32('heap.ends');
+    calls.forEach((call, i) => this.endOf.set(call, ends[i]!));
     const { offset, length } = section('strings');
     this.strings = ['… (not stored: too many texts)'];
     for (const stored of parsed<StoredString[]>(path, text(offset, offset + length)).slice(1))
@@ -122,6 +131,11 @@ export class Trace {
     }
     if (!this.has(id)) return undefined;
     return { tag: this.tags[id - this.first] as Tag, payload: this.values[id - this.first]! };
+  }
+
+  /** The event after which the value of an event was there: calls first run what is inside them. */
+  momentOf(id: number): number {
+    return this.endOf.get(id) ?? id;
   }
 
   private encodeLiteral(value: LiteralValue): EncodedValue {

@@ -3,7 +3,7 @@ import { EventKind } from '../../trace/kinds.js';
 import { type Frame, isObject } from '../core.js';
 import { type Cell, newCell, newSlots, shadowOf } from '../heap.js';
 import type { Modules } from '../modules.js';
-import { elementOrigins } from './array.js';
+import { elementOrigins, setElements } from './array.js';
 
 type Callback = (value: unknown) => unknown;
 const promiseThen = Promise.prototype.then;
@@ -18,6 +18,7 @@ function resolveCell(cell: Cell, value: unknown, origin: number): void {
 
 /** Runs a callback of a promise. No recorded code is running at that moment. */
 function runLater(r: Modules, frame: Frame, position: number, value: unknown, origin: number): unknown {
+  r.heap.epoch++;
   r.native = 0;
   r.pending = null;
   return r.invoke(frame, frame.args[position], frame.origins![position]!, undefined, [value], [origin]);
@@ -56,6 +57,7 @@ function attachFinally(r: Modules, frame: Frame): unknown {
   const native = frame.fn as Callback;
   if (typeof callback !== 'function') return Reflect.apply(native, frame.self, frame.args as [unknown]);
   const run = (): unknown => {
+    r.heap.epoch++;
     r.native = 0;
     r.pending = null;
     return r.invoke(frame, callback, frame.origins![0]!, undefined, [], []);
@@ -106,23 +108,30 @@ function construction(r: Modules, frame: Frame): unknown {
   return made;
 }
 
-type Combine = (r: Modules, value: unknown, inputs: unknown[], origins: number[]) => void;
+type Combine = (r: Modules, value: unknown, inputs: unknown[], origins: number[], call: number) => void;
 
 const originOfInput = (r: Modules, input: unknown, origin: number): number => {
   const cell = cellOf(input);
   return cell ? r.cellOrigin(cell) : origin;
 };
 
-const combineAll: Combine = (r, value, inputs, origins) => {
-  if (Array.isArray(value))
-    r.heap.shadow(value).elements = inputs.map((one, i) => originOfInput(r, one, origins[i]!));
+const combineAll: Combine = (r, value, inputs, origins, call) => {
+  if (!Array.isArray(value)) return;
+  const known = inputs.map((one, i) => {
+    const origin = originOfInput(r, one, origins[i]!);
+    return r.recalls(origin, value[i]) ? origin : 0;
+  });
+  setElements(r, value, known, call);
 };
 
-const combineSettled: Combine = (r, value, inputs, origins) => {
+const combineSettled: Combine = (r, value, inputs, origins, call) => {
   if (!Array.isArray(value)) return;
+  r.heap.shadow(value).base = call;
   (value as { status: string }[]).forEach((outcome, i) => {
     const named = newSlots();
-    named.value = originOfInput(r, inputs[i], origins[i]!);
+    const origin = originOfInput(r, inputs[i], origins[i]!);
+    named.value = r.recalls(origin, (outcome as { value?: unknown }).value) ? origin : 0;
+    r.heap.shadow(outcome).base = call;
     if (outcome.status === 'fulfilled') r.heap.shadow(outcome).named = named;
     else r.settleError((outcome as unknown as { reason: unknown }).reason);
   });
@@ -134,10 +143,10 @@ function combination(r: Modules, frame: Frame, combine: Combine | null): unknown
   const { 0: inputs } = frame.args;
   if (!r.isPlainArray(inputs)) return made;
   const list = inputs.slice();
-  const origins = elementOrigins(r, frame, inputs);
+  const origins = elementOrigins(r, inputs);
   const cell = newCell(frame.id);
   cell.settle = (value) => {
-    if (combine) combine(r, value, list, origins);
+    if (combine) combine(r, value, list, origins, frame.id);
     else
       cell.origin =
         list.map((one, i) => originOfInput(r, one, origins[i]!)).find((o) => o && r.fits(o, value)) ??
@@ -154,6 +163,7 @@ function scheduled(r: Modules, frame: Frame, firstArgument: number): unknown {
   if (typeof callback !== 'function')
     return Reflect.apply(frame.fn as Callback, frame.self, args as [unknown]);
   const later = function (this: unknown, ...values: unknown[]): unknown {
+    r.heap.epoch++;
     r.native = 0;
     r.pending = null;
     return r.invoke(frame, callback, origins![0]!, this, values, origins!.slice(firstArgument));

@@ -28,7 +28,8 @@ export const EventKind = {
   Text: 13,
   /** An exception started. a = the value or the operand that caused it, b = the call that threw it. */
   Throw: 14,
-  /** Recorded code was entered by code that is not recorded. a = the unrecorded call that did it, 0 when unknown. */
+  /** Recorded code was entered by code that is not recorded. a = the unrecorded call that did it, 0 when unknown,
+   *  b = 1 when an operator or a property access of recorded code did it. */
   Entry: 15,
   /** An argument from code that is not recorded. a = the entry, c = position. */
   ForeignParam: 16,
@@ -42,8 +43,8 @@ export const EventKind = {
   Yield: 20,
   /** A property was deleted. a = object, c = list [object id, key, origin of the key]. */
   Delete: 21,
-  /** A value turned out to have been changed by code that is not recorded. a = the last call that got the object,
-   *  b = the last recorded value. */
+  /** Code that is not recorded gave a property or an entry another value. a = the last call that got the object,
+   *  b = the last recorded value, c = list [object id, key, origin of the key of an entry, reason]. */
   Foreign: 22,
   /** An exception was caught. a = the throw. */
   Catch: 23,
@@ -53,10 +54,17 @@ export const EventKind = {
   Splice: 25,
   /** An array was reordered or refilled. c = list [object id, n, origins…]. */
   Refill: 26,
-  /** An entry of a Map or Set was written. a = collection, b = value, c = list [object id, key, origin of the key]. */
+  /** An entry of a Map or Set was written. a = collection, b = value, c = list [object id, 0, key]. The origin
+   *  of the key tells the key itself. */
   EntryWrite: 27,
   /** The program printed something. a = the call that did it. */
   Print: 28,
+  /** A value was taken out of an object that unrecorded code made, or it is not certain where in an object it came
+   *  from. a = origin of that object, c = list [object id, key, 0], or 0. */
+  Part: 29,
+  /** An assignment that did not simply store its value. a = object, b = value, c = list [object id, key, origin of
+   *  the key, effect]. */
+  Attempt: 30,
 } as const;
 export type EventKind = (typeof EventKind)[keyof typeof EventKind];
 
@@ -72,8 +80,31 @@ export const Tag = {
   BigInt: 8,
   /** The operation did not finish: it threw, or the program ended first. */
   Open: 9,
+  /** The property is a getter; its value is only known when recorded code read it. */
+  Getter: 10,
 } as const;
 export type Tag = (typeof Tag)[keyof typeof Tag];
+
+export const AssignmentEffect = {
+  Stored: 0,
+  /** The property keeps its value, for example because the object is frozen. */
+  Ignored: 1,
+  Setter: 2,
+  Proxy: 3,
+  /** Another value than the assigned one is stored, as in typed arrays. */
+  Converted: 4,
+} as const;
+export type AssignmentEffect = (typeof AssignmentEffect)[keyof typeof AssignmentEffect];
+
+/** Who changed an object without an event of its own. */
+export const ChangeReason = {
+  /** Code that is not recorded. */
+  Unknown: 0,
+  /** The builtin of the language that is the last one that got the object. */
+  Builtin: 1,
+  /** An assignment to another array of bytes that looks at the same memory. */
+  Memory: 2,
+} as const;
 
 export const CallFlag = { Construct: 1, Callback: 2 } as const;
 

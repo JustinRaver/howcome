@@ -97,7 +97,6 @@ function isAlive(pid) {
   }
 }
 
-const SETTINGS = { include: [], events: 16e6 };
 const restored = new Set();
 function workFolder(job, library) {
   const target = join(works, String(job), library.name);
@@ -137,18 +136,18 @@ async function tryFault(job, position, { library, path, source, fault }) {
     if (!failure) return { outcome: 'did not start' };
     const tests = failure.file ? [failure.file] : library.tests;
     // The same as `howcome node …`, without a process that only waits.
-    const env = recordingEnvironment(cwd, SETTINGS);
-    const record = (title) =>
-      run(process.execPath, testCommand(library, { bail: true, tests, title }), cwd, TIMEOUT, env);
+    let traces = join(works, String(job), 'traces');
+    const env = recordingEnvironment(cwd, traces, { include: [], events: 16e6 });
+    const record = (title) => {
+      rmSync(traces, { recursive: true, force: true });
+      mkdirSync(traces);
+      return run(process.execPath, testCommand(library, { bail: true, tests, title }), cwd, TIMEOUT, env);
+    };
     let recorded = await record(failure.title);
     // A few tests only fail after the ones before them.
-    if (recorded.code === 0) {
-      recordingEnvironment(cwd, SETTINGS);
-      recorded = await record();
-    }
+    if (recorded.code === 0) recorded = await record();
     if (recorded.hung) return { outcome: 'hung when recorded' };
     const lines = faultyLines(source, fault);
-    let traces = join(cwd, '.howcome', 'last');
     if (options.keep) {
       const kept = join(works, 'traces', `${library.name}-${position}`);
       rmSync(kept, { recursive: true, force: true });

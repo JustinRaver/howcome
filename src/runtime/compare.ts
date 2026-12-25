@@ -1,0 +1,153 @@
+import { EventKind, ObjectKind, Tag } from '../trace/kinds.js';
+import { DESCRIBED_PROPERTIES, dateTime, type Heap, sizeOf } from './heap.js';
+import { eachEntry, SafeMap } from './safe.js';
+import type { Shadow } from './shadow.js';
+
+const { getOwnPropertyDescriptor, hasOwn, is, keys: ownKeys } = Object;
+
+/** Finds out whether an object still is what its last description and the recorded changes after it say. */
+export class Comparison {
+  /** Set by the recorder, which knows where origins are stored: the origin of a property, 0 when it has none. */
+  originOf: (shadow: Shadow, key: PropertyKey) => number = () => 0;
+  /** Set by the recorder: whether an origin is certain to have given a value. */
+  recalls: (origin: number, value: unknown) => boolean = () => false;
+
+  constructor(private readonly heap: Heap) {}
+
+  /** Null when nothing has changed, otherwise the keys of what is new or different. */
+  changes(object: object, shadow: Shadow, kind: ObjectKind): unknown[] | null {
+    const start = this.heap.starts.data[shadow.description]!;
+    const end = start + this.heap.counts.data[shadow.description]!;
+    const changed: unknown[] = [];
+    let isDifferent = false;
+    switch (kind) {
+      case ObjectKind.Array:
+        isDifferent = this.compareElements(object, shadow, start, end, changed);
+        break;
+      case ObjectKind.Map:
+      case ObjectKind.Set:
+        isDifferent = this.compareEntries(object, shadow, kind === ObjectKind.Map, start, end, changed);
+        break;
+      case ObjectKind.Date:
+        return this.isRow(start, dateTime.call(object as Date)) ? null : [];
+      case ObjectKind.RegExp:
+        if (!this.isKnown(shadow, 'lastIndex', getOwnPropertyDescriptor(object, 'lastIndex')!, start + 1))
+          changed.push('lastIndex');
+        break;
+      case ObjectKind.Object:
+      case ObjectKind.Error:
+        isDifferent = this.compareNamed(object, shadow, kind, start, end, changed);
+        break;
+    }
+    return isDifferent || changed.length ? changed : null;
+  }
+
+  private compareElements(
+    object: object,
+    shadow: Shadow,
+    start: number,
+    end: number,
+    changed: unknown[],
+  ): boolean {
+    const { keys } = this.heap;
+    const { length } = object as unknown[];
+    const isDifferent = length !== shadow.size;
+    const shown = Math.min(length, DESCRIBED_PROPERTIES);
+    let isAnyGone = false;
+    for (let i = 0, row = start; i < shown; i++) {
+      const isDescribed = !shadow.isMoved && row < end && keys.data[row] === -(i + 1);
+      const own = isDescribed ? row++ : -1;
+      const descriptor = getOwnPropertyDescriptor(object, i);
+      if (descriptor) {
+        if (!this.isKnown(shadow, i, descriptor, own)) changed.push(i);
+      } else if (this.wasThere(shadow, i, own)) isAnyGone = true;
+    }
+    return isDifferent || isAnyGone;
+  }
+
+  private compareNamed(
+    object: object,
+    shadow: Shadow,
+    kind: ObjectKind,
+    start: number,
+    end: number,
+    changed: unknown[],
+  ): boolean {
+    const { keys, log } = this.heap;
+    const names = ownKeys(object);
+    // The message of an error is described although it usually is hidden.
+    const isHidden = kind === ObjectKind.Error && start < end && !names.includes('message');
+    const rows = new SafeMap<number, number>();
+    for (let row = start + Number(isHidden); row < end; row++) rows.set(keys.data[row]!, row);
+    const shown = Math.min(names.length, DESCRIBED_PROPERTIES);
+    for (let i = 0; i < shown; i++) {
+      const name = names[i]!;
+      const key = log.key(name);
+      if (!this.isKnown(shadow, name, getOwnPropertyDescriptor(object, name)!, rows.get(key) ?? -1))
+        changed.push(name);
+      rows.delete(key);
+    }
+    if (names.length > DESCRIBED_PROPERTIES) return false;
+    let isAnyGone = false;
+    rows.forEach((row, key) => {
+      if (this.wasThere(shadow, key < 0 ? -key - 1 : log.textOf(key), row)) isAnyGone = true;
+    });
+    // Properties that were stored after the description and are gone.
+    const { named } = shadow;
+    for (const name in named)
+      if (named[name]! >= this.momentOf(shadow) && !hasOwn(object, name) && this.wasThere(shadow, name, -1))
+        isAnyGone ||= name[0] !== '#';
+    return isAnyGone;
+  }
+
+  private compareEntries(
+    object: object,
+    shadow: Shadow,
+    isMap: boolean,
+    start: number,
+    end: number,
+    changed: unknown[],
+  ): boolean {
+    const width = isMap ? 2 : 1;
+    let row = start;
+    eachEntry(object, isMap, DESCRIBED_PROPERTIES, (key, value) => {
+      const known = shadow.entries?.get(key);
+      if (known && known.value >= this.momentOf(shadow)) {
+        if (!this.recalls(known.value, value)) changed.push(key);
+        return;
+      }
+      // Entries keep their order, and those that were deleted since are skipped.
+      let at = row;
+      while (at < end && !this.isRow(at, key)) at += width;
+      if (at < end) row = at + width;
+      if (at >= end || !this.isRow(at + width - 1, value)) changed.push(key);
+    });
+    return sizeOf(object, isMap ? ObjectKind.Map : ObjectKind.Set) !== shadow.size;
+  }
+
+  /** The first event after the last description. */
+  private momentOf(shadow: Shadow): number {
+    return Math.ceil(this.heap.moments.data[shadow.description]! / 2);
+  }
+
+  /** Whether a property that does not exist now should exist. */
+  private wasThere(shadow: Shadow, name: PropertyKey, row: number): boolean {
+    const origin = this.originOf(shadow, name);
+    if (origin >= this.momentOf(shadow)) return this.heap.log.kindOf(origin) !== EventKind.Delete;
+    return row >= 0;
+  }
+
+  private isKnown(shadow: Shadow, name: PropertyKey, now: PropertyDescriptor, row: number): boolean {
+    if (!('value' in now)) return row >= 0 && this.heap.tags.data[row] === Tag.Getter;
+    const origin = this.originOf(shadow, name);
+    // What was stored after the description, or came from somewhere else in an array, must fit its origin.
+    if (origin >= this.momentOf(shadow) || shadow.isMoved) return this.recalls(origin, now.value);
+    return row >= 0 && this.isRow(row, now.value);
+  }
+
+  private isRow(row: number, value: unknown): boolean {
+    const { log, tags, values } = this.heap;
+    this.heap.encodeInside(value);
+    return tags.data[row] === log.tag && is(values.data[row], log.payload);
+  }
+}

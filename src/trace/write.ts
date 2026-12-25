@@ -11,6 +11,14 @@ import {
 } from './format.js';
 
 type Column = Uint8Array | Int32Array | Float64Array;
+/** What the columns have one value for, when it is not the descriptions. */
+const COUNTED_BY: Partial<Record<(typeof HEAP_COLUMNS)[number], 'properties' | 'results'>> = {
+  keys: 'properties',
+  tags: 'properties',
+  values: 'properties',
+  calls: 'results',
+  ends: 'results',
+};
 const bytes = (column: Column): Uint8Array =>
   new Uint8Array(column.buffer, column.byteOffset, column.byteLength);
 
@@ -58,7 +66,7 @@ export function writeTrace(
   write(Buffer.from(TRACE_MAGIC));
   for (const name of EVENT_COLUMNS) section(name, eventColumn(log, name));
   for (const name of HEAP_COLUMNS) {
-    const count = name === 'keys' || name === 'tags' || name === 'values' ? heap.properties : heap.count + 1;
+    const count = COUNTED_BY[name] ? heap[COUNTED_BY[name]] : heap.descriptions + 1;
     section(`heap.${name}`, [bytes(heap[name].data.subarray(0, count))]);
   }
   section('pool', poolBlocks(log.pool));
