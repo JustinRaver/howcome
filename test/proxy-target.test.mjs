@@ -16,3 +16,18 @@ const { port } = target;`,
   const { stdout } = howcome(folder, 'why', 'main.js:6');
   assert.match(stdout, /"port" is 5: it was changed\s+through the Proxy/);
 });
+
+test('an object is looked at again after it was only seen inside of another one', (t) => {
+  const folder = temporaryFolder(t, {
+    'main.js': `const target = { c: [1, 2] };
+const owners = new Map([[target, 'eu']]);
+const proxy = new Proxy(target, {});
+const outer = [[owners, []]];
+proxy.c = 7;
+const again = outer;
+for (const [key, owner] of owners.entries()) { }`,
+  });
+  howcome(folder, '--quiet', 'node', 'main.js');
+  const { stdout } = howcome(folder, 'values', 'main.js:7', 'owners');
+  assert.match(stdout, /Map \{ \{ c: 7 \} → "eu" \}/);
+});

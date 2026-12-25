@@ -116,10 +116,10 @@ const programsOf = (seed) => [
 export function checkPlaces(folder, seeds) {
   rmSync(folder, { recursive: true, force: true });
   const programs = seeds.flatMap(programsOf);
+  // Some messages quote the source, which is another one in the watched program.
   const start = programs
     .map(
-      ({ name }) =>
-        `try { require('./${name}'); } catch (error) { console.log('${name}', error.message); }\n`,
+      ({ name }) => `try { require('./${name}'); } catch (error) { console.log('${name}', error.name); }\n`,
     )
     .join('');
   for (const part of ['plain', 'recorded']) {

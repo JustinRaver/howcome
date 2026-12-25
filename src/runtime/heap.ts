@@ -150,8 +150,11 @@ export class Heap {
       if (shadow.description === 0 && !shadow.isReleased && !isMadeByProgram(shadow))
         this.release(object, 0, true);
       this.describe(object, shadow, 0);
-    } else if (shadow.epoch !== this.epoch) this.refresh(object, shadow, 0);
-    else if (!shadow.isDeep) this.deepen(object, shadow);
+    } else {
+      const isKnown = shadow.epoch === this.epoch;
+      if (!isKnown || shadow.level > 0) this.refresh(object, shadow, 0);
+      if (isKnown && !shadow.isDeep) this.deepen(object, shadow);
+    }
     return shadow.id;
   }
 
@@ -173,6 +176,11 @@ export class Heap {
     return shadow.isReleased || this.isMistrusted || (shadow.memory !== null && shadow.memory.isShared);
   }
 
+  /** Whether the object was looked at, at this level or a higher one, since unrecorded code has run. */
+  private isFresh(shadow: Shadow, level: number): boolean {
+    return shadow.epoch === this.epoch && shadow.level <= level;
+  }
+
   /** An object that was only described as a part of another one is now looked at itself. */
   private deepen(object: object, shadow: Shadow): void {
     shadow.isDeep = true;
@@ -190,7 +198,9 @@ export class Heap {
       this.describe(object, shadow, level);
       return;
     }
+    const isKnown = shadow.epoch === this.epoch;
     shadow.epoch = this.epoch;
+    shadow.level = level;
     const kind = this.kinds.data[shadow.description] as ObjectKind;
     if (shadow.isBrief) {
       if (kind === ObjectKind.Array && sizeOf(object, kind) !== shadow.size)
@@ -198,7 +208,7 @@ export class Heap {
       return;
     }
     const inside: object[] = new List();
-    const isCompared = this.canHaveChanged(shadow);
+    const isCompared = !isKnown && this.canHaveChanged(shadow);
     const changed = isCompared ? this.compare.changes(object, shadow, kind, inside) : null;
     if (changed !== null) {
       this.describe(object, shadow, level);
@@ -213,7 +223,7 @@ export class Heap {
       if (known.description === 0 || (known.isBrief && level + 1 < DESCRIBED_LEVELS)) {
         if (shadow.isReleased && !known.isReleased) this.release(part, shadow.handedTo, shadow.isKept);
         this.describe(part, known, level + 1);
-      } else if (known.epoch !== this.epoch) this.refresh(part, known, level + 1);
+      } else if (!this.isFresh(known, level + 1)) this.refresh(part, known, level + 1);
     }
   }
 
@@ -291,12 +301,13 @@ export class Heap {
     shadow.isMoved = false;
     shadow.isDeep = level === 0;
     shadow.epoch = this.epoch;
+    shadow.level = level;
     for (let i = 0; i < inside.length; i++) {
       const part = inside[i]!;
       const known = this.shadow(part);
       const isUsable = known.description !== 0 && !this.isOutdated(known);
       if (isUsable && !(known.isBrief && level + 1 < DESCRIBED_LEVELS)) {
-        if (known.epoch !== this.epoch) this.refresh(part, known, level + 1);
+        if (!this.isFresh(known, level + 1)) this.refresh(part, known, level + 1);
         continue;
       }
       if (shadow.isReleased && !known.isReleased) this.release(part, 0, shadow.isKept);

@@ -203,6 +203,8 @@ export class Shadow {
   isShared = false;
   /** When the object was last known to be as recorded; see `Heap.epoch`. */
   epoch = 0;
+  /** How far inside of another object it was then: the deeper, the less was looked at inside of it. */
+  level = 0;
   cell: Cell | null = null;
   /** For functions made by `bind`: what they call. */
   bound: {
