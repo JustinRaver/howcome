@@ -24,6 +24,8 @@ export interface Row {
   rank: number;
   /** How the row before leads here. */
   relation: EdgeKind | 'start';
+  /** Position in the answer of the row that led here; null when the question was about this one. */
+  from: number | null;
 }
 
 interface Draft extends Row {
@@ -60,9 +62,19 @@ export class RowBuilder {
     const causes = this.explainer.explain(events);
     for (const cause of causes) visit(cause);
     this.explainer.importantLines(causes, most).forEach((line, i) => (byPlace.get(line)!.rank = i + 1));
-    return drafts
-      .filter(({ rank }) => rank > 0)
-      .map(({ events: list, ...row }) => ({ ...row, notes: this.notesFor(row, list) }));
+    const listed = drafts.filter(({ rank }) => rank > 0);
+    const position = new Map(listed.map((draft, i) => [draft, i]));
+    const from = (draft: Draft): number | null => {
+      for (let cause = draft.events[0]!.parent; cause; cause = cause.parent) {
+        const row = byPlace.get(lineOf(cause))!;
+        if (row !== draft && row.rank > 0) return position.get(row)!;
+      }
+      return null;
+    };
+    return listed.map((draft) => {
+      const { events: list, ...row } = draft;
+      return { ...row, notes: this.notesFor(row, list), from: from(draft) };
+    });
   }
 
   path(file: TraceFile): string {
@@ -89,6 +101,7 @@ export class RowBuilder {
       notes: [],
       rank: 0,
       relation: cause.edge?.kind ?? 'start',
+      from: null,
       events: [],
     };
   }
