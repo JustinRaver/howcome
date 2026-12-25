@@ -480,6 +480,25 @@ export function sentences(seed) {
     }
   };
 
+  /** Loops whose rounds change something always, sometimes or never. */
+  const rounds = () => {
+    const [target, items, last, step] = [make.object(), make.list(), fresh('n'), fresh('n')];
+    const name = key();
+    line(`let ${last} = ${int(9)}, ${step} = 0;`);
+    const bodies = [`${target}.${name} = x;`, `${items}.push(x);`, `${last} = x;`];
+    const guarded = () => `${chance(0.6) ? `if (x > ${int(7)}) ` : ''}${pick(bodies)}`;
+    const values = Array.from({ length: int(4) }, () => int(9)).join(', ');
+    if (chance(0.5)) {
+      line(`for (const x of [${values}])`);
+      line(`  { ${guarded()} ${guarded()} }`);
+    } else {
+      line(`while (${step} < ${int(4)})`);
+      line(`  { const x = ${step}++; ${guarded()} ${guarded()} }`);
+    }
+    for (const code of [`${target}.${name}`, `${items}.length`, `${last}`, `${items}.at(-1)`])
+      define('any', code);
+  };
+
   for (const first of [make.object, make.nested, make.list, make.number, make.map]) first();
   const groups = [make, properties, properties, change, outside, outside, calls, calls, flow, flow, waiting];
   for (let i = 0; i < 22; i++) pick(Object.values(pick(groups)))();
@@ -488,5 +507,6 @@ export function sentences(seed) {
   for (let i = 0; i < 5; i++) pick([updates.shared, updates.shared, ...Object.values(lookups)])();
   random = randomFrom(seed ^ 0x51ab07e3);
   for (let i = 0; i < 2; i++) pick(Object.values(engine))();
+  for (let i = 0; i < 2; i++) rounds();
   return lines.join('\n');
 }

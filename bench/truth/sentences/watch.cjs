@@ -56,6 +56,7 @@ function foundOther(self, method, args, result) {
 }
 
 const SEARCHES = new Set(['find', 'findLast', 'findIndex', 'findLastIndex', 'filter', 'some', 'every']);
+const MUTATORS = new Set(['push', 'pop', 'shift', 'unshift', 'reverse', 'sort', 'set', 'delete', 'add']);
 const BYTES_PROTOTYPE = Object.getPrototypeOf(Uint8Array.prototype);
 const sizeOf = (object) => (Array.isArray(object) || types.isTypedArray(object) ? object.length : -1);
 
@@ -87,6 +88,7 @@ globalThis.__watch = (file) => {
       after: null,
     });
     const method = callee.split('.').at(-1);
+    if (MUTATORS.has(method) && isObject(self)) changes.push({ contents: idOf(self) });
     const isBuiltinArray =
       sizeOf(self) >= 0 && (fn === Array.prototype[method] || fn === BYTES_PROTOTYPE[method]);
     let given = args;
@@ -158,8 +160,19 @@ globalThis.__watch = (file) => {
     return result;
   };
 
+  /** Everything that was changed, so that a loop can tell what happened in its rounds. */
+  const changes = [];
+  const changesSince = (start) => [...new Set(changes.slice(start).map((one) => JSON.stringify(one)))];
+
   return {
     value,
+    changed: (change) => void changes.push(change),
+    loop: () => changes.length,
+    round(place, start, test) {
+      const made = test ? null : changesSince(start).map((one) => JSON.parse(one));
+      note(place, 'test', { value: show(test, 60), truth: !!test, made });
+      return test;
+    },
     get: read,
     parameters(passed, list) {
       for (const [place, name, position, isRest, hasDefault, now] of list) {
@@ -257,6 +270,7 @@ globalThis.__watch = (file) => {
       const before = slot(object);
       const isProxy = types.isProxy(object);
       object[name] = given;
+      changes.push({ name, object: idOf(object) });
       const own = isProxy ? undefined : Object.getOwnPropertyDescriptor(object, name);
       note(place, 'set', {
         key: String(name),
@@ -294,6 +308,7 @@ globalThis.__watch = (file) => {
     },
     *items(place, from) {
       let position = 0;
+      const start = changes.length;
       for (const item of from) {
         note(place, 'item', {
           value: show(item, 60),
@@ -303,7 +318,11 @@ globalThis.__watch = (file) => {
         });
         yield item;
       }
-      note(place, 'end', { objects: [idOf(from)], count: position });
+      note(place, 'end', {
+        objects: [idOf(from)],
+        count: position,
+        made: changesSince(start).map((one) => JSON.parse(one)),
+      });
     },
   };
 };

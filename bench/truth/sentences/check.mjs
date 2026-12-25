@@ -349,8 +349,17 @@ function claims(fact, id, matcher, stated) {
     case 'skipped': {
       const own = claims(fact.decision, id, matcher, stated) ?? [];
       if (fact.what === null) return own;
-      const branch = trace.kind(id) === EventKind.Branch ? record : matcher.recordOf(trace.b(id));
+      const isOwn = kind === EventKind.Branch || kind === EventKind.ItemsEnd;
+      const branch = isOwn ? record : matcher.recordOf(trace.b(id));
       const parent = matcher.trace.has(stated.parent) ? matcher.recordOf(stated.parent) : undefined;
+      if (branch?.made && parent) {
+        const isChanged = branch.made.some(({ name, object, contents }) =>
+          contents
+            ? contents === parent.id || contents === parent.object || parent.objects?.includes(contents)
+            : name === fact.what && (!object || object === parent.object),
+        );
+        return [...own, [fact.isAgain ? 'again' : 'here', isChanged ? 'again' : 'here']];
+      }
       if (!branch?.missed || !parent) return own.length ? own : null;
       const isTrue = branch.missed.some(
         ({ name, object, contents }) =>

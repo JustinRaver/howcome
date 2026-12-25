@@ -74,8 +74,11 @@ export type Fact =
   | { kind: 'prints'; value: string }
   | { kind: 'started here'; text: string }
   | { kind: 'started by'; name: string; args: string[] }
-  /** A decision that kept some code from running, with what that code would have changed when that is certain. */
-  | { kind: 'skipped'; decision: Fact; what: string | null };
+  /**
+   * A decision that kept some code from running, with what that code would have changed when that is certain. `isAgain`:
+   * the rounds of the loop before did change it.
+   */
+  | { kind: 'skipped'; decision: Fact; what: string | null; isAgain: boolean };
 
 /** What makes it impossible to give a name another value. */
 export type BindingRole = 'const' | 'using' | 'import' | 'function' | 'class';
@@ -283,7 +286,7 @@ export function say(fact: Fact): string {
       if (fact.what === null) return text;
       return fact.what === SKIPPED_THROW
         ? `${text}, so nothing was thrown here`
-        : `${text}, so ${fact.what || 'the value'} was not changed here`;
+        : `${text}, so ${fact.what || 'the value'} was not changed ${fact.isAgain ? 'again' : 'here'}`;
     }
   }
 }
