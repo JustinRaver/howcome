@@ -33,18 +33,22 @@ export class Timeline {
 
   private kind: ObjectKind = ObjectKind.Other;
   private elements: Elements = [];
-  private named = new Map<string, Placed>();
+  private named!: Map<string, Placed>;
   /** Names whose value is a fixed one of the source. */
   private readonly fixed = new Set<string>();
-  private entries = new Map<string, PlacedEntry>();
+  private entries = NO_ENTRIES;
   private size = 0;
   private placed = 0;
+  /** Going back has put something again that was deleted, so the maps are not in the order of `Placed`. */
+  private isShuffled = false;
   /** `named` and `entries` in the order of the language; null after a change. */
   private listed: Map<string, Slot> | null = null;
   private listedEntries: Entry[] | null = null;
+  /** The entries in their order as long as changes only add some; null when they have to be collected again. */
+  private line: Entry[] | null = null;
 
   /** Origins that the values of a description have from the time before it, by its position. */
-  private readonly origins: DescribedOrigins[] = [{ rows: null, hidden: [] }];
+  private readonly origins: DescribedOrigins[] = [NO_ORIGINS];
 
   constructor(
     private readonly trace: Trace,
@@ -68,7 +72,16 @@ export class Timeline {
     if (segment < 0 || this.missesChange(this.descriptions[segment]!)) return [];
     this.moveTo(moment);
     const found = [...this.fixed].map((name): [string, Placed] => [name, this.named.get(name)!]);
+    found.sort(([, x], [, y]) => byOrder(x, y));
     return this.inOrder(found).map(([, { slot }]) => slot.origin);
+  }
+
+  /** One of its named properties. */
+  propertyAt(name: string, moment: number): Slot | undefined {
+    const segment = this.segmentAt(moment);
+    if (segment < 0 || this.missesChange(this.descriptions[segment]!)) return undefined;
+    this.moveTo(moment);
+    return this.named.get(name)?.slot;
   }
 
   elementsAt(moment: number): Elements {
@@ -81,18 +94,26 @@ export class Timeline {
   }
   namedAt(moment: number): Map<string, Slot> {
     this.moveTo(moment);
-    this.listed ??= new Map(this.inOrder([...this.named]).map(([name, { slot }]) => [name, slot]));
+    if (!this.listed) {
+      const named = [...this.named];
+      if (this.isShuffled) named.sort(([, x], [, y]) => byOrder(x, y));
+      this.listed = new Map();
+      for (const [name, { slot }] of this.inOrder(named)) this.listed.set(name, slot);
+    }
     return this.listed;
   }
   entriesAt(moment: number): Entry[] {
     this.moveTo(moment);
-    this.listedEntries ??= [...this.entries.values()].sort(byOrder).map(({ slot }) => slot);
-    return this.listedEntries;
+    if (!this.line) {
+      const entries = [...this.entries.values()];
+      if (this.isShuffled) entries.sort(byOrder);
+      this.line = entries.map(({ slot }) => slot);
+    }
+    return (this.listedEntries ??= this.line.slice());
   }
 
   /** The language lists the properties of an object with whole numbers as names first, in ascending order. */
   private inOrder(named: [string, Placed][]): [string, Placed][] {
-    named.sort(([, x], [, y]) => byOrder(x, y));
     if (this.kind === ObjectKind.Array || !named.some(([name]) => isWhole(name))) return named;
     const whole = named.filter(([name]) => isWhole(name)).sort(([x], [y]) => Number(x) - Number(y));
     return [...whole, ...named.filter(([name]) => !isWhole(name))];
@@ -196,7 +217,7 @@ export class Timeline {
     const { heap } = this.trace;
     const kind = heap.kinds[index] as ObjectKind;
     const count = heap.counts[index]!;
-    if (count < 0) return { rows: null, hidden: [] };
+    if (count < 0) return NO_ORIGINS;
     const start = heap.starts[index]!;
     const rows = new Int32Array(count);
     if (kind === ObjectKind.Map || kind === ObjectKind.Set) {
@@ -231,8 +252,11 @@ export class Timeline {
     this.elements = [];
     this.named = new Map();
     this.fixed.clear();
-    this.entries = new Map();
+    const isCollection = this.kind === ObjectKind.Map || this.kind === ObjectKind.Set;
+    this.entries = isCollection ? new Map() : NO_ENTRIES;
     this.placed = 0;
+    this.isShuffled = false;
+    this.line = null;
     if (this.kind === ObjectKind.Array) {
       if (this.size <= MOST_PREPARED) this.elements = new Array<undefined>(this.size).fill(undefined);
       else this.elements.length = this.size;
@@ -240,7 +264,7 @@ export class Timeline {
     const count = heap.counts[index]!;
     if (count < 0) return;
     const start = heap.starts[index]!;
-    if (this.kind === ObjectKind.Map || this.kind === ObjectKind.Set) {
+    if (isCollection) {
       const width = this.kind === ObjectKind.Map ? 2 : 1;
       for (let i = 0; i < count; i += width) {
         const key = this.valueAt(start + i);
@@ -280,6 +304,7 @@ export class Timeline {
     this.setName(name, { slot, order: this.named.get(name)?.order ?? this.placed++ });
   }
   private setName(name: string, placed: Placed | undefined): void {
+    if (placed && placed.order < this.placed - 1 && !this.named.has(name)) this.isShuffled = true;
     if (placed) this.named.set(name, placed);
     else this.named.delete(name);
     if (placed && placed.slot.origin < 0) this.fixed.add(name);
@@ -397,7 +422,9 @@ export class Timeline {
     if (trace.kind(id) === EventKind.Refill) {
       this.entries = new Map();
       this.size = 0;
+      this.line = null;
       return () => {
+        this.line = null;
         this.entries = entries;
         this.size = size;
       };
@@ -406,15 +433,23 @@ export class Timeline {
     // An entry whose key was not kept is never found again.
     const text = this.entryKey(key) ?? `${this.placed}`;
     const before = entries.get(text);
+    const isAdded = !before && trace.kind(id) !== EventKind.Delete;
+    if (!isAdded) this.line = null;
     if (trace.kind(id) === EventKind.Delete) {
       entries.delete(text);
       this.size--;
     } else {
       const slot: Entry = { key, value: trace.value(id), origin: id };
       entries.set(text, { slot, order: before?.order ?? this.placed++ });
-      if (!before) this.size++;
+      if (isAdded) {
+        this.size++;
+        this.line?.push(slot);
+      }
     }
     return () => {
+      if (isAdded) this.line?.pop();
+      else this.line = null;
+      if (before && !entries.has(text)) this.isShuffled = true;
       if (before) entries.set(text, before);
       else entries.delete(text);
       this.size = size;
@@ -464,6 +499,9 @@ interface DescribedOrigins {
   /** Private fields, which only their changes tell. */
   hidden: [name: string, slot: Slot][];
 }
+
+const NO_ORIGINS: DescribedOrigins = { rows: null, hidden: [] };
+const NO_ENTRIES = new Map<string, PlacedEntry>();
 
 interface Header {
   kind: ObjectKind;

@@ -1,5 +1,6 @@
 import { EventKind, ObjectKind, Tag } from '../trace/kinds.js';
 import type { EncodedValue, Trace } from '../trace/read.js';
+import { Groups } from './groups.js';
 import { Timeline } from './timeline.js';
 
 /** One property, element or entry of an object at some moment. */
@@ -40,38 +41,30 @@ const CHANGES = new Set<EventKind>([
 
 /** Rebuilds objects as they were at any moment, from their descriptions and all recorded changes. */
 export class Objects {
-  /** Object id → events that changed it, in order. */
-  private changes: Map<number, number[]> | null = null;
-  /** Object id → its descriptions, in order. */
-  private readonly descriptions = new Map<number, number[]>();
+  /** The events that changed each object, in order. */
+  private changes: Groups | null = null;
+  /** The descriptions of each object, in order. */
+  private readonly descriptions: Groups;
 
   constructor(private readonly trace: Trace) {
     const { objects } = trace.heap;
-    for (let i = 1; i < objects.length; i++) {
-      const known = this.descriptions.get(objects[i]!);
-      if (known) known.push(i);
-      else this.descriptions.set(objects[i]!, [i]);
-    }
+    this.descriptions = new Groups((add) => {
+      for (let i = 1; i < objects.length; i++) add(objects[i]!, i);
+    });
   }
 
   kindOf(objectId: number): ObjectKind {
-    const [first] = this.descriptions.get(objectId) ?? [];
+    const first = this.descriptions.first(objectId);
     return first === undefined ? ObjectKind.Other : (this.trace.heap.kinds[first] as ObjectKind);
   }
 
   changesOf(objectId: number): number[] {
-    if (!this.changes) {
-      this.changes = new Map();
+    this.changes ??= new Groups((add) => {
       const { trace } = this;
-      for (let id = trace.first; id < trace.end; id++) {
-        if (!CHANGES.has(trace.kind(id))) continue;
-        const object = trace.list(trace.c(id), 0);
-        const known = this.changes.get(object);
-        if (known) known.push(id);
-        else this.changes.set(object, [id]);
-      }
-    }
-    return this.changes.get(objectId) ?? [];
+      for (let id = trace.first; id < trace.end; id++)
+        if (CHANGES.has(trace.kind(id))) add(trace.list(trace.c(id), 0), id);
+    });
+    return this.changes.of(objectId);
   }
 
   private attempts: Map<string, number[]> | null = null;
@@ -84,7 +77,9 @@ export class Objects {
         if (trace.kind(id) !== EventKind.Attempt) continue;
         const at = trace.c(id);
         const name = `${trace.list(at, 0)} ${this.keyText(trace.list(at, 1))}`;
-        this.attempts.set(name, [...(this.attempts.get(name) ?? []), id]);
+        const known = this.attempts.get(name);
+        if (known) known.push(id);
+        else this.attempts.set(name, [id]);
       }
     }
     return this.attempts.get(`${objectId} ${key}`) ?? [];
@@ -101,13 +96,21 @@ export class Objects {
     return trace.kind(id) === EventKind.Write ? this.keyText(trace.list(trace.c(id), 1)) : null;
   }
 
+  /** Of objects with a long history. */
   private readonly timelines = new Map<number, Timeline>();
+  /** Of the others that were asked for last. They are made again at no cost, and there can be very many. */
+  private readonly shortTimelines = new Map<number, Timeline>();
+
   private timelineOf(objectId: number): Timeline {
-    let timeline = this.timelines.get(objectId);
+    let timeline = this.timelines.get(objectId) ?? this.shortTimelines.get(objectId);
     if (!timeline) {
-      const descriptions = this.descriptions.get(objectId) ?? [];
-      timeline = new Timeline(this.trace, this, descriptions, this.changesOf(objectId));
-      this.timelines.set(objectId, timeline);
+      const { shortTimelines } = this;
+      const descriptions = this.descriptions.of(objectId);
+      const changes = this.changesOf(objectId);
+      timeline = new Timeline(this.trace, this, descriptions, changes);
+      const isShort = descriptions.length + changes.length < LONG_HISTORY;
+      if (isShort && shortTimelines.size >= MOST_SHORT_TIMELINES) shortTimelines.clear();
+      (isShort ? shortTimelines : this.timelines).set(objectId, timeline);
     }
     return timeline;
   }
@@ -115,6 +118,11 @@ export class Objects {
   /** The object after the event `moment`. */
   stateAt(objectId: number, moment: number): ObjectState {
     return this.timelineOf(objectId).at(moment);
+  }
+
+  /** A named property after the event `moment`. */
+  propertyAt(objectId: number, name: string, moment: number): Slot | undefined {
+    return this.timelineOf(objectId).propertyAt(name, moment);
   }
 
   /** Origins of its properties that hold a fixed value of the source. */
@@ -130,5 +138,8 @@ export class Objects {
     return HOLDS_TEXT.has(a.tag) && strings[a.payload] === strings[b.payload];
   }
 }
+
+const LONG_HISTORY = 50;
+const MOST_SHORT_TIMELINES = 1000;
 
 const HOLDS_TEXT = new Set<Tag>([Tag.String, Tag.Symbol, Tag.BigInt]);
