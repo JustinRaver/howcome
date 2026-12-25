@@ -21,9 +21,19 @@ export interface Changes {
   properties: Set<string>;
   /** Variables and properties that hold an object whose contents the code changes, as in `list.push(x)`. */
   contents: Set<Binding | string>;
-  /** The same with the expression for the object; the key is null when its contents change in another way. */
-  members: { key: string | null; object: Node }[];
+  members: Member[];
   throws: boolean;
+}
+
+/** A change of an object: of the property `key`, or of its contents when that is null. */
+export interface Member {
+  key: string | null;
+  /** The expression for the object. */
+  object: Node;
+  /** The expression for the name of the property, as in `list[i] = x`. */
+  computed: Node | null;
+  /** The change is in another function that the code calls. */
+  isInCalled: boolean;
 }
 
 const MUTATORS = new Set(
@@ -288,21 +298,21 @@ export class SourceFile {
     return null;
   }
 
-  private collectChanges(node: Node, into: Changes): void {
+  private collectChanges(node: Node, into: Changes, isInCalled = false): void {
     const addProperty = (key: string, object: Node): void => {
       into.properties.add(key);
-      into.members.push({ key, object });
+      into.members.push({ key, object, computed: null, isInCalled });
     };
-    const addContents = (object: Node): void => {
+    const addContents = (object: Node, computed: Node | null = null): void => {
       into.contents.add(this.holder(object) ?? '');
-      into.members.push({ key: null, object });
+      into.members.push({ key: null, object, computed, isInCalled });
     };
     const target = (pattern: Node): void => {
       if (pattern.type === 'MemberExpression') {
         const { property } = pattern;
         if (!pattern.computed && property.type === 'Identifier') addProperty(property.name, pattern.object);
         else if (property.type === 'PrivateIdentifier') addProperty(`#${property.name}`, pattern.object);
-        else addContents(pattern.object);
+        else addContents(pattern.object, property);
         return;
       }
       for (const name of patternNames(pattern)) {
@@ -322,10 +332,10 @@ export class SourceFile {
       const called = this.bindings.get(node.callee)?.value;
       if (called && isFunction(called) && !into.followed.has(called)) {
         into.followed.add(called);
-        this.collectChanges(called.body, into);
+        this.collectChanges(called.body, into, true);
       }
     } else if (node.type === 'ThrowStatement') into.throws = true;
-    for (const child of children(node)) this.collectChanges(child, into);
+    for (const child of children(node)) this.collectChanges(child, into, isInCalled);
   }
 }
 

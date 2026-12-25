@@ -7,6 +7,7 @@ import type { Focus } from './focus.js';
 import { Objects } from './objects.js';
 import { decidingNode, Omissions } from './omissions.js';
 import { SourceFile } from './source.js';
+import { Variables } from './variables.js';
 import { Ways } from './ways.js';
 
 type AddEdge = (to: number, kind: EdgeKind, mode?: Mode, skips?: string) => void;
@@ -48,6 +49,7 @@ const MOST_CONTENTS = 400;
 export class Graph {
   readonly objects: Objects;
   readonly omissions = new Omissions(this);
+  readonly variables = new Variables(this);
   private readonly sources = new Map<TraceFile, SourceFile>();
 
   constructor(readonly trace: Trace) {

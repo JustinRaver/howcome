@@ -1,7 +1,7 @@
-import type { Binding } from '../instrument/scope.js';
+import type { Binding, Node } from '../instrument/scope.js';
 import type { TraceFile } from '../trace/format.js';
 import { EventKind, ObjectKind, Tag } from '../trace/kinds.js';
-import type { Cause } from './explain.js';
+import { type Cause, lineOf } from './explain.js';
 import { type Fact, MOST_OF_NAME, shorten } from './facts.js';
 import { type Graph, lastBefore } from './graph.js';
 import { addAll } from './lists.js';
@@ -52,10 +52,13 @@ export class Overlooked {
     return found.filter((fact) => fact !== null);
   }
 
-  /** A value that the question is about, or that the code in question has used directly. */
+  /** A value that the question is about, or that the line in question has used directly. */
   private isNear({ parent }: Cause): boolean {
-    const isPrint = parent?.parent && this.graph.trace.kind(parent.parent.id) === EventKind.Print;
-    return !parent?.parent || (!!isPrint && !parent.parent.parent);
+    if (!parent) return true;
+    let first = parent;
+    while (first.parent) first = first.parent;
+    for (let at = parent; at.parent; at = at.parent) if (lineOf(at) !== lineOf(first)) return false;
+    return true;
   }
 
   /** An assignment over a value that a call has stored that started later, such as the answer to a newer request. */
@@ -230,10 +233,10 @@ export class Overlooked {
   private shadowed(cause: Cause): Fact | null {
     const own = this.bindingOf(cause);
     if (!own || own.assigned || own.scope.node === undefined) return null;
-    if (own.kind !== 'let' && own.kind !== 'var' && own.kind !== 'const') return null;
+    if ((own.kind !== 'let' && own.kind !== 'var') || !isStart(own.value)) return null;
     const { trace } = this.graph;
     const outer = own.scope.node;
-    for (const [binding, sites] of this.updates.storesIn(cause.file)) {
+    for (const [binding, sites] of this.graph.variables.storesIn(cause.file)) {
       if (binding === own || binding.name !== own.name || !binding.assigned) continue;
       const inner = binding.scope.node;
       if (inner.start < outer.start || inner.end > outer.end) continue;
@@ -288,18 +291,18 @@ export class Overlooked {
   private lastStore(cause: Cause, use: number): number {
     const binding = this.bindingOf(cause);
     if (!binding?.assigned) return 0;
-    const { trace, omissions } = this.graph;
+    const { trace, variables } = this.graph;
     const source = this.graph.source(cause.file);
     const scope = binding.scope.node;
     // A fixed value has no event that tells which call made the variable.
     if (cause.id < 0 && scope.type !== 'Program') return 0;
-    const home = cause.id < 0 ? 0 : omissions.homeOf(cause.id, source, scope);
+    const home = cause.id < 0 ? 0 : variables.homeOf(cause.id, source, scope);
     let last = 0;
-    for (const site of this.updates.storesIn(cause.file).get(binding) ?? []) {
+    for (const site of variables.storesIn(cause.file).get(binding) ?? []) {
       const events = this.graph.eventsAt(site);
       for (let i = events.length - 1, steps = 0; i > lastBefore(events, use + 1); i--) {
         if (events[i]! <= last || ++steps > MOST_STEPS) break;
-        if (trace.value(events[i]!) && omissions.homeOf(events[i]!, source, scope) === home)
+        if (trace.value(events[i]!) && variables.homeOf(events[i]!, source, scope) === home)
           last = events[i]!;
       }
     }
@@ -320,6 +323,25 @@ export class Overlooked {
       if (at < use && STARTS.has(trace.kind(at)) && !own.has(at) && this.updates.callAt(at) === around)
         return true;
     return false;
+  }
+}
+
+/** Whether a variable starts with nothing in it, such as `0`, `''` or `[]`, for something to be added later. */
+function isStart(value: Node | null): boolean {
+  switch (value?.type) {
+    case undefined:
+    case 'Literal':
+      return true;
+    case 'Identifier':
+      return value.name === 'undefined';
+    case 'ArrayExpression':
+      return value.elements.length === 0;
+    case 'ObjectExpression':
+      return value.properties.length === 0;
+    case 'NewExpression':
+      return value.arguments.length === 0;
+    default:
+      return false;
   }
 }
 

@@ -8,6 +8,7 @@ import { hasNear } from './format.js';
 import type { Edge, Graph } from './graph.js';
 import { addAll } from './lists.js';
 import type { Notes } from './notes.js';
+import type { Slot } from './objects.js';
 import { Queue } from './queue.js';
 
 /** One event in the answer, with the events that explain it. */
@@ -28,6 +29,9 @@ export interface Cause {
   line: number;
   column: number;
 }
+
+/** What two objects have in the same place, and the name when it is a property. */
+type Pair = [one: Slot | undefined, other: Slot | undefined, key?: string];
 
 const DEPTHS: Edge['mode'][] = ['run', 'object', 'value'];
 const FIXED_VALUES = new Set<SiteKind>([SiteKind.Literal, SiteKind.Constant, SiteKind.Declaration]);
@@ -328,6 +332,14 @@ export class Explainer {
     return 0;
   }
 
+  /** Decisions that kept a property from getting another value after its last change. */
+  private omittedSince(object: number, key: string, moment: number): Edge[] {
+    const { objects, omissions } = this.graph;
+    const changes = objects.changesOf(object);
+    const last = changes.findLast((id) => id <= moment && objects.keyOfWrite(id) === key);
+    return omissions.ofProperty(key, object, last ?? changes[0] ?? 0, moment);
+  }
+
   /** For a missing property: the key when it is the odd one, otherwise the object. */
   private missingCarrier(id: number): number {
     const { trace, objects } = this.graph;
@@ -396,7 +408,7 @@ export class Explainer {
     const right = objects.stateAt(b, moment);
     const keys = new Set([...left.named.keys(), ...right.named.keys()]);
     const length = Math.max(left.elements.length, right.elements.length);
-    const pairs = [...keys].map((key) => [left.named.get(key), right.named.get(key)] as const);
+    const pairs: Pair[] = [...keys].map((key) => [left.named.get(key), right.named.get(key), key]);
     for (let i = 0; i < length; i++) {
       // Where both have nothing, or nothing that is known, there is no difference to tell.
       const end = Math.min(left.elements.endOfGap(i), right.elements.endOfGap(i), length);
@@ -425,7 +437,7 @@ export class Explainer {
       if (missing.length || left.elements.length !== right.elements.length)
         addAll(found, this.graph.omissions.ofContents(object, moment));
     }
-    for (const [one, other] of pairs) {
+    for (const [one, other, key] of pairs) {
       if (one && other) {
         if (one.value?.tag === Tag.Object && other.value?.tag === Tag.Object) {
           this.compare(one.value.payload, other.value.payload, moment, found, depth + 1, seen);
@@ -433,6 +445,8 @@ export class Explainer {
         }
         if (objects.isSame(one.value, other.value)) continue;
       }
+      if (one && other && key !== undefined)
+        for (const object of [a, b]) addAll(found, this.omittedSince(object, key, moment));
       const texts = [one, other].map((slot) => trace.stringOf(slot?.value));
       const focuses = texts[0] && texts[1] ? difference(texts[0], texts[1]) : null;
       [one, other].forEach((slot, i) => {
