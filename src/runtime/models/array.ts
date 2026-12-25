@@ -373,13 +373,18 @@ const models: Record<string, ArrayModel> = {
   splice(r, frame, self, run) {
     if (!arePrimitive(frame.args, 0, 2)) return unmodelled(r, frame, run);
     const added = argumentOrigins(r, frame, 2);
-    const known = elementOrigins(r, self);
     const elements = r.elementsOf(self, r.heap.shadow(self));
     const { length } = self;
     const result = run() as unknown[];
     const removed = result.length;
     const start = positionOf(frame.args[0], length, 0);
-    setElements(r, result, cut(known, start, start + removed), frame.id);
+    // A program can remove the elements of a long array one by one, so the others are not looked at.
+    const known = new List<number>(removed);
+    eachPosition(result, (position) => {
+      const origin = elements.get(start + position);
+      known[position] = r.recalls(origin, result[position]) ? origin : 0;
+    });
+    setElements(r, result, known, frame.id);
     elements.replace(start, removed, added);
     if (removed || added.length) inserted(r, frame, self, start, removed, added);
     return result;
