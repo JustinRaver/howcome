@@ -79,6 +79,20 @@ export class Reach {
     return { kind: 'function', mark: head, times: this.count(head) };
   }
 
+  /** The lines of code that did not run, or of functions that were never called. */
+  skipped(): number[] {
+    return [...this.byLine.keys()]
+      .filter((line) => {
+        const reached = this.at(line);
+        return (
+          reached.kind === 'missed' ||
+          reached.kind === 'case' ||
+          (reached.kind === 'function' && reached.times === 0)
+        );
+      })
+      .sort((x, y) => x - y);
+  }
+
   private isCase(mark: number): boolean {
     const [, start, end] = this.file.marks[mark]!;
     const node = this.source.nodeAt(start, end);

@@ -41,6 +41,7 @@ function makeWorker() {
     },
   });
   vm.runInContext('globalThis.self = globalThis', context);
+  context.onunhandledrejection = null;
   // The one of Node belongs to its inspector.
   delete context.console;
   reject = (reason) => {
@@ -84,6 +85,8 @@ for (const { name, source } of programs) {
   const { run, text } = (await load(code, 'howcome-web.mjs')).namespace;
   const live = [];
   const session = await run(source, { name, onPrint: (printed) => live.push(printed) });
+  // Node may still have to report other rejected promises of this program, which belong to its own worker.
+  await new Promise(setImmediate);
   const lines = source.split('\n').map((_, i) => i + 1);
   results.push({
     name,
@@ -97,6 +100,8 @@ for (const { name, source } of programs) {
     step: session.printed.map(({ event }) => event > 0 && attempt(() => session.step(event))),
     whyNot: lines.map((line) => attempt(() => session.whyNot(line))),
     at: lines.map((line) => attempt(() => session.at(line, null, null))),
+    places: session.places().map((place) => ({ ...place, step: attempt(() => session.step(place.event)) })),
+    skipped: session.skipped(),
     values: lines.map((line) => attempt(() => session.values(line, null))),
   });
 }

@@ -124,6 +124,16 @@ export class Investigation {
     return { question: `why #${id}`, summary: this.notes.note(id), steps, remarks: this.remarks() };
   }
 
+  /** Where a value comes from; its origin can also be a place that always gives the same value. */
+  origin(id: number): Answer {
+    const answer = id > 0 ? this.event(id) : null;
+    if (answer?.summary) return answer;
+    const site = this.trace.site(this.trace.siteId(id));
+    if (!site) throw new NoAnswer(`There is no place #${id} in the last run.`);
+    const what = (id < 0 && site[3]?.t) || this.notes.code(id);
+    return this.explained(`why #${id}`, `${what} is ${this.notes.format.origin(id, id)}`, [id]);
+  }
+
   printed(text: string): Answer | null {
     const { trace } = this;
     for (let id = trace.end - 1; id >= trace.first; id--) {
@@ -180,7 +190,7 @@ export class Investigation {
   }
 
   /** The operands of an event together with the code that produced them. */
-  private operands(id: number): [Node, number][] {
+  operands(id: number): [Node, number][] {
     const { trace, graph } = this;
     const node = graph.node(id);
     if (!node) return [];
@@ -327,7 +337,7 @@ export class Investigation {
   }
 
   /** Leaves out what a parameter got when a default replaced it, and an operand that was converted first. */
-  private finalValues(events: number[]): number[] {
+  finalValues(events: number[]): number[] {
     const { trace } = this;
     const isAssigned = events.some((id) => trace.kind(id) === EventKind.Assign);
     const isParameter = (id: number): boolean =>
@@ -341,13 +351,13 @@ export class Investigation {
     return events.filter((id) => !(isAssigned && isParameter(id)) && !isConversion(id));
   }
 
-  private isCallbackOf(id: number): boolean {
+  isCallbackOf(id: number): boolean {
     const kind = this.trace.kind(id);
     return (kind === EventKind.Call || kind === EventKind.NativeCall) && this.graph.isCallback(id);
   }
 
   /** The variable or property that an event gave a value to, as the source writes it; null for other events. */
-  private targetOf(id: number, node: Node | undefined): string | null {
+  targetOf(id: number, node: Node | undefined): string | null {
     const { trace } = this;
     const source = this.graph.source(trace.fileOfSite(trace.siteId(id))!);
     switch (trace.kind(id)) {

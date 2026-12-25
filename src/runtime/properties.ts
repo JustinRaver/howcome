@@ -1,7 +1,7 @@
 import { types } from 'node:util';
 import { AssignmentEffect, ChangeReason, EventKind, ObjectKind } from '../trace/kinds.js';
 import { isObject, NO_TRIGGER } from './core.js';
-import { RECORDER_CODE, withRoom } from './messages.js';
+import { nameKey, RECORDER_CODE, withRoom } from './messages.js';
 import { env, newSlots, type Shadow, shadowOf } from './heap.js';
 import { Operations } from './operations.js';
 
@@ -239,6 +239,7 @@ export class Properties extends Operations {
     try {
       return withRoom(() => (object as Loose)[key]) as never;
     } catch (error) {
+      nameKey(error, object, key);
       this.throws(s, d, error, origin, 0);
       throw error;
     }

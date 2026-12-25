@@ -72,6 +72,13 @@ export function thrownBy(fn: unknown, args: unknown[], isConstruct: boolean): un
 export const notReadable = (value: unknown, key?: string): string =>
   `Cannot read properties of ${String(value)}${key === undefined ? '' : ` (reading '${key}')`}`;
 
+/** Firefox and Safari write the code that failed into the message, which here is that of the recorder. */
+export function nameKey(error: unknown, object: unknown, key: unknown): void {
+  if (!(error instanceof TypeError) || error.message.startsWith('Cannot read ')) return;
+  const isText = typeof key === 'string' || typeof key === 'number';
+  error.message = notReadable(object, isText ? `${key}` : undefined);
+}
+
 /** `text` is what is taken apart; empty for a parameter. */
 export function notDestructurable(text: string, value: unknown, key?: string): string {
   const what = text || described(value);

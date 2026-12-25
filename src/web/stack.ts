@@ -17,7 +17,7 @@ interface Frame {
 }
 
 type Prepare = (error: Error, frames: NodeJS.CallSite[]) => string;
-/** Only the engine of Chrome has these two. */
+/** The first one only works in the engine of Chrome; others give the text that they always give. */
 const holder = Error as unknown as { prepareStackTrace?: Prepare; stackTraceLimit?: number };
 
 export interface ProgramFile {
@@ -27,6 +27,7 @@ export interface ProgramFile {
 }
 /** The file of the program, whose positions stack traces have to show. */
 let program: ProgramFile | null = null;
+let isPrepared = false;
 
 function lineFor({ name, url, line, column }: Frame, { name: file, mappings }: ProgramFile): string {
   if (url === null) return `\n    at ${name} (<anonymous>)`;
@@ -50,12 +51,14 @@ function textFor(error: object, count: number, frame: (index: number) => Frame, 
 /** From now on stack traces show positions in the program. `onRead` gets every error whose stack is read. */
 export function showPositions(file: ProgramFile, onRead: (error: unknown) => void): void {
   program = file;
-  if (typeof holder.stackTraceLimit !== 'number') return;
-  holder.stackTraceLimit = RECORDED_FRAMES;
+  if (typeof holder.stackTraceLimit === 'number') holder.stackTraceLimit = RECORDED_FRAMES;
   holder.prepareStackTrace = (error, sites) => {
+    isPrepared = true;
     onRead(error);
     return textFor(error, sites.length, (i) => frameOf(sites[i]!), file);
   };
+  // Finds out whether the engine uses it.
+  void new Error().stack;
 }
 
 function frameOf(site: NodeJS.CallSite): Frame {
@@ -77,7 +80,7 @@ const TOP_LEVEL = /^(module|global) code$/;
 /** The stack trace of an error as Node writes it, or what the program has put there. */
 export function stackOf(error: object): unknown {
   const { stack } = error as { stack?: unknown };
-  if (typeof stack !== 'string' || program === null || holder.prepareStackTrace) return stack;
+  if (typeof stack !== 'string' || program === null || isPrepared) return stack;
   const frames: Frame[] = [];
   const lines = stack.split('\n');
   for (let i = 0; i < lines.length; i++) {

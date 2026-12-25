@@ -6,6 +6,7 @@ import { Failures } from './hooks/failures.js';
 import { type Added, addFile, codeAt } from './hooks/add-file.js';
 import { withOriginalCode } from './hooks/original.js';
 import { type Answer, type Location, NoAnswer, type ValueList } from './answer/questions.js';
+import { type Place, Places } from './answer/places.js';
 import { Run } from './answer/run.js';
 import { MOST_WIDTH, Printer } from './cli/print.js';
 import { NotRecordable, RECORDER_NAME } from './instrument/index.js';
@@ -25,7 +26,7 @@ import { watchProxies } from './web/proxies.js';
 import { showPositions } from './web/stack.js';
 import { afterTurn, Timers } from './web/timers.js';
 
-export { type Answer, NoAnswer, type ValueList };
+export { type Answer, NoAnswer, type Place, type ValueList };
 
 declare function addEventListener(
   type: 'unhandledrejection' | 'error',
@@ -65,8 +66,15 @@ export interface Session {
   whyNot(line: number): Answer;
   /** `howcome values <line> <expression>` */
   values(line: number, expression: string | null, most?: number): ValueList;
-  /** `howcome why '#<event>'` */
+  /** `howcome why '#<event>'`, also for the `event` of a place. */
   step(event: number): Answer;
+  /**
+   * Every expression and variable that had a value, except literals and functions. They are in the order of the source;
+   * one that is around another comes before it. Empty when the program is not recorded.
+   */
+  places(): Place[];
+  /** The lines with code that did not run, for `whyNot`. */
+  skipped(): number[];
 }
 
 export interface RunOptions {
@@ -92,6 +100,10 @@ export function text(answer: Answer | ValueList): string {
   return result;
 }
 
+/** A promise that is rejected with this ends the run; see `endWhenIdle`. */
+const LAST = {};
+const reject = Promise.reject.bind(Promise);
+
 class Program {
   private readonly name: string;
   private readonly path: string;
@@ -113,6 +125,7 @@ class Program {
   private readonly notRecorded: TraceHeader['notRecorded'] = [];
   private syntaxErrorAt: Session['syntaxErrorAt'] = null;
   private isLoaded = false;
+  private isAsking = false;
   private isOver = false;
 
   constructor(
@@ -153,7 +166,8 @@ class Program {
     showPositions({ url, name, mappings: added?.mappings ?? [] }, (error) => recorder.noteOverflow(error));
     addEventListener('unhandledrejection', (event) => {
       event.preventDefault();
-      this.end({ error: asError(event.reason) });
+      if (event.reason === LAST) this.endIfIdle();
+      else this.end({ error: asError(event.reason) });
     });
     addEventListener('error', (event) => {
       event.preventDefault();
@@ -225,10 +239,25 @@ class Program {
     this.options.onPrint?.(printed);
   }
 
+  /**
+   * Reactions to promises that are waiting now can still start another timer. After them, the browser reports rejected
+   * promises in the order in which they were rejected: once it reports this one, it has reported all of the program.
+   */
   private endWhenIdle(): void {
-    // Reactions to promises that are waiting now can start another timer.
-    const isIdle = (): boolean => this.isLoaded && this.timers.isIdle;
-    if (isIdle()) afterTurn(() => void (isIdle() && this.end()));
+    if (!this.isIdle || this.isAsking) return;
+    this.isAsking = true;
+    afterTurn(() => {
+      if (this.isOver) return;
+      if ('onunhandledrejection' in globalThis) void reject(LAST);
+      else this.endIfIdle();
+    });
+  }
+  private endIfIdle(): void {
+    this.isAsking = false;
+    if (this.isIdle) this.end();
+  }
+  private get isIdle(): boolean {
+    return this.isLoaded && this.timers.isIdle;
   }
 
   /** Everything that is still waiting is dropped, as when a process ends. */
@@ -282,6 +311,7 @@ class Program {
     const result = { command: ['node', name], exitCode: error === null ? 0 : 1 };
     const answers = new Run({ traces: [trace], broken: [], lost: new Set(), result });
     const [investigation] = answers.all;
+    const [file] = trace.header.files;
     const place = (line: number, column: number | null = null): Location => ({ path: name, line, column });
     return {
       printed: prints.map(({ printed }) => printed),
@@ -298,7 +328,9 @@ class Program {
       at: (line, column, expression) => answers.at(place(line, column), expression),
       whyNot: (line) => answers.whyNot(place(line)),
       values: (line, expression, most = 50) => answers.values(place(line), expression, most),
-      step: (event) => answers.event(event, null),
+      step: (event) => investigation!.origin(event),
+      places: () => (file ? new Places(investigation!, file).list() : []),
+      skipped: () => (file ? investigation!.reach(file).skipped() : []),
     };
   }
 }
@@ -322,7 +354,9 @@ const textOf = (error: unknown): string => (Object(error) === error ? inspect(er
 
 /** Node dies of an error in any case, so it makes one when a promise was rejected with something else. */
 function asError(reason: unknown): unknown {
-  if (Object(reason) === reason && Object.hasOwn(reason as object, 'stack')) return reason;
+  // Errors of Firefox and Safari have no `stack` of their own.
+  if (reason instanceof Error || (Object(reason) === reason && Object.hasOwn(reason as object, 'stack')))
+    return reason;
   const text =
     Object(reason) === reason ? `#<${(reason as object).constructor?.name ?? 'Object'}>` : String(reason);
   const error = new Error(
