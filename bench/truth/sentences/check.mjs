@@ -44,8 +44,8 @@ const isCall = (kind) => kind === EventKind.Call || kind === EventKind.NativeCal
 /** Finds the note of the plain run for an event: the n-th at a place, counted from the last one. */
 class Matcher {
   indexes = new Map();
-  constructor(investigation, file, records) {
-    Object.assign(this, { investigation, file, records, trace: investigation.trace });
+  constructor(investigation, file, records, lines) {
+    Object.assign(this, { investigation, file, records, lines, trace: investigation.trace });
   }
 
   recordOf(id, places = PLACES[this.trace.kind(id)] ?? []) {
@@ -104,6 +104,7 @@ function leavesOpen(said, truth) {
 }
 
 const NOISE = ';let noise';
+const lineIn = (place) => Number(/^line (\d+)$/.exec(place)?.[1]);
 
 const shorten = (text, most) => (text.length > most ? `${text.slice(0, most - 1)}…` : text);
 const argumentsText = (args, most) => `(${shorten(args.join(', '), most)})`;
@@ -123,9 +124,9 @@ function callTexts({ callee, args, self, isValueSelf }, most) {
 function claims(fact, id, matcher, stated) {
   const { trace, investigation } = matcher;
   const { graph } = investigation;
-  const kind = trace.kind(id);
-  const isCallback = isCall(kind) && graph.isCallback(id);
-  const record = isCallback ? matcher.callbackOf(id) : matcher.recordOf(id);
+  const kind = id > 0 ? trace.kind(id) : null;
+  const isCallback = id > 0 && isCall(kind) && graph.isCallback(id);
+  const record = id < 0 ? undefined : isCallback ? matcher.callbackOf(id) : matcher.recordOf(id);
   const isThere = record !== undefined;
   const callFor = (call) =>
     trace.has(call) && isCall(trace.kind(call)) ? matcher.recordOf(call) : undefined;
@@ -265,6 +266,64 @@ function claims(fact, id, matcher, stated) {
           matcher.recordOf(id, ['store'])?.stale,
         ],
       ];
+    case 'replaced': {
+      const store = matcher.recordOf(id, ['store']);
+      if (store) return [[`${fact.value} from ${fact.place}`, store.replaced]];
+      const code = matcher.lines[lineIn(fact.place) - 1];
+      return [[fact.value, /this\.size = (\d+);/.exec(code)?.[1]]];
+    }
+    case 'same object': {
+      const reads = Object.entries(matcher.records.at).flatMap(([place, all]) =>
+        place.endsWith(' get') ? all : [],
+      );
+      const ofText = (text) => reads.filter((read) => read.text === text && read.id !== 0);
+      const isTrue = ofText(fact.name).some((one) =>
+        ofText(fact.other).some(
+          (other) => one.id === other.id && (one.object !== other.object || one.key !== other.key),
+        ),
+      );
+      return [[isTrue, true]];
+    }
+    case 'other length': {
+      const isTrue = matcher.records.walks.some(
+        ({ name, count, before, after }) =>
+          name === (fact.by === 'the loop' ? fact.name : `${fact.name}.${fact.by}`) &&
+          count === fact.count &&
+          before === fact.expected &&
+          after - before === fact.change,
+      );
+      return [[isTrue, true]];
+    }
+    case 'used up': {
+      const ends = Object.entries(matcher.records.at).flatMap(([place, all]) => {
+        const { line } = trace.placeAt(matcher.file, parseInt(place));
+        return place.endsWith(' end') ? all.map((end) => ({ ...end, line })) : [];
+      });
+      const isTrue = ends.some(
+        ({ line, objects }) => line === lineIn(fact.place) && objects[0] === record?.objects[0],
+      );
+      return isThere
+        ? [
+            [isTrue, true],
+            [record.count, 0],
+          ]
+        : null;
+    }
+    case 'shadowed': {
+      const line = lineIn(fact.place);
+      return [
+        [matcher.lines[line - 1].trim().split(' ')[0], fact.name],
+        [matcher.lines[line - 2].includes(`let ${fact.name} = `), true],
+      ];
+    }
+    case 'later': {
+      const isTrue = matcher.records.versions.some(
+        ({ value, line }) =>
+          line === lineIn(fact.place) && (value === fact.value || `{ n: ${value} }` === fact.value),
+      );
+      // Only what is called `shared…` has versions.
+      return /^shared/.test(fact.name) ? [[isTrue, true]] : null;
+    }
     case 'deleted':
       return isThere
         ? [
@@ -624,15 +683,16 @@ function withNoise(source, noise) {
 function checkProgram(investigation, { seed, name, source }, records, found) {
   const { trace, notes, rows, graph } = investigation;
   const [file] = investigation.files(name);
-  const matcher = new Matcher(investigation, file, records);
   const lines = source.split('\n');
+  const matcher = new Matcher(investigation, file, records, lines);
   const seen = new Set();
   const check = (stated) => {
     const { event: id, fact, note, parent } = stated;
     if (!note || trace.fileOfSite(trace.siteId(id)) !== file || seen.has(`${id} ${parent} ${note}`)) return;
     seen.add(`${id} ${parent} ${note}`);
     const list =
-      engineClaims(fact, id, matcher, lines) ?? (id > 0 ? claims(fact, id, matcher, stated) : null);
+      engineClaims(fact, id, matcher, lines) ??
+      (id > 0 || fact.kind === 'shadowed' ? claims(fact, id, matcher, stated) : null);
     const count = list === null ? found.unchecked : found.sentences;
     count[fact.kind] = (count[fact.kind] ?? 0) + 1;
     if (list === null) found.samples.push(`${fact.kind}: ${note} | ${id} ${trace.kind(id)}`);

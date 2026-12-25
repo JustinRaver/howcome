@@ -76,6 +76,11 @@ export class Notes {
     return site && file ? shorten(oneLine(file.source.slice(site[1], site[2])), most) : '';
   }
 
+  /** Source text of a part of the code around an event. */
+  partText(id: number, node: Node): string {
+    return this.textOf(id, node);
+  }
+
   private textOf(id: number, node: Node | null | undefined, most = 40): string {
     const file = this.graph.trace.fileOfSite(this.graph.trace.siteId(id));
     return node && file ? shorten(oneLine(file.source.slice(node.start, node.end)), most) : '';
@@ -395,6 +400,12 @@ export class Notes {
       case 'missing':
       case 'inherited':
       case 'stale':
+      case 'replaced':
+      case 'same object':
+      case 'other length':
+      case 'used up':
+      case 'shadowed':
+      case 'later':
         return true;
       case 'value':
       case 'read':

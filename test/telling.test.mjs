@@ -72,8 +72,8 @@ console.log(guest.limits.perPage + ' rows');
   );
   const { notes } = printed('rows');
   assert.deepEqual(notes[4], [
+    'settings.limits is the same object as guest.limits',
     'settings.limits.perPage becomes 500',
-    'the condition is true',
     'later: user.isAdmin is undefined: the object has no "isAdmin", it has "name", "settings"',
   ]);
   assert.match(notes[3][0], /^settings is \{ theme: "light"/);

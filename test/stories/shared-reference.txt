@@ -12,7 +12,8 @@ Error: backup has tags mail,backup
                                tags: [], name: "mail" }
 #1   shared-reference.js:1   const defaults = { retries: 3, tags: [] };
 #10  shared-reference.js:5   job.tags.push(name);
-                               the array becomes ["mail"]; [].push("mail") gave 1; job.tags is []
+                               job.tags is the same array as second.tags; the array becomes ["mail"]; [].push("mail")
+                               gave 1
 #4   shared-reference.js:9   const first = createJob('mail');                  ← called here: createJob("mail")
 
 Ask about one step: howcome why '#10'

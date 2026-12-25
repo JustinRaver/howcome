@@ -48,6 +48,16 @@ export class Updates {
     return found;
   }
 
+  /** The event whose value an assignment has replaced; 0 when that is not known. */
+  replacedBy(id: number): number {
+    const isWrite = this.graph.trace.kind(id) === EventKind.Write;
+    return (isWrite ? this.propertyVersion(id) : this.variableVersion(id))?.replaced ?? 0;
+  }
+
+  callAt(id: number): number {
+    return this.callOf(id);
+  }
+
   private find(id: number): StaleUpdate | null {
     if (id <= 0) return null;
     const isWrite = this.graph.trace.kind(id) === EventKind.Write;
@@ -109,7 +119,7 @@ export class Updates {
     const scope: Node = binding.scope.node;
     const home = omissions.homeOf(id, source, scope);
     if (home === null) return null;
-    const sites = this.sitesFor(file).get(binding) ?? [];
+    const sites = this.storesIn(file).get(binding) ?? [];
     const isStore = (at: number): boolean =>
       sites.includes(trace.siteId(at)) &&
       (at < 0 || (STORES.has(trace.kind(at)) && omissions.homeOf(at, source, scope) === home));
@@ -127,7 +137,7 @@ export class Updates {
   }
 
   /** The places in a file that give a value to each variable. */
-  private sitesFor(file: TraceFile): Map<Binding, number[]> {
+  storesIn(file: TraceFile): Map<Binding, number[]> {
     let sites = this.sitesOf.get(file);
     if (sites) return sites;
     this.sitesOf.set(file, (sites = new Map()));
