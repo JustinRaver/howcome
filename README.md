@@ -100,7 +100,8 @@ in front of it. The search was tuned with other faults (`--seed 1` and `2`).
 **Does a program still do the same?** The test suites of braces, cookie, ejs, express, fraction.js, js-yaml, koa,
 picomatch and punycode have 5257 tests; none has another result with howcome. `node bench/packages/run.mjs`
 
-Of 65,682 runs of test262, @@T262@@ change their result; [docs/DESIGN.md](docs/DESIGN.md) lists the reasons.
+Of 65,682 runs of test262, 343 change their result (48 of them pass only with howcome, and 247 put
+getters or setters for numeric keys on built-in prototypes); [docs/DESIGN.md](docs/DESIGN.md) lists the reasons.
 `node bench/test262/run.mjs`
 
 **What does it cost?** CPU time including the start of Node, and the largest memory use. `node bench/cost/run.mjs`
