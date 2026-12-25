@@ -6,6 +6,7 @@ import { difference, type Focus, partsOf } from './focus.js';
 import { nearest } from './format.js';
 import type { Edge, Graph } from './graph.js';
 import type { Notes } from './notes.js';
+import { Queue } from './queue.js';
 
 /** One event in the answer, with the events that explain it. */
 export interface Cause {
@@ -126,7 +127,7 @@ export class Explainer {
    * found. The events that carry the problem (an undefined, a NaN) are followed before all others.
    */
   explain(roots: number[], lines = LINES_EXPLORED): Cause[] {
-    const queue: Cause[] = [];
+    const queue = new Queue<Cause>();
     const result: Cause[] = [];
     const seen = new Set<string>();
     const places = new Set<string>();
@@ -145,11 +146,11 @@ export class Explainer {
       const isAdded = own === null;
       const isPassedOn = isAdded || (edge !== null && edge.mode !== 'run' && this.isPassedOn(id));
       const state = { children: [], isRepeated, isPassedOn, isAdded };
-      if (place) insert(queue, { id, edge, parent, cost, ...state, ...place });
+      if (place) queue.add({ id, edge, parent, cost, ...state, ...place });
     };
     roots.forEach((id, i) => push(id, null, null, i * 0.01));
     for (let visited = 0; queue.length && visited < MOST_VISITED; visited++) {
-      const cause = queue.shift()!;
+      const cause = queue.take()!;
       const key = `${cause.id}${cause.edge?.mode ?? 'value'}`;
       if (seen.has(key)) continue;
       const outcome = this.outcome(cause.id);
@@ -439,16 +440,4 @@ export class Explainer {
 function withFocus(edge: Edge, operands: number[], focuses: Focus[]): Edge {
   const at = operands.indexOf(edge.to);
   return at < 0 || edge.kind === 'decision' ? edge : { ...edge, focus: focuses[at]! };
-}
-
-/** Keeps the queue ordered by cost; equal costs stay in the order of arrival. */
-function insert(queue: Cause[], cause: Cause): void {
-  let low = 0;
-  let high = queue.length;
-  while (low < high) {
-    const middle = (low + high) >> 1;
-    if (queue[middle]!.cost <= cause.cost) low = middle + 1;
-    else high = middle;
-  }
-  queue.splice(low, 0, cause);
 }
