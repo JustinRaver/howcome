@@ -83,7 +83,19 @@ The transitive closure of these edges is the _full slice_. It is large, so an an
 2. When a value is broken (`NaN`, `undefined`, a text with `[object Object]`), the operand that was already broken is
    followed before all others.
 3. A failed comparison leads only to what differs. For two texts, howcome knows the position of the difference and
-   follows it through concatenations, templates, `join` and `slice` to the piece that is wrong.
+   follows it through concatenations, templates, `join` and `slice` to the piece that is wrong. Two lists are aligned
+   first (`alignment.ts`), which gives the elements that only one of them has, and those that come in another order.
+   - **Why an element is there** (`lineage.ts`): its place is followed back through `map`, `slice`, `concat`, spreads,
+     `Object.keys` and the like to the `push` that added it, or to the callback of the `filter` that kept it. The
+     positions are calculated, and a step counts only when the recorded values at both places agree.
+   - **Why it is missing** (`absence.ts`): the same way is followed for the gap between its neighbours, to the callback
+     that rejected it, the condition that skipped the `push`, the `break` that ended the loop, or the `slice` or
+     `splice` that took it away.
+   - **Why it comes in another order**: to the last sort, and in it to the call that compared the first two elements
+     that are in the wrong order.
+
+   When one of these is certain, all other changes of the lists count as unlikely causes; otherwise all of them are
+   followed. Differences of `Set`s and `Map`s are explained in the same way.
 4. After 80 source lines the search stops. Each of its events adds to the weight of a line, and
    more when it is close to the question. The 16 heaviest lines are the answer. Lines that only pass a value on
    are left out.
