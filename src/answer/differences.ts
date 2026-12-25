@@ -1,7 +1,7 @@
 import { EventKind, ObjectKind, Tag } from '../trace/kinds.js';
 import type { EncodedValue } from '../trace/read.js';
 import { Absence, because, type Reasons } from './absence.js';
-import { align, countsOf, type Single } from './alignment.js';
+import { align, type Alignment, countsOf, type Single } from './alignment.js';
 import type { Fact, OnlyIn } from './facts.js';
 import { Fingerprints } from './fingerprints.js';
 import { difference, type Focus } from './focus.js';
@@ -163,6 +163,29 @@ export class Differences {
   }
 }
 
+/** The reasons for all differences between two lists. */
+class AllReasons implements Reasons {
+  readonly certain: Edge[] = [];
+  readonly likely: Edge[] = [];
+  readonly possible: Edge[] = [];
+  private isOpen = false;
+
+  /** Whether every difference has a certain reason, so that all other causes are unlikely. */
+  get areComplete(): boolean {
+    return this.certain.length > 0 && !this.isOpen;
+  }
+
+  /** Adds what is known about one difference. */
+  add(...reasons: Reasons[]): void {
+    this.isOpen ||= reasons.every(({ certain }) => certain.length === 0);
+    for (const { certain, likely, possible } of reasons) {
+      addAll(this.certain, certain);
+      addAll(this.likely, likely);
+      addAll(this.possible, possible);
+    }
+  }
+}
+
 /** One comparison of two objects. */
 class Comparison {
   readonly found: Edge[] = [];
@@ -256,7 +279,7 @@ class Comparison {
 
   private compareLists(a: number, b: number, path: string, depth: number): void {
     const { found, moment } = this;
-    const { trace, objects, omissions } = this.graph;
+    const { objects, omissions } = this.graph;
     const numbers = new Map<string, number>();
     let isCertain = true;
     const spot = (object: number, position: number): Spot => ({ object, position, moment });
@@ -279,26 +302,19 @@ class Comparison {
     const likeness = (i: number, j: number): number =>
       this.likeness(this.lineage.at(spot(a, i))?.value, this.lineage.at(spot(b, j))?.value);
     const { pairs, extra, missing, isReordered } = align(first, second, likeness);
-    if (isCertain && !this.told) this.tell([a, b], [first, second], { extra, missing, isReordered }, path);
-    const certain: Edge[] = [];
-    const possible: Edge[] = [];
-    const add = (reasons: Reasons): void => {
-      addAll(certain, reasons.certain);
-      addAll(possible, reasons.possible);
-    };
+    if (isCertain && !this.told)
+      this.tell([a, b], [first, second], { pairs, extra, missing, isReordered }, path);
+    const all = new AllReasons();
     const single = (own: number, other: number, { position, gap }: Single): void => {
       const reasons = this.presence(spot(own, position));
       const slot = slotAt(own, position);
-      const missed = slot && this.absent(other, gap - 1, gap, slot);
-      add(reasons);
-      if (missed) add(missed);
+      all.add(reasons, ...(slot ? [this.absent(other, gap - 1, gap, slot)] : []));
       if (reasons.certain.length === 0) this.compareSlots(slot, undefined, path, depth);
     };
     for (const one of extra.slice(0, MOST_SINGLES)) single(a, b, one);
     for (const one of missing.slice(0, MOST_SINGLES)) single(b, a, one);
     if (isReordered) {
-      add(this.order(a, first, second));
-      add(this.order(b, second, first));
+      all.add(this.order(a, first, second), this.order(b, second, first));
     }
     for (const [i, j] of pairs) {
       if (found.length > MOST_FOUND) break;
@@ -313,17 +329,25 @@ class Comparison {
         const gap = object === a ? j : i;
         const reasons = [this.presence(spot(object, position))];
         if (slot) reasons.push(this.absent(list, gap - 1, gap + 1, slot));
-        for (const { certain: likely, possible: others } of reasons) addAll(possible, [...likely, ...others]);
+        for (const { certain, likely, possible } of reasons)
+          addAll(all.possible, [...certain, ...likely, ...possible]);
       }
     }
-    const isKnown = (edge: Edge): boolean => edge.to < 0 || trace.has(edge.to);
-    for (const edge of certain) if (isKnown(edge)) found.push({ ...edge, isDecisive: true });
-    for (const edge of possible) if (isKnown(edge)) found.push({ ...edge, isElsewhere: certain.length > 0 });
+    const isElsewhere = all.areComplete;
+    this.addReasons(all);
     if (first.length === second.length) return;
-    this.addChanges([a, b], certain.length > 0);
+    this.addChanges([a, b], isElsewhere);
     for (const list of [a, b])
-      for (const edge of omissions.ofContents(list, moment))
-        found.push({ ...edge, isElsewhere: certain.length > 0 });
+      for (const edge of omissions.ofContents(list, moment)) found.push({ ...edge, isElsewhere });
+  }
+
+  private addReasons({ certain, likely, possible, areComplete }: AllReasons): void {
+    const { trace } = this.graph;
+    const add = (edges: Edge[], more: Partial<Edge>): void => {
+      for (const edge of edges) if (edge.to < 0 || trace.has(edge.to)) this.found.push({ ...edge, ...more });
+    };
+    add([...certain, ...likely], { isDecisive: true });
+    add(possible, { isElsewhere: areComplete });
   }
 
   /** How much two different values have in common, from 0 to 1. */
@@ -373,7 +397,7 @@ class Comparison {
       if (isStored && trace.kind(event) !== EventKind.Create) certain.push(because(event, 'run'));
       addAll(open, from);
     }
-    return { certain, possible: [] };
+    return { certain, likely: [], possible: [] };
   }
 
   private absent(list: number, after: number, before: number, slot: Slot): Reasons {
@@ -386,7 +410,7 @@ class Comparison {
     const rank = new Map(other.map((one, i) => [one, i]));
     const common = own.map((one, i) => ({ i, rank: rank.get(one) })).filter((one) => one.rank !== undefined);
     const at = common.findIndex((one, i) => i > 0 && common[i - 1]!.rank! > one.rank!);
-    const none: Reasons = { certain: [], possible: [] };
+    const none: Reasons = { certain: [], likely: [], possible: [] };
     if (at < 0) return none;
     const { trace, objects } = this.graph;
     let pair = [common[at - 1]!, common[at]!].map(({ i }) => ({
@@ -409,14 +433,14 @@ class Comparison {
         });
         const whole = because(call, 'run');
         return comparison
-          ? { certain: [because(comparison, 'value')], possible: [whole] }
-          : { certain: [whole], possible: [] };
+          ? { ...none, certain: [because(comparison, 'value')], possible: [whole] }
+          : { ...none, certain: [whole] };
       }
       if (x.way === 'stored' && y.way === 'stored') {
         const events = [x.event, y.event].filter(
           (event) => trace.has(event) && trace.kind(event) !== EventKind.Create,
         );
-        return { certain: [], possible: events.map((event) => because(event, 'run')) };
+        return { ...none, possible: events.map((event) => because(event, 'run')) };
       }
       if (!x.from[0] || !y.from[0]) return none;
       pair = [x.from[0], y.from[0]];
@@ -434,8 +458,7 @@ class Comparison {
   ): void {
     if (left.entries.length + right.entries.length === 0) return;
     const isSet = left.kind === ObjectKind.Set;
-    const certain: Edge[] = [];
-    const possible: Edge[] = [];
+    const all = new AllReasons();
     const [first, second]: [Only[], Only[]] = [[], []];
     const others = [left, right].map(({ entries }) => {
       const byText = new Map<string, (typeof entries)[number]>();
@@ -457,10 +480,7 @@ class Comparison {
         const reasons = this.presence({ object, position, moment: this.moment });
         const wanted = { value: entry.key, origin: 0 };
         const missed = this.absent(goal, -1, isFirst ? right.entries.length : left.entries.length, wanted);
-        for (const one of [reasons, missed]) {
-          addAll(certain, one.certain);
-          addAll(possible, one.possible);
-        }
+        all.add(reasons, missed);
         if (reasons.certain.length === 0) this.compareSlots(entry, undefined, path, depth);
       }
     }
@@ -468,15 +488,14 @@ class Comparison {
     const isAll = [left, right].every(({ size, entries }) => size === entries.length);
     if (isSet && isKnown && isAll && first.length + second.length > 0)
       this.told ??= { path, lists: [a, b], first, second, moved: null };
-    for (const edge of certain) this.found.push({ ...edge, isDecisive: true });
-    for (const edge of possible) this.found.push({ ...edge, isElsewhere: certain.length > 0 });
+    this.addReasons(all);
   }
 
   /** Notes what two lists differ in, for the sentence next to the comparison. */
   private tell(
     lists: [number, number],
     [first, second]: [number[], number[]],
-    { extra, missing, isReordered }: { extra: Single[]; missing: Single[]; isReordered: boolean },
+    { pairs, extra, missing, isReordered }: Alignment,
     path: string,
   ): void {
     const counts = [countsOf(first), countsOf(second)] as const;
@@ -487,13 +506,29 @@ class Comparison {
       this.told = { path, lists, first: [], second: [], moved };
       return;
     }
-    const only = (singles: Single[], list: number[], own: Counts, other: Counts): Only[] =>
-      singles.flatMap(({ position }) => {
-        const count = other.get(list[position]!) ?? 0;
-        return count < own.get(list[position]!)! ? [{ position, isRepeated: count > 0 }] : [];
-      });
-    const onlyFirst = only(extra, first, counts[0], counts[1]);
-    const onlySecond = only(missing, second, counts[1], counts[0]);
+    // Two elements that differ are only told when that is not all.
+    if (extra.length + missing.length === 0) return;
+    const only = (singles: Single[], paired: number[], list: number[], own: Counts, other: Counts): Only[] =>
+      [...paired, ...singles.map(({ position }) => position)]
+        .sort((x, y) => x - y)
+        .flatMap((position) => {
+          const count = other.get(list[position]!) ?? 0;
+          return count < own.get(list[position]!)! ? [{ position, isRepeated: count > 0 }] : [];
+        });
+    const onlyFirst = only(
+      extra,
+      pairs.map(([i]) => i),
+      first,
+      counts[0],
+      counts[1],
+    );
+    const onlySecond = only(
+      missing,
+      pairs.map(([, j]) => j),
+      second,
+      counts[1],
+      counts[0],
+    );
     if (onlyFirst.length + onlySecond.length > 0)
       this.told = { path, lists, first: onlyFirst, second: onlySecond, moved: null };
   }

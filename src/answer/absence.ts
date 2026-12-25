@@ -17,9 +17,10 @@ export interface Gap {
   isConverted: boolean;
 }
 
-/** The causes that decide the question, and others that could. */
+/** The causes that decide the question, those that probably do, and others that could. */
 export interface Reasons {
   certain: Edge[];
+  likely: Edge[];
   possible: Edge[];
 }
 
@@ -27,7 +28,7 @@ const MOST_GAPS = 50;
 /** So many elements are looked at to find the one that is missing. */
 const MOST_CANDIDATES = 2000;
 const MOST_NAMED = 5;
-/** Conditions of so few skipped changes at the place of the gap are all worth telling. */
+/** So few conditions that skipped a change at the place of the gap probably have to do with it. */
 const FEW = 3;
 /** From a condition to the round of the loop around it. */
 const MOST_STEPS = 30;
@@ -54,13 +55,15 @@ export class Absence {
       search.look(one, open);
       if (search.certain.length > 0 || open.length > MOST_GAPS) break;
     }
-    return { certain: search.certain, possible: search.possible };
+    const { certain, likely, possible } = search;
+    return { certain, likely, possible };
   }
 }
 
 /** The search for one element. */
 class Search {
   readonly certain: Edge[] = [];
+  readonly likely: Edge[] = [];
   readonly possible: Edge[] = [];
   private readonly text: string;
 
@@ -193,7 +196,7 @@ class Search {
     if (until === 0 && since !== 0) addAll(skipped, omissions.endsOfLoops(since, moment));
     const own = skipped.filter(({ to }) => this.isAboutWanted(to, gap));
     if (own.length > 0) addAll(this.certain, own);
-    else addAll(skipped.length <= FEW ? this.certain : this.possible, skipped);
+    else addAll(skipped.length <= FEW ? this.likely : this.possible, skipped);
   }
 
   /** Whether a condition ran in a round of a loop, or a call, for the missing element. */
