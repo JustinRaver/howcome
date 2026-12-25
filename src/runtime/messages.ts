@@ -35,6 +35,7 @@ function described(value: unknown): string {
   if (value === undefined) return 'undefined';
   if (value === null) return 'object null';
   const type = typeof value;
+  if (type === 'string') return `string "${value as string}"`;
   return type === 'number' || type === 'boolean' ? `${type} ${String(value)}` : type;
 }
 
