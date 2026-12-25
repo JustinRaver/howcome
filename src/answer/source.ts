@@ -72,8 +72,17 @@ export class SourceFile {
     }
   }
 
+  private readonly nodesOfSites: (Node | null | undefined)[] = [];
+
   /** The node of a site; `siteId` counts from the start of the program. */
   node(siteId: number): Node | undefined {
+    const position = siteId - this.file.siteBase;
+    let node = this.nodesOfSites[position];
+    if (node === undefined) this.nodesOfSites[position] = node = this.findNode(siteId) ?? null;
+    return node ?? undefined;
+  }
+
+  private findNode(siteId: number): Node | undefined {
     const [kind, start, end] = this.file.sites[siteId - this.file.siteBase]!;
     const same = this.nodes.get(`${start}:${end}`);
     const wanted = NODE_TYPES[kind];

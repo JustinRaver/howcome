@@ -9,6 +9,7 @@ import { say } from './facts.js';
 import type { Graph } from './graph.js';
 import type { Notes } from './notes.js';
 import type { SourceFile } from './source.js';
+import { Ways } from './ways.js';
 
 /** Whether a line ran, from the counters in the program. */
 export type Reached =
@@ -351,10 +352,13 @@ export class Reach {
   /** An exception that left the open call. */
   private thrownIn(call: number): number {
     const { trace } = this.graph;
-    for (let id = trace.end - 1; id > call; id--) {
-      if (trace.kind(id) !== EventKind.Throw) continue;
-      for (let at = id; at >= call && trace.has(at); at = trace.decision(at)) if (at === call) return id;
-    }
+    const inside = new Ways(
+      trace,
+      (at) => (at <= call ? at === call : undefined),
+      () => false,
+    );
+    for (let id = trace.end - 1; id > call; id--)
+      if (trace.kind(id) === EventKind.Throw && inside.from(id)) return id;
     return 0;
   }
 

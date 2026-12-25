@@ -7,6 +7,7 @@ import type { Focus } from './focus.js';
 import { Objects } from './objects.js';
 import { decidingNode, Omissions } from './omissions.js';
 import { SourceFile } from './source.js';
+import { Ways } from './ways.js';
 
 type AddEdge = (to: number, kind: EdgeKind, mode?: Mode, skips?: string) => void;
 
@@ -51,6 +52,13 @@ export class Graph {
 
   constructor(readonly trace: Trace) {
     this.objects = new Objects(trace);
+    const isCall = (id: number): boolean =>
+      trace.kind(id) === EventKind.Call || trace.kind(id) === EventKind.Entry;
+    this.callWays = new Ways(
+      trace,
+      (id) => (isCall(id) ? id : undefined),
+      (id) => id,
+    );
   }
 
   source(file: TraceFile): SourceFile {
@@ -63,6 +71,12 @@ export class Graph {
     const siteId = this.trace.siteId(id);
     const file = this.trace.fileOfSite(siteId);
     return file && this.source(file).node(siteId);
+  }
+
+  private readonly callWays: Ways<number>;
+  /** The recorded call that is an event itself or is around it; otherwise what is above the last event on the way. */
+  callAround(id: number): number {
+    return this.callWays.from(id);
   }
 
   // Arguments of calls
@@ -86,14 +100,24 @@ export class Graph {
     return this.trace.list(at, 3 + this.trace.list(at, 2));
   }
 
+  private allThrows: number[] | null = null;
+  private throws(): number[] {
+    if (!this.allThrows) {
+      this.allThrows = [];
+      const { trace } = this;
+      for (let at = trace.first; at < trace.end; at++)
+        if (trace.kind(at) === EventKind.Throw) this.allThrows.push(at);
+    }
+    return this.allThrows;
+  }
+
   private throwing: Map<number, number> | null = null;
   /** The exception that came out of a call or an await; 0 when none did. */
   throwFrom(id: number): number {
     if (!this.throwing) {
       this.throwing = new Map();
       const { trace } = this;
-      for (let at = trace.first; at < trace.end; at++)
-        if (trace.kind(at) === EventKind.Throw && trace.b(at) > 0) this.throwing.set(trace.b(at), at);
+      for (const at of this.throws()) if (trace.b(at) > 0) this.throwing.set(trace.b(at), at);
     }
     return this.throwing.get(id) ?? 0;
   }
@@ -341,11 +365,19 @@ export class Graph {
     if (stored === 0) this.addStructure(trace.a(id), id, add);
     else if (trace.kind(id) === EventKind.ReadComputed && this.objects.kindOf(object) === ObjectKind.Array) {
       // What stands at a position also depends on everything that moved elements.
-      const moves = this.objects
-        .changesOf(object)
-        .filter((change) => change < id && this.movesElements(change));
-      for (const change of moves.slice(-MOST_MOVES)) add(change, 'content', 'run');
+      const moves = this.movesIn(object);
+      for (const change of latest(moves, id, MOST_MOVES)) add(change, 'content', 'run');
     }
+  }
+
+  private readonly moves = new Map<number, number[]>();
+  private movesIn(object: number): number[] {
+    let moves = this.moves.get(object);
+    if (!moves) {
+      moves = this.objects.changesOf(object).filter((change) => this.movesElements(change));
+      this.moves.set(object, moves);
+    }
+    return moves;
   }
 
   private movesElements(change: number): boolean {
@@ -402,8 +434,9 @@ export class Graph {
   private lastThrowInside(call: number, end: number): number {
     const { trace } = this;
     if (trace.kind(call) !== EventKind.NativeCall) return 0;
-    for (let at = end - 1; at > call; at--) if (trace.kind(at) === EventKind.Throw) return at;
-    return 0;
+    const throws = this.throws();
+    const last = throws[lastBefore(throws, end)] ?? 0;
+    return last > call ? last : 0;
   }
 
   private messageOf(thrown: number): EncodedValue | undefined {
@@ -435,12 +468,12 @@ export class Graph {
   private addStructure(origin: number, moment: number, add: AddEdge): void {
     const object = this.objectId(origin);
     if (!object) return;
-    const changes = this.objects.changesOf(object).filter((change) => change <= moment);
-    for (const change of changes.slice(-MOST_CONTENTS)) add(change, 'content', 'run');
+    const changes = latest(this.objects.changesOf(object), moment + 1, MOST_CONTENTS);
+    for (const change of changes) add(change, 'content', 'run');
     for (const { to, skips } of this.omissions.ofContents(object, moment)) add(to, 'omission', 'run', skips);
-    const { named, kind } = this.objects.stateAt(object, moment);
-    if (kind === ObjectKind.Object)
-      for (const slot of named.values()) if (slot.origin < 0) add(slot.origin, 'content');
+    if (this.objects.kindOf(object) !== ObjectKind.Object) return;
+    const { named } = this.objects.stateAt(object, moment);
+    for (const slot of named.values()) if (slot.origin < 0) add(slot.origin, 'content');
   }
 
   /** Everything inside an object that unrecorded code could see at that moment. */
@@ -540,6 +573,12 @@ export function isTruthy(value: EncodedValue | undefined, trace: Trace): boolean
     default:
       return false;
   }
+}
+
+/** At most `most` of the events before `moment` in an ascending list, the last ones. */
+function latest(events: number[], moment: number, most: number): number[] {
+  const end = lastBefore(events, moment) + 1;
+  return events.slice(Math.max(0, end - most), end);
 }
 
 /** Position of the last event before `moment` in an ascending list; -1 when there is none. */

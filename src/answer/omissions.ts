@@ -3,6 +3,7 @@ import { SiteKind } from '../instrument/sites.js';
 import { EventKind, ObjectKind, Tag } from '../trace/kinds.js';
 import { type Edge, type Graph, lastBefore } from './graph.js';
 import type { Arms, SourceFile } from './source.js';
+import { Ways } from './ways.js';
 
 interface BranchSite {
   siteId: number;
@@ -52,6 +53,20 @@ const DECIDES = new Set<SiteKind>([
 /** The node whose parts the decision chose from. */
 export const decidingNode = (source: SourceFile, node: Node, kind: SiteKind): Node =>
   kind === SiteKind.Case ? (source.parent(node) ?? node) : node;
+
+/** The objects that a variable held. */
+interface FirstObjects {
+  /** The first event with each of them. */
+  firstOf: Map<number, number>;
+  /** These events in the order of the run. */
+  events: number[];
+}
+
+interface ObjectSet {
+  has(object: number): boolean;
+  /** There is no other object in it. */
+  isOnly: boolean;
+}
 
 /** Finds decisions that kept a variable, a property or an object from getting another value. */
 export class Omissions {
@@ -125,34 +140,48 @@ export class Omissions {
     return found;
   }
 
+  /** By the node of the scope. */
+  private readonly homes = new Map<Node, Ways<number | null>>();
+
   /** The call or the round of a loop that made the variables of a scope for an event; 0 for those of the file. */
   homeOf(id: number, source: SourceFile, scope: Node): number | null {
+    let homes = this.homes.get(scope);
+    if (!homes) this.homes.set(scope, (homes = this.homesOf(source, scope)));
+    return id > 0 ? homes.from(id) : 0;
+  }
+
+  private homesOf(source: SourceFile, scope: Node): Ways<number | null> {
     const { trace } = this.graph;
     const isAround = (node: Node | undefined): boolean =>
       !!node && node.start <= scope.start && node.end >= scope.end;
-    for (let at = id; at > 0;) {
+    const nodeOf = (siteId: number): Node | undefined =>
+      trace.fileOfSite(siteId) === source.file ? source.node(siteId) : undefined;
+    /** Whether the function around a place makes the variables. */
+    const isInOwner = remembered((siteId: number): boolean => {
+      const node = nodeOf(siteId);
+      const owner = node && source.enclosingFunction(node);
+      return !!owner && owner.type !== 'Program' && isAround(owner);
+    });
+    const isLoopAround = remembered((siteId: number): boolean => {
+      const loop = nodeOf(siteId);
+      return !!loop && LOOPS.test(loop.type) && loop !== scope && isAround(loop);
+    });
+    const answer = (at: number): number | null | undefined => {
       const next = trace.decision(at);
       if (next <= 0) return 0;
       if (!trace.has(next)) return null;
-      const isHere = trace.fileOfSite(trace.siteId(at)) === source.file;
-      const node = isHere ? this.graph.node(at) : undefined;
-      if (ENTERS.has(trace.kind(next))) {
-        const owner = node && source.enclosingFunction(node);
-        if (owner && owner.type !== 'Program' && isAround(owner)) return next;
-      } else if (trace.fileOfSite(trace.siteId(next)) === source.file) {
-        const loop = this.graph.node(next);
-        if (loop && LOOPS.test(loop.type) && loop !== scope && isAround(loop)) return next;
-      }
-      at = next;
-    }
-    return 0;
+      const isHome = ENTERS.has(trace.kind(next))
+        ? isInOwner(trace.siteId(at))
+        : isLoopAround(trace.siteId(next));
+      return isHome ? next : undefined;
+    };
+    return new Ways(trace, answer, () => null);
   }
 
   /** A variable that starts with a literal has no event of its own: the call of its function is close enough. */
   private startOfVariable(source: SourceFile, binding: Binding, use: number): number {
     const { trace } = this.graph;
-    let at = use;
-    while (at > 0 && trace.has(at) && !ENTERS.has(trace.kind(at))) at = trace.decision(at);
+    const at = this.graph.callAround(use);
     const start = trace.has(at) ? this.graph.node(use) : undefined;
     if (!start || trace.fileOfSite(trace.siteId(use)) !== source.file) return 0;
     const owner = binding.value ? source.enclosingFunction(binding.value) : null;
@@ -181,7 +210,7 @@ export class Omissions {
       const known = this.objectsIn(member.object, of, moment);
       if (known === null) verdict = 'maybe';
       else if (known.has(object)) {
-        if (known.size === 1 && (key !== null || isBuiltin)) return 'yes';
+        if (known.isOnly && (key !== null || isBuiltin)) return 'yes';
         verdict = 'maybe';
       }
     }
@@ -189,30 +218,51 @@ export class Omissions {
   }
 
   /** The objects that an expression stood for until some moment; null when that is not known. */
-  private objectsIn(node: Node, source: SourceFile, moment: number): Set<number> | null {
+  private objectsIn(node: Node, source: SourceFile, moment: number): ObjectSet | null {
     if (node.type === 'Identifier') {
       const binding = source.bindings.get(node);
-      const events = binding ? this.valuesOf(source).get(binding) : undefined;
-      if (!events) return null;
-      const found = new Set<number>();
-      for (const id of events) if (id < moment && this.graph.objectId(id)) found.add(this.graph.objectId(id));
-      return found.size ? found : null;
+      const objects = binding ? this.valuesOf(source).get(binding) : undefined;
+      if (!objects || !(objects.events[0]! < moment)) return null;
+      return {
+        has: (object) => objects.firstOf.get(object)! < moment,
+        isOnly: objects.events.length === 1 || objects.events[1]! >= moment,
+      };
     }
     if (node.type !== 'MemberExpression' || node.computed || node.property.type !== 'Identifier') return null;
-    const holders = this.objectsIn(node.object, source, moment);
+    const holders = this.holdersIn(node.object, source, moment);
     if (!holders) return null;
+    const found = this.membersOf(holders, node.property.name, moment);
+    return found && { has: (object) => found.has(object), isOnly: found.size === 1 };
+  }
+
+  /** The same as a list. */
+  private holdersIn(node: Node, source: SourceFile, moment: number): Iterable<number> | null {
+    if (node.type === 'Identifier') {
+      const binding = source.bindings.get(node);
+      const objects = binding ? this.valuesOf(source).get(binding) : undefined;
+      if (!objects) return null;
+      const count = lastBefore(objects.events, moment) + 1;
+      return count > 0 ? objects.events.slice(0, count).map((id) => this.graph.objectId(id)) : null;
+    }
+    if (node.type !== 'MemberExpression' || node.computed || node.property.type !== 'Identifier') return null;
+    const holders = this.holdersIn(node.object, source, moment);
+    return holders && this.membersOf(holders, node.property.name, moment);
+  }
+
+  /** What a property of some objects held; null when that was no object everywhere. */
+  private membersOf(holders: Iterable<number>, name: string, moment: number): Set<number> | null {
     const found = new Set<number>();
     for (const holder of holders) {
-      const value = this.graph.objects.stateAt(holder, moment).named.get(node.property.name)?.value;
+      const value = this.graph.objects.stateAt(holder, moment).named.get(name)?.value;
       if (value?.tag !== Tag.Object) return null;
       found.add(value.payload);
     }
     return found;
   }
 
-  private readonly values = new Map<SourceFile, Map<Binding, number[]>>();
-  /** The events that gave a value to each variable of a file. */
-  private valuesOf(source: SourceFile): Map<Binding, number[]> {
+  private readonly values = new Map<SourceFile, Map<Binding, FirstObjects>>();
+  /** The objects that each variable of a file held. */
+  private valuesOf(source: SourceFile): Map<Binding, FirstObjects> {
     let values = this.values.get(source);
     if (!values) {
       values = new Map();
@@ -222,8 +272,17 @@ export class Omissions {
         const events = this.graph.eventsAt(siteId);
         const name = events.length ? source.boundName(siteId) : null;
         const binding = name && source.bindings.get(name);
-        if (binding) values.set(binding, [...(values.get(binding) ?? []), ...events]);
+        if (!binding) continue;
+        let objects = values.get(binding);
+        if (!objects) values.set(binding, (objects = { firstOf: new Map(), events: [] }));
+        const { firstOf } = objects;
+        for (const id of events) {
+          const object = this.graph.objectId(id);
+          if (object && !(firstOf.get(object)! <= id)) firstOf.set(object, id);
+        }
       }
+      for (const objects of values.values())
+        objects.events = [...objects.firstOf.values()].sort((x, y) => x - y);
     }
     return values;
   }
@@ -291,13 +350,14 @@ export class Omissions {
       const source = this.graph.source(this.graph.trace.fileOfSite(siteId)!);
       const { taken, avoided } = this.outcomes(siteId);
       const add = (events: number[], parts: Node[]): void => {
+        const last = lastBefore(events, to);
+        if (last < 0 || events[last]! <= from) return;
         const verdicts = parts.map((part) => {
           const one = changesIt(part, source);
           return one === 'yes' && arms.unsure?.has(part) ? 'maybe' : one;
         });
         const verdict = verdicts.find((one) => one === 'yes') ?? verdicts.find((one) => one === 'maybe');
         if (!verdict) return;
-        const last = lastBefore(events, to);
         for (let i = last; i >= 0 && i > last - MOST_OMISSIONS && events[i]! > from; i--) {
           const edge: Omission = { to: events[i]!, kind: 'omission', mode: 'run' };
           if (verdict === 'yes') edge.skips = name;
@@ -322,4 +382,13 @@ export class Omissions {
     }
     return outcomes;
   }
+}
+
+function remembered<K, V>(find: (key: K) => V): (key: K) => V {
+  const known = new Map<K, V>();
+  return (key) => {
+    let value = known.get(key);
+    if (value === undefined) known.set(key, (value = find(key)));
+    return value;
+  };
 }
