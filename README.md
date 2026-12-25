@@ -116,8 +116,8 @@ picomatch and punycode have 5257 tests, and they have the same results with howc
 fails when a connection closes too slowly: this also happens without howcome, but less often.
 `node bench/packages/run.mjs`
 
-1,300 random programs, with asynchronous code and many mistakes, print the same values in the same order. 207 have a known
-difference in the text of an error: 153 name another column, 22 quote the code in the message of a `TypeError` in other
+1,300 random programs, with asynchronous code and many mistakes, print the same values in the same order. 208 have a known
+difference in the text of an error: 154 name another column, 22 quote the code in the message of a `TypeError` in other
 words, and 32 name another line, nearly always because the error comes from inside Node.
 `node bench/behaviour/run.mjs 950001 1000 300`
 
