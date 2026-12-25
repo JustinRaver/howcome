@@ -23,12 +23,77 @@ const other = {
   find: (list, test) => { for (const x of list) if (test(x)) return x; return 'none'; },
   sort: (list) => list,
   each: (list, visit) => { list.forEach((x) => visit(x)); },
+  likes: (mine, yours) => mine.length + yours.length,
+  mergeDeep: (mine, yours) => [...mine, ...yours],
 };
 for (const name of Object.keys(other)) {
   exports[name] = (...args) => other[name](...args);
   exports[name].isOther = true;
 }
 `;
+
+/** Marks the only reason for the difference that the next line finds. */
+export const CAUSE = '// the cause';
+
+/** Comparisons that need more than equal elements of short lists: which values count, and which lists are compared. */
+function specialComparisons(seed, line) {
+  const random = randomFrom(seed ^ 0x5be0cd19);
+  const int = (n) => Math.floor(random() * n);
+  const pick = (list) => list[int(list.length)];
+  const listOf = (length, element) => `[${Array.from({ length }, element).join(', ')}]`;
+
+  /** The recorder does not describe the last elements of such lists. */
+  const long = (name) => {
+    const length = 101 + int(200);
+    line(`const ${name} = Array.from({ length: ${length} }, (_, i) => ${pick(['i', 'i % 90', '[i]'])});`);
+    const step = pick([
+      `.filter((x, i) => i !== ${int(length)})`,
+      '.map((x) => x)',
+      '.slice()',
+      `.slice(${int(5)})`,
+      `.concat(${name})`,
+      '.toSorted(() => 0)',
+    ]);
+    for (const which of ['a', 'b']) line(`const ${name}${which} = ${name}${step};`);
+    if (random() < 0.4) for (const which of ['a', 'b']) line(`${name}${which}.shift();`);
+    const position = random() < 0.5 ? int(3) : `${name}a.length - ${1 + int(3)}`;
+    line(`${name}a[${position}] = -7; ${CAUSE}`);
+    line(`try { assert.deepStrictEqual(${name}a, ${name}b); } catch {}`);
+  };
+  const mixed = (name) => {
+    const value = () =>
+      pick(["'1'", '1', 'true', 'null', 'undefined', '0', '-0', "'x'", '2', "'2'", "'1.0'"]);
+    line(`const ${name}a = ${listOf(1 + int(4), value)}, ${name}b = ${listOf(1 + int(4), value)};`);
+    const compare = pick(['deepEqual', 'deepEqual', 'strict.deepEqual', 'deepStrictEqual']);
+    line(`try { assert.${compare}(${name}a, ${name}b); } catch {}`);
+  };
+  const unseen = (name) => {
+    const element = () => pick(['{ k: 1 }', '{ k: 2 }', '[1]', '[2]']);
+    for (const which of ['a', 'b']) {
+      line(`const ${name}${which} = ${listOf(1 + int(3), element)};`);
+      const change = pick([
+        '{ value: 5 }',
+        '{ value: 5, enumerable: true }',
+        '{ value: 5, enumerable: false }',
+      ]);
+      line(`Object.defineProperty(${name}${which}[0], '${pick(['k', 'tag'])}', ${change});`);
+      if (random() < 0.4) line(`${name}${which}.at(-1).tag = ${int(2)};`);
+    }
+    line(`try { assert.${pick(['deepEqual', 'deepStrictEqual'])}(${name}a, ${name}b); } catch {}`);
+  };
+  /** The names of these functions sound as if they compared something. */
+  const other = (name) => {
+    line(`const ${name}a = ${listOf(2, () => int(4))}, ${name}b = ${listOf(2, () => int(4))};`);
+    line(
+      `try { if (other.${pick(['likes', 'mergeDeep'])}(${name}a, ${name}b) !== 5) throw new Error('5'); } catch {}`,
+    );
+  };
+  if (random() < 0.1) long('long');
+  mixed('mixed');
+  mixed('more');
+  unseen('unseen');
+  if (random() < 0.3) other('taken');
+}
 
 /** The text of a program. It never ends with an error, and every rejection is dealt with. */
 export function sentences(seed) {
@@ -798,5 +863,6 @@ export function sentences(seed) {
   random = randomFrom(seed ^ 0x1f83d9ab);
   line(`const assert = require('node:assert');`);
   for (let i = 0; i < 4; i++) comparison();
+  specialComparisons(seed, line);
   return lines.join('\n');
 }
