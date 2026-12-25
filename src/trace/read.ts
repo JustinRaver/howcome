@@ -1,0 +1,206 @@
+import { closeSync, fstatSync, openSync, readSync } from 'node:fs';
+import type { LiteralValue, Site, SiteExtra, SiteKind } from '../instrument/sites.js';
+import { LineIndex } from '../instrument/layout.js';
+import { type SectionName, TRACE_MAGIC, type TraceFile, type TraceHeader } from './format.js';
+import { EventKind, Tag } from './kinds.js';
+
+export interface EncodedValue {
+  tag: Tag;
+  payload: number;
+}
+
+export interface Place {
+  file: TraceFile;
+  /** Both count from 1. */
+  line: number;
+  column: number;
+}
+
+/** A recorded run, read from its file. Events are addressed by id, static origins by negative site ids. */
+export class Trace {
+  readonly header: TraceHeader;
+  readonly strings: string[];
+  private readonly kinds: Uint8Array;
+  private readonly tags: Uint8Array;
+  private readonly siteColumn: Int32Array;
+  private readonly decisions: Int32Array;
+  private readonly columns: { a: Int32Array; b: Int32Array; c: Int32Array };
+  private readonly values: Float64Array;
+  private readonly pool: Int32Array;
+  readonly heap: {
+    kinds: Uint8Array;
+    classNames: Int32Array;
+    starts: Int32Array;
+    counts: Int32Array;
+    sizes: Int32Array;
+    keys: Int32Array;
+    tags: Uint8Array;
+    values: Float64Array;
+  };
+  private readonly lineIndexes = new Map<TraceFile, LineIndex>();
+
+  constructor(readonly path: string) {
+    const data = readWhole(path);
+    const text = (start: number, end: number): string => Buffer.from(data, start, end - start).toString();
+    if (text(0, 8) !== TRACE_MAGIC) throw new Error(`${path} is not a howcome trace`);
+    const headerStart = new DataView(data).getFloat64(data.byteLength - 8, true);
+    this.header = JSON.parse(text(headerStart, data.byteLength - 8)) as TraceHeader;
+    const section = (name: SectionName) => this.header.sections.find((s) => s.name === name)!;
+    const int32 = (name: SectionName) => new Int32Array(data, section(name).offset, section(name).length / 4);
+    const uint8 = (name: SectionName) => new Uint8Array(data, section(name).offset, section(name).length);
+    const float64 = (name: SectionName) =>
+      new Float64Array(data, section(name).offset, section(name).length / 8);
+    this.kinds = uint8('kind');
+    this.tags = uint8('tag');
+    this.siteColumn = int32('site');
+    this.decisions = int32('decision');
+    this.columns = { a: int32('a'), b: int32('b'), c: int32('c') };
+    this.values = float64('value');
+    this.pool = int32('pool');
+    this.heap = {
+      kinds: uint8('heap.kinds'),
+      classNames: int32('heap.classNames'),
+      starts: int32('heap.starts'),
+      counts: int32('heap.counts'),
+      sizes: int32('heap.sizes'),
+      keys: int32('heap.keys'),
+      tags: uint8('heap.tags'),
+      values: float64('heap.values'),
+    };
+    const { offset, length } = section('strings');
+    this.strings = JSON.parse(text(offset, offset + length)) as string[];
+  }
+
+  get first(): number {
+    return this.header.firstEvent;
+  }
+  /** One more than the id of the last event. */
+  get end(): number {
+    return this.header.nextEvent;
+  }
+  has(id: number): boolean {
+    return id >= this.first && id < this.end;
+  }
+
+  kind(id: number): EventKind {
+    return this.kinds[id - this.first] as EventKind;
+  }
+  siteId(id: number): number {
+    return id < 0 ? -id : this.siteColumn[id - this.first]!;
+  }
+  decision(id: number): number {
+    return this.decisions[id - this.first]!;
+  }
+  a(id: number): number {
+    return this.columns.a[id - this.first]!;
+  }
+  b(id: number): number {
+    return this.columns.b[id - this.first]!;
+  }
+  c(id: number): number {
+    return this.columns.c[id - this.first]!;
+  }
+  list(position: number, index: number): number {
+    return this.pool[position - this.header.poolStart + index]!;
+  }
+
+  /** The value of an event, or of the literal behind a static origin. Undefined when the trace does not hold it. */
+  value(id: number): EncodedValue | undefined {
+    if (id < 0) {
+      const literal = this.site(-id)?.[3]?.v;
+      return literal === undefined ? undefined : this.encodeLiteral(literal);
+    }
+    if (!this.has(id)) return undefined;
+    return { tag: this.tags[id - this.first] as Tag, payload: this.values[id - this.first]! };
+  }
+
+  private encodeLiteral(value: LiteralValue): EncodedValue {
+    if (value === null) return { tag: Tag.Null, payload: 0 };
+    if (typeof value === 'boolean') return { tag: value ? Tag.True : Tag.False, payload: 0 };
+    if (typeof value === 'number') return { tag: Tag.Number, payload: value };
+    if (typeof value === 'string') return { tag: Tag.String, payload: this.addString(value) };
+    if ('u' in value) return { tag: Tag.Undefined, payload: 0 };
+    if ('n' in value) return { tag: Tag.Number, payload: Number(value.n) };
+    if ('big' in value) return { tag: Tag.BigInt, payload: this.addString(value.big) };
+    return { tag: Tag.Symbol, payload: this.addString(value.re) };
+  }
+
+  private readonly added = new Map<string, number>();
+  private addString(text: string): number {
+    let id = this.added.get(text);
+    if (id === undefined) {
+      id = this.strings.push(text) - 1;
+      this.added.set(text, id);
+    }
+    return id;
+  }
+
+  /** The text of a string value, or null for other values. */
+  stringOf(value: EncodedValue | undefined): string | null {
+    return value?.tag === Tag.String ? this.strings[value.payload]! : null;
+  }
+
+  // Source positions
+
+  fileOfSite(siteId: number): TraceFile | undefined {
+    const { files } = this.header;
+    let low = 0;
+    let high = files.length - 1;
+    while (low < high) {
+      const middle = (low + high + 1) >> 1;
+      if (files[middle]!.siteBase <= siteId) low = middle;
+      else high = middle - 1;
+    }
+    const file = files[low];
+    return file && siteId >= file.siteBase && siteId < file.siteBase + file.sites.length ? file : undefined;
+  }
+
+  site(siteId: number): Site | undefined {
+    const file = this.fileOfSite(siteId);
+    return file?.sites[siteId - file.siteBase];
+  }
+  siteKind(id: number): SiteKind | undefined {
+    return this.site(this.siteId(id))?.[0];
+  }
+  extra(id: number): SiteExtra {
+    return this.site(this.siteId(id))?.[3] ?? {};
+  }
+
+  private lineIndex(file: TraceFile): LineIndex {
+    let index = this.lineIndexes.get(file);
+    if (!index) this.lineIndexes.set(file, (index = new LineIndex(file.source)));
+    return index;
+  }
+
+  /** Position of an offset in the file as the programmer wrote it. */
+  placeAt(file: TraceFile, offset: number): Place {
+    let { line, column } = this.lineIndex(file).position(offset);
+    if (file.original) {
+      const { lines } = file.original;
+      const mapping = lines.findLast(([l, c]) => l < line || (l === line && c <= column)) ?? lines[0];
+      if (mapping) [, , line, column] = mapping;
+    }
+    return { file, line: line + 1, column: column + 1 };
+  }
+
+  /** Text of a line as the programmer wrote it. */
+  lineText(file: TraceFile, line: number): string {
+    return (file.original?.source ?? file.source).split('\n')[line - 1] ?? '';
+  }
+}
+
+function readWhole(path: string): ArrayBuffer {
+  const file = openSync(path, 'r');
+  try {
+    const data = new ArrayBuffer(fstatSync(file).size);
+    const bytes = new Uint8Array(data);
+    for (let done = 0; done < bytes.length;) {
+      const count = readSync(file, bytes, done, Math.min(bytes.length - done, 1 << 30), done);
+      if (count === 0) throw new Error(`${path} ended early`);
+      done += count;
+    }
+    return data;
+  } finally {
+    closeSync(file);
+  }
+}

@@ -213,6 +213,8 @@ export class Properties extends Operations {
   ): unknown {
     const { entered } = this;
     this.trigger = d;
+    // Describe the object before it changes.
+    if (isObject(object)) this.heap.see(object);
     // A setter takes the origin of its argument from here.
     this.pending = null;
     this.setterOrigin = vo;

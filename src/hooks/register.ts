@@ -9,19 +9,8 @@ import { Recorder } from '../runtime/recorder.js';
 import { writeTrace } from '../trace/write.js';
 import { Loader } from './loader.js';
 import { Failures } from './failures.js';
+import { type RecordSettings, SETTINGS_VARIABLE } from './settings.js';
 import { crashReport, hideRecorderFrames } from './stack.js';
-
-/** Settings that `howcome run` passes to every process of the program. */
-export interface RecordSettings {
-  root: string;
-  /** Folder for the traces of this run. */
-  folder: string;
-  include: string[];
-  /** Number of events that are kept in memory. */
-  events: number;
-}
-
-export const SETTINGS_VARIABLE = 'HOWCOME_SETTINGS';
 
 function start(settings: RecordSettings): void {
   const recorder = new Recorder(Math.max(2, Math.ceil(settings.events / CHUNK_SIZE)));

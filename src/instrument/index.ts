@@ -79,7 +79,7 @@ export function instrument(source: string, options: InstrumentOptions): Instrume
   });
   const locals = [`${prefix}d0=0`, ...fn.names.slice(1), ...shadowDeclarations(g, scope)];
   let prologue = options.withoutHeader ? '' : `var ${prefix}=globalThis[Symbol.for("${RECORDER_KEY}")];`;
-  prologue += options.goal === 'script' ? `let ${locals.join()};` : declareLocals(locals);
+  prologue += declareLocals(locals);
   if (options.goal === 'commonjs') prologue += `${prefix}.commonjs(${options.moduleIndex},module,require);`;
   if (options.goal === 'module') prologue += moduleExports(g, program, options.moduleIndex);
   const { code, mappings } = layOut(head + prologue + body, new LineIndex(source));
