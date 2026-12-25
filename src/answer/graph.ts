@@ -4,6 +4,7 @@ import { CallFlag, EventKind, ObjectKind, Tag } from '../trace/kinds.js';
 import type { EncodedValue, Trace } from '../trace/read.js';
 import { SKIPPED_THROW } from './facts.js';
 import type { Focus } from './focus.js';
+import { Lineage } from './lineage.js';
 import { Objects } from './objects.js';
 import { decidingNode, Omissions } from './omissions.js';
 import { SourceFile } from './source.js';
@@ -50,6 +51,7 @@ const MOST_CONTENTS = 400;
 /** The recorded events as a graph from effects to causes. */
 export class Graph {
   readonly objects: Objects;
+  readonly lineage = new Lineage(this);
   readonly omissions = new Omissions(this);
   readonly variables = new Variables(this);
   private readonly sources = new Map<TraceFile, SourceFile>();

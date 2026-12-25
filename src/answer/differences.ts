@@ -6,7 +6,7 @@ import type { Fact, OnlyIn } from './facts.js';
 import { Fingerprints } from './fingerprints.js';
 import { difference, type Focus } from './focus.js';
 import type { Edge, Graph } from './graph.js';
-import { Lineage, type Spot } from './lineage.js';
+import type { Lineage, Spot } from './lineage.js';
 import { addAll } from './lists.js';
 import type { Notes } from './notes.js';
 import type { ObjectState, Slot } from './objects.js';
@@ -60,7 +60,7 @@ export class Differences {
     private readonly graph: Graph,
     private readonly notes: Notes,
   ) {
-    this.lineage = new Lineage(graph);
+    this.lineage = graph.lineage;
     this.fingerprints = new Fingerprints(graph, this.lineage);
     this.absence = new Absence(graph, this.lineage, this.fingerprints);
   }

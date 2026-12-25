@@ -274,8 +274,10 @@ export class Overlooked {
     if (change <= since || !this.isStartedBefore(change, since)) return null;
     if (isRead && !this.concerns(change, cause.id)) return null;
     const place = this.where(change, cause.file);
-    if (!place) return null;
-    const value = this.notes.format.value({ tag: Tag.Object, payload: object }, change);
+    const shown = { tag: Tag.Object, payload: object };
+    const value = this.notes.format.value(shown, change);
+    // What was added can have been removed again.
+    if (!place || value === this.notes.format.value(shown, since)) return null;
     const text =
       name ?? (node?.type === 'MemberExpression' ? this.notes.partText(cause.id, node.object) : '');
     return { kind: 'later', name: text, value, place };

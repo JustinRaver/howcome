@@ -14,7 +14,8 @@ export interface StaleUpdate {
 interface Version {
   /** The variable or the property that an event stored to. */
   replaced: number;
-  isOlder: (id: number) => boolean;
+  /** Null when it is not known. */
+  isOlder: (id: number) => boolean | null;
 }
 
 /** A search for the older value ends here, without an answer. */
@@ -116,7 +117,8 @@ export class Updates {
     const home = variables.homeOf(id, source, binding.scope.node);
     const replaced = variables.storeBefore(id, binding, source);
     if (home === null || !replaced) return null;
-    return { replaced, isOlder: (at) => at < replaced && variables.isStore(at, binding, source, home) };
+    const isStore = (at: number): boolean | null => variables.isStore(at, binding, source, home);
+    return { replaced, isOlder: (at) => at < replaced && isStore(at) };
   }
 
   /**
@@ -130,8 +132,9 @@ export class Updates {
     let older = 0;
     for (let step = open.pop(); step; step = open.pop()) {
       const { at, isCalculated, isOwn } = step;
-      if (at === replaced) return 0;
-      if (isOlder(at)) {
+      const isOther = at === replaced ? null : isOlder(at);
+      if (isOther === null) return 0;
+      if (isOther) {
         if (isCalculated && isOwn) older = Math.max(older, at) || at;
         continue;
       }

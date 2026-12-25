@@ -1,7 +1,8 @@
-import type { Binding, Node } from '../instrument/scope.js';
+import { type Binding, isFunction, type Node } from '../instrument/scope.js';
 import type { TraceFile } from '../trace/format.js';
 import { CallFlag, EventKind, Tag } from '../trace/kinds.js';
 import type { EncodedValue } from '../trace/read.js';
+import { Closures } from './closures.js';
 import { type Graph, lastBefore } from './graph.js';
 import type { SourceFile } from './source.js';
 import { Ways } from './ways.js';
@@ -24,47 +25,100 @@ const MOST_PASSED = 50;
 
 /** Knows which call or which round of a loop a variable belongs to, and what it held at some moment. */
 export class Variables {
-  constructor(private readonly graph: Graph) {}
+  private readonly closures: Closures;
 
-  /** By the node of the scope. */
-  private readonly homes = new Map<Node, Ways<number | null>>();
-
-  /** The call or the round of a loop that made the variables of a scope for an event; 0 for those of the file. */
-  homeOf(id: number, source: SourceFile, scope: Node): number | null {
-    let homes = this.homes.get(scope);
-    if (!homes) this.homes.set(scope, (homes = this.homesOf(source, scope)));
-    return id > 0 ? homes.from(id) : 0;
+  constructor(private readonly graph: Graph) {
+    this.closures = new Closures(graph);
   }
 
-  private homesOf(source: SourceFile, scope: Node): Ways<number | null> {
+  /** By the node of the scope; null when the file makes its variables only once. */
+  private readonly homes = new Map<Node, Ways<number | null> | null>();
+
+  /**
+   * The call or the round of a loop that made the variables of a scope for an event; 0 for those of the file, and null
+   * when it is not known. A function sees the variables of the code that made it, and not of the code that calls it.
+   */
+  homeOf(id: number, source: SourceFile, scope: Node): number | null {
+    let homes = this.homes.get(scope);
+    if (homes === undefined) this.homes.set(scope, (homes = this.homesOf(source, scope)));
+    return homes && id > 0 ? homes.from(id) : 0;
+  }
+
+  private homesOf(source: SourceFile, scope: Node): Ways<number | null> | null {
+    const { closures } = this;
     const { trace } = this.graph;
-    const isAround = (node: Node | undefined): boolean =>
-      !!node && node.start <= scope.start && node.end >= scope.end;
-    const nodeOf = (siteId: number): Node | undefined =>
-      trace.fileOfSite(siteId) === source.file ? source.node(siteId) : undefined;
-    /** Whether the function around a place makes the variables. */
-    const isInOwner = remembered((siteId: number): boolean => {
-      const node = nodeOf(siteId);
-      const owner = node && source.enclosingFunction(node);
-      return !!owner && owner.type !== 'Program' && isAround(owner);
-    });
-    const isLoopAround = remembered((siteId: number): boolean => {
-      const loop = nodeOf(siteId);
-      return !!loop && LOOPS.test(loop.type) && loop !== scope && isAround(loop);
-    });
-    const isRound = (id: number): boolean =>
-      ITERATIONS.test(scope.type) && trace.kind(id) === EventKind.Item && nodeOf(trace.siteId(id)) === scope;
-    const answer = (at: number): number | null | undefined => {
-      if (isRound(at)) return at;
-      const next = trace.decision(at);
-      if (next <= 0) return 0;
-      if (!trace.has(next)) return null;
-      const isHome = ENTERS.has(trace.kind(next))
-        ? isInOwner(trace.siteId(at))
-        : isLoopAround(trace.siteId(next));
-      return isHome ? next : undefined;
+    const owner = isFunction(scope) ? scope : source.runnerOf(scope);
+    const loops = new Set<Node>();
+    for (let at = source.parent(scope); at && scope !== owner && at !== owner; at = source.parent(at))
+      if (LOOPS.test(at.type)) loops.add(at);
+    const isOnce = loops.size === 0 && !ITERATIONS.test(scope.type);
+    if (isOnce && owner?.type === 'Program') return null;
+    const isInFile = (siteId: number): boolean => trace.fileOfSite(siteId) === source.file;
+    const isLoopAround = (id: number): boolean => {
+      const siteId = trace.siteId(id);
+      const node = isInFile(siteId) ? source.node(siteId) : undefined;
+      return !!node && loops.has(node);
     };
-    return new Ways(trace, answer, () => null);
+    const isRound = (id: number): boolean =>
+      ITERATIONS.test(scope.type) &&
+      trace.kind(id) === EventKind.Item &&
+      source.node(trace.siteId(id)) === scope;
+    const answer = (at: number): number | null | undefined => {
+      const siteId = trace.siteId(at);
+      const code = isInFile(siteId) ? this.codeAt(siteId) : null;
+      if (!owner || !code) return null;
+      const next = trace.decision(at);
+      const isEntered = trace.has(next) && ENTERS.has(trace.kind(next));
+      if (code !== owner) {
+        if (code.start < owner.start || code.end > owner.end) return null;
+        const isUnknown = isEntered && closures.madeAt(next, code) === null;
+        return isUnknown ? (isOnce ? this.onlyRunOf(owner) : null) : undefined;
+      }
+      if (isRound(at)) return at;
+      if (next <= 0) return owner.type === 'Program' ? 0 : null;
+      if (!trace.has(next)) return null;
+      return isEntered || isLoopAround(next) ? next : undefined;
+    };
+    const next = (at: number): number => {
+      const up = trace.decision(at);
+      if (!trace.has(up) || !ENTERS.has(trace.kind(up))) return up;
+      return closures.madeAt(up, this.codeAt(trace.siteId(at))!) ?? 0;
+    };
+    return new Ways(trace, answer, () => null, next);
+  }
+
+  private readonly codeOfSite = new Map<number, Node | null>();
+  /** The function that runs the code of a place. */
+  private codeAt(siteId: number): Node | null {
+    let code = this.codeOfSite.get(siteId);
+    if (code === undefined) {
+      const file = this.graph.trace.fileOfSite(siteId);
+      const source = file && this.graph.source(file);
+      const node = source?.node(siteId);
+      code = node ? source!.runnerOf(node) : null;
+      this.codeOfSite.set(siteId, code);
+    }
+    return code;
+  }
+
+  /** The call of each function that was called only once, and null for the others. */
+  private onlyRuns: Map<Node, number | null> | null = null;
+  private onlyRunOf(fn: Node): number | null {
+    const { trace } = this.graph;
+    if (trace.first > 1) return null;
+    if (!this.onlyRuns) {
+      this.onlyRuns = new Map();
+      const isSeen = new Uint8Array(trace.end);
+      for (let id = trace.first; id < trace.end; id++) {
+        const call = trace.decision(id);
+        if (call <= 0 || isSeen[call] || !ENTERS.has(trace.kind(call))) continue;
+        const code = this.codeAt(trace.siteId(id));
+        if (!code) continue;
+        isSeen[call] = 1;
+        this.onlyRuns.set(code, this.onlyRuns.has(code) ? null : call);
+      }
+    }
+    return this.onlyRuns.get(fn) ?? null;
   }
 
   private readonly sitesOf = new Map<TraceFile, Map<Binding, number[]>>();
@@ -85,11 +139,14 @@ export class Variables {
     return sites;
   }
 
-  /** Whether an event stored a value in the variable of one call or round. */
-  isStore(id: number, binding: Binding, source: SourceFile, home: number): boolean {
+  /** Whether an event stored a value in the variable of one call or round; null when that is not known. */
+  isStore(id: number, binding: Binding, source: SourceFile, home: number): boolean | null {
     const { trace } = this.graph;
     if (!this.storesIn(source.file).get(binding)?.includes(trace.siteId(id))) return false;
-    return id < 0 || (STORES.has(trace.kind(id)) && this.homeOf(id, source, binding.scope.node) === home);
+    if (id < 0) return true;
+    if (!STORES.has(trace.kind(id))) return false;
+    const own = this.homeOf(id, source, binding.scope.node);
+    return own === null ? null : own === home;
   }
 
   /**
@@ -104,8 +161,9 @@ export class Variables {
       const events = this.graph.eventsAt(site);
       let passed = 0;
       for (let i = lastBefore(events, id); i >= 0 && events[i]! > last; i--) {
-        if (this.isStore(events[i]!, binding, source, home)) last = events[i]!;
-        else if (++passed > MOST_PASSED) return null;
+        const isIt = this.isStore(events[i]!, binding, source, home);
+        if (isIt) last = events[i]!;
+        else if (isIt === null || ++passed > MOST_PASSED) return null;
       }
     }
     return last;
@@ -159,13 +217,4 @@ export class Variables {
       (!node || source.enclosingFunction(node) !== source.enclosingFunction(loop))
     );
   }
-}
-
-function remembered<K, V>(find: (key: K) => V): (key: K) => V {
-  const known = new Map<K, V>();
-  return (key) => {
-    let value = known.get(key);
-    if (value === undefined) known.set(key, (value = find(key)));
-    return value;
-  };
 }

@@ -2,6 +2,7 @@ import type { Binding, Node } from '../instrument/scope.js';
 import { SiteKind } from '../instrument/sites.js';
 import { EventKind, ObjectKind, Tag } from '../trace/kinds.js';
 import { type Edge, type Graph, lastBefore } from './graph.js';
+import { Kept, type Skipped } from './kept.js';
 import { addAll } from './lists.js';
 import type { Arms, Member, SourceFile } from './source.js';
 import { ENTERS, LOOPS } from './variables.js';
@@ -28,14 +29,14 @@ type Verdict = 'yes' | 'maybe' | 'no';
 /** The verdict for one run of the decision that skipped the code. */
 type Judge = (at: number) => Verdict;
 /** Judges a part of the skipped code. */
-type Changes = (part: Node, of: SourceFile, skipped: Node[]) => Verdict | Judge;
+type Changes = (part: Node, skipped: Skipped) => Verdict | Judge;
 type Omission = Edge & { kind: 'omission' };
 
 /** Skipped code that changes a property whose name is another one each time. */
 interface ComputedChange {
   member: Member;
   source: SourceFile;
-  /** The code would have come to the change. */
+  /** The code would have come to the change, and its object and its key would still have been the same. */
   isSure: boolean;
   /** The decisions that skipped it, by the name that the property would have had. */
   byKey: Map<string, number[]>;
@@ -87,6 +88,8 @@ interface ObjectSet {
 
 /** Finds decisions that kept a variable, a property or an object from getting another value. */
 export class Omissions {
+  private readonly kept = new Kept();
+
   constructor(private readonly graph: Graph) {}
 
   private branches: BranchIndex | null = null;
@@ -146,12 +149,15 @@ export class Omissions {
     if (!binding) return [];
     const sites = this.branchIndex().byBinding.get(binding);
     const from = definition > 0 ? definition : this.startOfVariable(source, binding, use);
-    const changesIt: Changes = (part, of) => (of.changes(part).bindings.has(binding) ? 'yes' : 'no');
+    const changesIt: Changes = (part, by) => (by.source.changes(part).bindings.has(binding) ? 'yes' : 'no');
     const found = this.skipped(sites, from, use, changesIt, binding.name);
+    if (found.length === 0) return found;
     // The same variable of another call or of another round is not this one.
     const { variables } = this.graph;
     const scope = binding.scope.node;
-    const home = variables.homeOf(use, source, scope);
+    // A parameter gets the value of a variable where the call is.
+    const place = trace.kind(use) === EventKind.Param ? trace.b(use) : use;
+    const home = variables.homeOf(definition > 0 ? definition : place, source, scope);
     for (const edge of found)
       if (home === null || variables.homeOf(edge.to, source, scope) !== home) delete edge.skips;
     return found;
@@ -170,7 +176,7 @@ export class Omissions {
   /** The same for a property that was read: decisions that kept it from being written. */
   ofProperty(key: string, object: number, since: number, use: number): Omission[] {
     const sites = this.branchIndex().byProperty.get(key);
-    const changesIt: Changes = (part, of, parts) => this.changesMember(part, of, parts, key, object, use);
+    const changesIt: Changes = (part, skipped) => this.changesMember(part, skipped, key, object, use);
     const found = this.skipped(sites, since, use, changesIt, key);
     addAll(found, this.ofComputed(key, object, since, use));
     return found;
@@ -202,18 +208,29 @@ export class Omissions {
     let found = this.computed.get(site);
     if (found) return found;
     this.computed.set(site, (found = []));
-    const { siteId, arms } = site;
-    const source = this.graph.source(this.graph.trace.fileOfSite(siteId)!);
-    const { taken, avoided } = this.outcomes(siteId);
-    for (const [events, parts] of [[avoided, arms.yes] as const, [taken, arms.no] as const])
+    const { arms } = site;
+    const { taken, avoided } = this.outcomes(site.siteId);
+    for (const [events, parts] of [[avoided, arms.yes] as const, [taken, arms.no] as const]) {
+      const skipped = this.skippedBy(site, parts);
+      const { source } = skipped;
       for (const part of parts)
         for (const member of source.changes(part).members) {
-          if (!member.computed || member.isInCalled) continue;
-          if ([member.computed, member.object].some((node) => isChanged(node, parts, source))) continue;
-          const byKey = this.byKeyBefore(events, member.computed, source);
-          found.push({ member, source, isSure: !arms.unsure?.has(part), byKey });
+          const { computed, object } = member;
+          if (!computed || member.calls.length > 0) continue;
+          const finds = [computed, object].map((node) => this.kept.finds(node, member, skipped));
+          if (finds.includes('something else')) continue;
+          const isSure = !finds.includes('unknown') && !arms.unsure?.has(part);
+          found.push({ member, source, isSure, byKey: this.byKeyBefore(events, computed, source) });
         }
+    }
     return found;
+  }
+
+  private skippedBy({ siteId }: BranchSite, parts: Node[]): Skipped {
+    const { trace } = this.graph;
+    const source = this.graph.source(trace.fileOfSite(siteId)!);
+    const [kind] = trace.site(siteId)!;
+    return { source, by: decidingNode(source, source.node(siteId)!, kind), parts };
   }
 
   private byKeyBefore(events: number[], node: Node, source: SourceFile): Map<string, number[]> {
@@ -231,31 +248,30 @@ export class Omissions {
   /** Whether code changes a property of an object, or its contents when `key` is null. */
   private changesMember(
     part: Node,
-    of: SourceFile,
-    skipped: Node[],
+    skipped: Skipped,
     key: string | null,
     object: number,
     moment: number,
   ): Verdict | Judge {
+    const { source } = skipped;
     // Only these have the methods that the source shows; other classes can call anything `push` or `sort`.
     const isSure = key !== null || COLLECTIONS.has(this.graph.objects.kindOf(object));
     let verdict: Verdict = 'no';
     const open: Node[] = [];
-    for (const member of of.changes(part).members) {
+    for (const member of source.changes(part).members) {
       if (member.key !== key) continue;
-      const known = this.objectsIn(member.object, of, moment);
+      const known = this.objectsIn(member.object, source, moment);
       if (known && !known.has(object)) continue;
-      // The skipped code itself would have given another object to the variable.
-      const isOther = isChanged(member.object, skipped, of);
-      if (known?.isOnly && isSure && !isOther) return 'yes';
-      if (member.isInCalled || isOther) verdict = 'maybe';
+      // The skipped code can change another object than the one that the variable holds at the decision.
+      if (this.kept.finds(member.object, member, skipped) !== 'the same') verdict = 'maybe';
+      else if (isSure && known?.isOnly && isOnlyOne(member.object, source)) return 'yes';
       else open.push(member.object);
     }
     if (open.length === 0) return verdict;
     return (at) => {
       let one = verdict;
       for (const node of open) {
-        const value = this.graph.variables.valueBefore(at, node, of);
+        const value = this.graph.variables.valueBefore(at, node, source);
         const isIt = value?.tag === Tag.Object && value.payload === object;
         if (isIt && isSure) return 'yes';
         if (isIt || !value) one = 'maybe';
@@ -389,9 +405,9 @@ export class Omissions {
     const holders = this.holders(object);
     const start = Math.max(this.firstUse.get(object) ?? moment, since);
     for (const holder of holders) {
-      const changesIt: Changes = (part, of, parts) =>
-        of.changes(part).contents.has(holder)
-          ? this.changesMember(part, of, parts, null, object, moment)
+      const changesIt: Changes = (part, skipped) =>
+        skipped.source.changes(part).contents.has(holder)
+          ? this.changesMember(part, skipped, null, object, moment)
           : 'no';
       const name = typeof holder === 'string' ? holder : holder.name;
       for (const edge of this.skipped(byHolder.get(holder), start, until, changesIt, name))
@@ -461,14 +477,15 @@ export class Omissions {
     name: string,
   ): Omission[] {
     const found: Omission[] = [];
-    for (const { siteId, arms } of sites ?? []) {
-      const source = this.graph.source(this.graph.trace.fileOfSite(siteId)!);
-      const { taken, avoided } = this.outcomes(siteId);
+    for (const site of sites ?? []) {
+      const { arms } = site;
+      const { taken, avoided } = this.outcomes(site.siteId);
       const add = (events: number[], parts: Node[]): void => {
         const last = lastBefore(events, to);
         if (last < 0 || events[last]! <= from) return;
+        const skipped = this.skippedBy(site, parts);
         const judges = parts
-          .map((part) => ({ judge: changesIt(part, source, parts), isSure: !arms.unsure?.has(part) }))
+          .map((part) => ({ judge: changesIt(part, skipped), isSure: !arms.unsure?.has(part) }))
           .filter(({ judge }) => judge !== 'no');
         if (judges.length === 0) return;
         let count = 0;
@@ -505,13 +522,8 @@ export class Omissions {
   }
 }
 
-/** Whether some code changes a variable or a property that an expression such as `user.id` reads. */
-function isChanged(node: Node, by: Node[], source: SourceFile): boolean {
-  if (node.type === 'MemberExpression') {
-    const name = source.holder(node);
-    const isOwn = typeof name === 'string' && by.some((part) => source.changes(part).properties.has(name));
-    return isOwn || isChanged(node.object, by, source);
-  }
+/** Whether there is only one variable of this name during the whole run, which never gets another value. */
+function isOnlyOne(node: Node, source: SourceFile): boolean {
   const binding = node.type === 'Identifier' && source.bindings.get(node);
-  return !!binding && by.some((part) => source.changes(part).bindings.has(binding));
+  return !!binding && !binding.assigned && binding.scope.node.type === 'Program';
 }

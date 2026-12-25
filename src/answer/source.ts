@@ -16,6 +16,7 @@ export interface Arms {
 /** Names that a piece of code may change. */
 export interface Changes {
   bindings: Set<Binding>;
+  sets: (Change & { binding: Binding })[];
   /** Local functions that the code calls; what they change is included. */
   followed: Set<Node>;
   properties: Set<string>;
@@ -25,15 +26,21 @@ export interface Changes {
   throws: boolean;
 }
 
+/** Where some code changes something. */
+export interface Change {
+  /** The assignment, the loop or the call that makes the change. */
+  at: Node;
+  /** The calls that lead from the code to the function with the change; none when it is in the code itself. */
+  calls: Node[];
+}
+
 /** A change of an object: of the property `key`, or of its contents when that is null. */
-export interface Member {
+export interface Member extends Change {
   key: string | null;
   /** The expression for the object. */
   object: Node;
   /** The expression for the name of the property, as in `list[i] = x`. */
   computed: Node | null;
-  /** The change is in another function that the code calls. */
-  isInCalled: boolean;
 }
 
 const MUTATORS = new Set(
@@ -150,6 +157,19 @@ export class SourceFile {
     let at: Node | undefined = this.parents.get(node);
     while (at && !isFunction(at) && at.type !== 'StaticBlock') at = this.parents.get(at);
     return at ?? this.program;
+  }
+
+  /**
+   * The function whose call runs the code of a node, or the program. Null for the value of a class field: a constructor
+   * runs it, but the code around the class made its variables.
+   */
+  runnerOf(node: Node): Node | null {
+    let at = node;
+    for (let up = this.parents.get(at); up; at = up, up = this.parents.get(at)) {
+      if (isFunction(up)) return up;
+      if (up.type === 'PropertyDefinition' && up.value === at) return null;
+    }
+    return this.program;
   }
 
   /** The variable that a site gives a value to. */
@@ -275,6 +295,7 @@ export class SourceFile {
     if (!changes) {
       changes = {
         bindings: new Set(),
+        sets: [],
         properties: new Set(),
         contents: new Set(),
         members: [],
@@ -282,7 +303,11 @@ export class SourceFile {
         followed: new Set(),
       };
       this.changesOf.set(node, changes);
-      this.collectChanges(node, changes);
+      const loop = this.parents.get(node);
+      const isHead =
+        (loop?.type === 'ForOfStatement' || loop?.type === 'ForInStatement') && loop.left === node;
+      if (isHead) this.addTarget(setIn(loop)!, changes, loop, []);
+      this.collectChanges(node, changes, []);
     }
     return changes;
   }
@@ -304,45 +329,114 @@ export class SourceFile {
     return null;
   }
 
-  private collectChanges(node: Node, into: Changes, isInCalled = false): void {
-    const addProperty = (key: string, object: Node): void => {
-      into.properties.add(key);
-      into.members.push({ key, object, computed: null, isInCalled });
-    };
-    const addContents = (object: Node, computed: Node | null = null): void => {
-      into.contents.add(this.holder(object) ?? '');
-      into.members.push({ key: null, object, computed, isInCalled });
-    };
-    const target = (pattern: Node): void => {
-      if (pattern.type === 'MemberExpression') {
-        const { property } = pattern;
-        if (!pattern.computed && property.type === 'Identifier') addProperty(property.name, pattern.object);
-        else if (property.type === 'PrivateIdentifier') addProperty(`#${property.name}`, pattern.object);
-        else addContents(pattern.object, property);
-        return;
+  private settersByBinding: Map<Binding, Node[]> | null = null;
+  /** The functions whose code gives another value to a variable. */
+  settersOf(binding: Binding): Node[] {
+    if (!this.settersByBinding) {
+      this.settersByBinding = new Map();
+      for (const node of this.parents.keys()) {
+        const target = setIn(node);
+        if (!target) continue;
+        const setter = this.runnerOf(node) ?? this.program;
+        for (const name of patternNames(target)) {
+          const set = this.bindings.get(name);
+          const known = set && this.settersByBinding.get(set);
+          if (known) known.push(setter);
+          else if (set) this.settersByBinding.set(set, [setter]);
+        }
       }
-      for (const name of patternNames(pattern)) {
-        const binding = this.bindings.get(name);
-        if (binding) into.bindings.add(binding);
-      }
-    };
+    }
+    return this.settersByBinding.get(binding) ?? [];
+  }
+
+  private hidden: boolean | null = null;
+  /** Whether reading a property or using an operator can run code of this file. */
+  get hasHiddenCalls(): boolean {
+    if (this.hidden === null) {
+      this.hidden = false;
+      for (const node of this.parents.keys()) if (hidesCalls(node)) this.hidden = true;
+    }
+    return this.hidden;
+  }
+
+  /** `pattern`: what gets another value at a node. */
+  private addTarget(pattern: Node, into: Changes, at: Node, calls: Node[]): void {
+    if (pattern.type === 'MemberExpression') {
+      const { computed, object, property } = pattern;
+      const key =
+        !computed && property.type === 'Identifier'
+          ? property.name
+          : property.type === 'PrivateIdentifier'
+            ? `#${property.name}`
+            : null;
+      if (key === null) into.contents.add(this.holder(object) ?? '');
+      else into.properties.add(key);
+      into.members.push({ key, object, computed: key === null ? property : null, at, calls });
+      return;
+    }
+    for (const name of patternNames(pattern)) {
+      const binding = this.bindings.get(name);
+      if (!binding) continue;
+      into.bindings.add(binding);
+      into.sets.push({ binding, at, calls });
+    }
+  }
+
+  private collectChanges(node: Node, into: Changes, calls: Node[]): void {
     if (isFunction(node)) return;
-    if (node.type === 'AssignmentExpression') target(node.left);
-    else if (node.type === 'UpdateExpression') target(node.argument);
-    else if (node.type === 'VariableDeclarator' && node.init) target(node.id);
-    else if (node.type === 'UnaryExpression' && node.operator === 'delete') target(node.argument);
+    const set = setIn(node);
+    if (set) this.addTarget(set, into, node, calls);
+    else if (node.type === 'UnaryExpression' && node.operator === 'delete')
+      this.addTarget(node.argument, into, node, calls);
     else if (node.type === 'CallExpression' && node.callee.type === 'MemberExpression') {
       const { object, property } = node.callee;
-      if (property.type === 'Identifier' && MUTATORS.has(property.name)) addContents(object);
+      if (property.type === 'Identifier' && MUTATORS.has(property.name)) {
+        into.contents.add(this.holder(object) ?? '');
+        into.members.push({ key: null, object, computed: null, at: node, calls });
+      }
     } else if (node.type === 'CallExpression' && node.callee.type === 'Identifier') {
       const called = this.bindings.get(node.callee)?.value;
       if (called && isFunction(called) && !into.followed.has(called)) {
         into.followed.add(called);
-        this.collectChanges(called.body, into, true);
+        this.collectChanges(called.body, into, [...calls, node]);
       }
     } else if (node.type === 'ThrowStatement') into.throws = true;
-    for (const child of children(node)) this.collectChanges(child, into, isInCalled);
+    for (const child of children(node)) this.collectChanges(child, into, calls);
   }
+}
+
+/** The variables or the property that a node itself gives a value to. */
+function setIn(node: Node): Node | null {
+  switch (node.type) {
+    case 'AssignmentExpression':
+      return node.left;
+    case 'UpdateExpression':
+      return node.argument;
+    case 'VariableDeclarator':
+      return node.init ? node.id : null;
+    case 'ForOfStatement':
+    case 'ForInStatement':
+      return node.left.type === 'VariableDeclaration' ? node.left.declarations[0]!.id : node.left;
+    default:
+      return null;
+  }
+}
+
+const HIDES_CALLS = /^(Proxy|defineProperty|defineProperties|__define[GS]etter__|toPrimitive)$/;
+/** The language calls methods of these names by itself. */
+const CONVERTS = /^(valueOf|toString|toJSON)$/;
+
+/** Whether a node makes a getter, a setter, a proxy or a conversion. */
+function hidesCalls(node: Node): boolean {
+  if (node.type === 'Identifier') return HIDES_CALLS.test(node.name);
+  const isMethod = node.type === 'Property' || node.type === 'MethodDefinition';
+  if (isMethod && (node.kind === 'get' || node.kind === 'set')) return true;
+  const key = isMethod
+    ? node.key
+    : node.type === 'AssignmentExpression' && node.left.type === 'MemberExpression'
+      ? node.left.property
+      : null;
+  return key?.type === 'Identifier' && CONVERTS.test(key.name);
 }
 
 const JUMP = /^(Return|Throw|Break|Continue)Statement$/;

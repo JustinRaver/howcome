@@ -280,19 +280,23 @@ export class Explainer {
   edges(id: number, mode: Edge['mode'], focus?: Focus): Edge[] {
     const { graph } = this;
     const { trace } = graph;
-    const edges = this.differences.edges(id) ?? graph.edges(id, mode);
+    let edges = this.differences.edges(id) ?? graph.edges(id, mode);
     if (id <= 0) return edges;
     if (focus) this.narrow(id, edges, focus);
     const { declaration } = this.engineReasons.of(id);
     if (declaration) edges.push({ to: declaration.site, kind: 'operand', mode: 'value' });
     const omitted = (from: number, use: number): void => {
-      addAll(edges, this.graph.omissions.ofVariable(from, use));
+      addAll(edges, graph.omissions.ofVariable(from, use));
     };
     const kind = trace.kind(id);
     if (kind === EventKind.Read || kind === EventKind.ReadComputed) {
       const key = this.notes.keyOf(id);
       const since = Math.max(trace.b(id), 0);
-      addAll(edges, this.graph.omissions.ofProperty(key, this.notes.objectOf(id), since, id));
+      const kept = graph.omissions.ofProperty(key, this.notes.objectOf(id), since, id);
+      // A decision about the contents of the object can be the same one, and the name of the property tells more.
+      const named = new Set(kept.filter(({ skips }) => skips !== undefined).map(({ to }) => to));
+      if (named.size > 0) edges = edges.filter(({ kind, to }) => kind !== 'omission' || !named.has(to));
+      addAll(edges, kept);
       for (const to of graph.objects.attemptsOn(this.notes.objectOf(id), key))
         if (to > since && to < id) edges.push({ to, kind: 'content', mode: 'value' });
     }
