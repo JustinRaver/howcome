@@ -1,9 +1,10 @@
 // Runs test262 with and without instrumentation and lists every test whose result differs.
-// usage: node bench/test262/run.mjs [path filter] [--jobs 3] [--verbose]
+// usage: node bench/test262/run.mjs [path filter] [--jobs 3] [--verbose] [--part 1/10] [--json file]
 import { execFileSync, spawn } from 'node:child_process';
-import { existsSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { measurement } from '../parts.mjs';
 
 const here = fileURLToPath(new URL('.', import.meta.url));
 const project = join(here, '..', '..');
@@ -24,14 +25,12 @@ const FOLDERS = [
   ...['Object', 'Promise', 'Reflect', 'Set', 'SetIteratorPrototype', 'String', 'WeakMap', 'WeakSet'],
 ].map((name) => (name === 'language' ? name : `built-ins/${name}`));
 
-const args = process.argv.slice(2);
-const option = (name, otherwise) => {
-  const at = args.indexOf(name);
-  return at < 0 ? otherwise : args.splice(at, 2)[1];
-};
-const jobs = Number(option('--jobs', 3));
-const verbose = args.includes('--verbose');
-const filter = args.find((a) => !a.startsWith('--')) ?? '';
+const { values, positionals, share, save } = measurement('test262', {
+  jobs: { type: 'string', default: '3' },
+  verbose: { type: 'boolean', default: false },
+});
+const jobs = Number(values.jobs);
+const [filter = ''] = positionals;
 
 if (!existsSync(suite)) {
   const git = (...command) => execFileSync('git', ['-C', suite, ...command]);
@@ -56,7 +55,7 @@ const collect = (folder) => {
   }
 };
 for (const folder of FOLDERS) collect(join(suite, 'test', folder));
-const selected = tests.filter((t) => t.includes(filter)).sort();
+const selected = share(tests.filter((t) => t.includes(filter)).sort());
 
 const totals = { files: selected.length, runs: 0, passBefore: 0, notRecorded: 0, changed: [] };
 let next = 0;
@@ -100,9 +99,14 @@ function work(done) {
   feed();
 }
 await Promise.all(Array.from({ length: jobs }, () => new Promise(work)));
-totals.changed.sort((a, b) => a.test.localeCompare(b.test));
+totals.changed.sort((a, b) => (a.test < b.test ? -1 : a.test > b.test ? 1 : 0));
+/** The arrays and lists of the recorder inherit what a test puts there. */
+const NUMERIC_KEY = /\b(Array|Object)\.prototype(, ?["']?\d|\[["']?\d)/;
+for (const change of totals.changed)
+  change.hasNumericKey = NUMERIC_KEY.test(readFileSync(join(suite, change.test), 'utf8'));
+save({ filter }, totals);
 writeFileSync(join(cache, 'test262-result.json'), JSON.stringify(totals, null, 1));
-if (verbose)
+if (values.verbose)
   for (const c of totals.changed)
     console.log(`${c.test} [${c.mode}]\n    before: ${c.before}\n    after:  ${c.after}`);
 console.log(

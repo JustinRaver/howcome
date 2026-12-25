@@ -1,6 +1,6 @@
 // Compares every place in generated programs, and what `values` lists for it, with the values that the expressions had
 // in a run without howcome.
-// usage: node bench/truth/places.mjs [first seed] [number of programs]
+// usage: node bench/truth/places.mjs [first seed] [number of programs] [--part 1/10] [--json file]
 import { spawnSync } from 'node:child_process';
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -10,6 +10,7 @@ import * as acorn from 'acorn';
 import { lastRun, readRecording } from '../../dist/trace/folder.js';
 import { NoAnswer } from '../../dist/answer/questions.js';
 import { Run } from '../../dist/answer/run.js';
+import { batches, measurement } from '../parts.mjs';
 import { showsPrivate } from './check.mjs';
 import { generate, programText } from './generate.mjs';
 import { OTHER, sentences } from './sentences/generate.mjs';
@@ -217,14 +218,14 @@ function compare(investigation, { seed, name, source }, reports, found) {
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  const first = Number(process.argv[2] ?? 1);
-  const count = Number(process.argv[3] ?? 500);
+  const { positionals, share, save } = measurement('places');
+  const [first = 1, count = 500] = positionals.map(Number);
   const BATCH = 25;
   const SHOWN = 20;
   const folder = join(tmpdir(), `howcome-places-${process.pid}`);
   const total = { places: 0, lists: 0, missing: [], wrong: [] };
-  for (let seed = first; seed < first + count; seed += BATCH) {
-    const seeds = Array.from({ length: Math.min(BATCH, first + count - seed) }, (_, i) => seed + i);
+  const own = share(batches(first, count, BATCH));
+  for (const seeds of own) {
     const { places, lists, missing, wrong } = checkPlaces(folder, seeds);
     total.places += places;
     total.lists += lists;
@@ -235,8 +236,11 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   for (const { seed, line, code, what, said, truth } of total.wrong.slice(0, SHOWN))
     console.log(`seed ${seed}, line ${line}: ${code}\n  ${what}\n  said:  ${said}\n  truth: ${truth}`);
   if (process.env.SHOW_MISSING) console.log(total.missing.join('\n'));
+  // Every seed makes two programs.
+  const programs = 2 * own.flat().length;
+  save({ first, count }, { ...total, programs, missing: total.missing.length });
   console.log(
-    `${count} seeds from ${first}: ${total.places} places, ${total.lists} of them asked for by their text, ${total.wrong.length} wrong; ` +
+    `${programs / 2} seeds from ${first}: ${total.places} places, ${total.lists} of them asked for by their text, ${total.wrong.length} wrong; ` +
       `${total.missing.length} values without a place`,
   );
   process.exitCode = total.wrong.length ? 1 : 0;

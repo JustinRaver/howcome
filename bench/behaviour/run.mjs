@@ -1,18 +1,18 @@
 // Runs random programs with and without howcome and compares everything that they print, and how they end.
 // usage: node bench/behaviour/run.mjs [first seed] [number of programs] [number of programs that die] [differences to print]
+//        [--part 1/10] [--json file]
 import { spawnSync } from 'node:child_process';
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { batches, measurement } from '../parts.mjs';
 import { crash, program } from './generate.mjs';
 
 const CLI = fileURLToPath(new URL('../../dist/cli/main.js', import.meta.url));
-const first = Number(process.argv[2] ?? 1);
-const count = Number(process.argv[3] ?? 500);
-const deaths = Number(process.argv[4] ?? 100);
+const { positionals, share, save } = measurement('behaviour');
+const [first = 1, count = 500, deaths = 100, SHOWN = 12] = positionals.map(Number);
 const BATCH = 25;
-const SHOWN = Number(process.argv[5] ?? 12);
 
 const folder = join(tmpdir(), `howcome-behaviour-${process.pid}`);
 rmSync(folder, { recursive: true, force: true });
@@ -57,8 +57,9 @@ function compare(name, plain, recorded) {
 }
 
 const MARK = '=== program ';
-for (let seed = first; seed < first + count; seed += BATCH) {
-  const seeds = Array.from({ length: Math.min(BATCH, first + count - seed) }, (_, i) => seed + i);
+const own = share(batches(first, count, BATCH));
+for (const seeds of own) {
+  const [seed] = seeds;
   const files = seeds.map((s) => `./program${s}.${s % 3 ? 'js' : 'mjs'}`);
   seeds.forEach((s, i) => writeFileSync(join(folder, files[i]), program(s, s % 3 === 0)));
   const main = files.map(
@@ -74,13 +75,16 @@ for (let seed = first; seed < first + count; seed += BATCH) {
   const end = ({ status, stderr }) => `exit code ${status}\n${stderr}`;
   compare(`programs ${seed} to ${seeds.at(-1)}`, end(plain), end(recorded));
 }
-for (let seed = first; seed < first + deaths; seed++) {
+const dying = share(batches(first, deaths, 1)).flat();
+for (const seed of dying) {
   writeFileSync(join(folder, 'program0.js'), crash(seed));
   const [plain, recorded] = both('program0.js').map((r) => `exit code ${r.status}\n${r.stderr}${r.stdout}`);
   compare(`dying program ${seed}`, plain, recorded);
 }
 rmSync(folder, { recursive: true, force: true });
+const programs = own.flat().length + dying.length;
+save({ first, count, deaths }, { programs, lines, different, words, columns });
 console.log(
-  `${count + deaths} programs from seed ${first}, ${lines} lines of output: ${different} with a difference, ${words} only in the words of a TypeError, ${columns} only in the column of an error`,
+  `${programs} programs from seed ${first}, ${lines} lines of output: ${different} with a difference, ${words} only in the words of a TypeError, ${columns} only in the column of an error`,
 );
 process.exitCode = different ? 1 : 0;
