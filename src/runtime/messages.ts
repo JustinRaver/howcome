@@ -73,8 +73,16 @@ export const notReadable = (value: unknown, key?: string): string =>
   `Cannot read properties of ${String(value)}${key === undefined ? '' : ` (reading '${key}')`}`;
 
 /** Firefox and Safari write the code that failed into the message, which here is that of the recorder. */
+const namesCode = ((): boolean => {
+  try {
+    return (undefined as unknown as { x: boolean }).x;
+  } catch (error) {
+    return (error as Error).message !== notReadable(undefined, 'x');
+  }
+})();
+
 export function nameKey(error: unknown, object: unknown, key: unknown): void {
-  if (!(error instanceof TypeError) || error.message.startsWith('Cannot read ')) return;
+  if (!namesCode || !(error instanceof TypeError)) return;
   const isText = typeof key === 'string' || typeof key === 'number';
   error.message = notReadable(object, isText ? `${key}` : undefined);
 }
