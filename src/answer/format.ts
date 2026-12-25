@@ -181,40 +181,68 @@ export class Formatter {
   }
 }
 
+const plain = (name: string): string => name.toLowerCase().replace(/[^a-z0-9]/g, '');
+/** So many edits make a word another one. */
+const farFrom = (wanted: string): number => Math.max(1, Math.floor(wanted.length / 3)) + 1;
+
 /** The most similar name, when one is close enough to be meant. */
 export function nearest(wanted: string, names: Iterable<string>): string | null {
+  const [word, plainWord] = [wanted.toLowerCase(), plain(wanted)];
   let best: string | null = null;
-  let least = Math.max(1, Math.floor(wanted.length / 3)) + 1;
+  let least = farFrom(wanted);
   for (const name of names) {
-    const same =
-      name.toLowerCase().replace(/[^a-z0-9]/g, '') === wanted.toLowerCase().replace(/[^a-z0-9]/g, '');
-    const distance = same ? 0 : editDistance(wanted.toLowerCase(), name.toLowerCase(), least);
+    const distance = plain(name) === plainWord ? 0 : editDistance(word, name.toLowerCase(), least);
     if (distance < least) {
       least = distance;
       best = name;
     }
+    if (least === 0) break;
   }
   return best;
+}
+
+/** Whether `nearest` would find a name. */
+export function hasNear(wanted: string, names: Iterable<string>): boolean {
+  const [word, plainWord, far] = [wanted.toLowerCase(), plain(wanted), farFrom(wanted)];
+  for (const name of names)
+    if (editDistance(word, name.toLowerCase(), far) < far || plain(name) === plainWord) return true;
+  return false;
 }
 
 /** Whether two names differ only in upper and lower case, or in one letter when they are not too short for that. */
 export const areNearlySame = (a: string, b: string): boolean =>
   a.toLowerCase() === b.toLowerCase() || (Math.min(a.length, b.length) > 2 && editDistance(a, b, 2) < 2);
 
-/** Edits between two words, where swapping two neighbours counts as one. */
+/** Edits between two words, where swapping two neighbours counts as one; `limit` when there are as many or more. */
 function editDistance(a: string, b: string, limit: number): number {
   if (Math.abs(a.length - b.length) >= limit) return limit;
-  const rows: number[][] = [Array.from({ length: b.length + 1 }, (_, i) => i)];
+  if (a === b) return 0;
+  if (limit <= 1) return limit;
+  // What is the same at both ends needs no edits.
+  let start = 0;
+  let end = 0;
+  const shorter = Math.min(a.length, b.length);
+  while (start < shorter && a[start] === b[start]) start++;
+  while (end < shorter - start && a.at(-1 - end) === b.at(-1 - end)) end++;
+  a = a.slice(start, a.length - end);
+  b = b.slice(start, b.length - end);
+  let before: number[] = [];
+  let above = Array.from({ length: b.length + 1 }, (_, i) => i);
   for (let i = 1; i <= a.length; i++) {
     const row = [i];
+    let least = i;
     for (let j = 1; j <= b.length; j++) {
-      const change = rows[i - 1]![j - 1]! + (a[i - 1] === b[j - 1] ? 0 : 1);
-      let least = Math.min(change, rows[i - 1]![j]! + 1, row[j - 1]! + 1);
+      const change = above[j - 1]! + (a[i - 1] === b[j - 1] ? 0 : 1);
+      let edits = Math.min(change, above[j]! + 1, row[j - 1]! + 1);
       if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1])
-        least = Math.min(least, rows[i - 2]![j - 2]! + 1);
-      row.push(least);
+        edits = Math.min(edits, before[j - 2]! + 1);
+      row.push(edits);
+      least = Math.min(least, edits);
     }
-    rows.push(row);
+    // No later row can have less, except by a swap with the row before.
+    if (least >= limit && Math.min(...above) >= limit) return limit;
+    before = above;
+    above = row;
   }
-  return rows[a.length]![b.length]!;
+  return Math.min(above[b.length]!, limit);
 }

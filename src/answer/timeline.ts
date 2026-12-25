@@ -71,6 +71,14 @@ export class Timeline {
     return this.inOrder(found).map(([, { slot }]) => slot.origin);
   }
 
+  /** The names of its properties in any order, which needs no list of them. */
+  namesAt(moment: number): Iterable<string> {
+    const segment = this.segmentAt(moment);
+    if (segment < 0 || this.missesChange(this.descriptions[segment]!)) return [];
+    this.moveTo(moment);
+    return this.named.keys();
+  }
+
   /** One of its named properties. */
   propertyAt(name: string, moment: number): Slot | undefined {
     const segment = this.segmentAt(moment);

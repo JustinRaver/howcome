@@ -125,6 +125,11 @@ export class Objects {
     return this.timelineOf(objectId).propertyAt(name, moment);
   }
 
+  /** Names of its properties in any order. */
+  namesAt(objectId: number, moment: number): Iterable<string> {
+    return this.timelineOf(objectId).namesAt(moment);
+  }
+
   /** Origins of its properties that hold a fixed value of the source. */
   fixedAt(objectId: number, moment: number): number[] {
     return this.timelineOf(objectId).fixedAt(moment);

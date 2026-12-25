@@ -4,7 +4,7 @@ import { EventKind, ObjectKind, Tag } from '../trace/kinds.js';
 import type { EncodedValue } from '../trace/read.js';
 import { engineOffset, type EngineReasons } from './engine.js';
 import { difference, type Focus, partsOf } from './focus.js';
-import { nearest } from './format.js';
+import { hasNear } from './format.js';
 import type { Edge, Graph } from './graph.js';
 import type { Notes } from './notes.js';
 import { Queue } from './queue.js';
@@ -324,9 +324,9 @@ export class Explainer {
     const { trace, objects } = this.graph;
     if (trace.kind(id) === EventKind.Read) return trace.a(id);
     const keyOrigin = trace.list(trace.c(id), 2);
-    const state = objects.stateAt(this.notes.objectOf(id), id);
-    if (state.kind === ObjectKind.Array) return keyOrigin;
-    return nearest(this.notes.keyOf(id), state.named.keys()) ? keyOrigin : 0;
+    const object = this.notes.objectOf(id);
+    if (objects.kindOf(object) === ObjectKind.Array) return keyOrigin;
+    return hasNear(this.notes.keyOf(id), objects.namesAt(object, id)) ? keyOrigin : 0;
   }
 
   private find(id: number, matches: (value: EncodedValue) => boolean): number {
