@@ -34,8 +34,10 @@ export interface Edge {
   focus?: Focus;
   /** For a decision that skipped a change: what would have changed. Undefined when that is not certain. */
   skips?: string;
-  /** Next to an operand with a focus: this one gave another part of the text. */
+  /** Next to an edge that explains the difference: this one probably has nothing to do with it. */
   isElsewhere?: boolean;
+  /** It decided what the question is about, such as whether an element is in a list. */
+  isDecisive?: boolean;
 }
 /**
  * What matters about an event: its whole value, only which object it is and how that is arranged (`object`), or
@@ -91,6 +93,22 @@ export class Graph {
     const at = this.trace.c(id);
     const count = this.trace.list(at, 2);
     return Array.from({ length: count }, (_, i) => this.trace.list(at, 3 + i));
+  }
+
+  /**
+   * Name of the builtin that was called: `Array.from`, or `filter` for a method of an array, a Set or a Map. Null for
+   * all others.
+   */
+  builtin(call: number): string | null {
+    const { trace } = this;
+    if (!trace.has(call) || trace.kind(call) !== EventKind.NativeCall) return null;
+    const flags = trace.list(trace.c(call), 0);
+    if ((flags & CallFlag.Builtin) === 0) return null;
+    let callee = (trace.extra(call).t ?? '').replace(/\s+/g, '');
+    if (flags & CallFlag.Unwrapped) callee = callee.replace(/\??\.(call|apply)$/, '');
+    if (/^(Array\.from|Object\.(keys|values|entries)|Set|Map)$/.test(callee)) return callee;
+    const receiver = this.objects.kindOf(this.objectId(this.receiver(call)));
+    return LISTS.has(receiver) ? (/\.(\w+)$/.exec(callee)?.[1] ?? null) : null;
   }
 
   /** Position of the element that a callback of an array method got; null when it is not known. */
@@ -544,6 +562,7 @@ export class Graph {
   }
 }
 
+const LISTS = new Set<ObjectKind>([ObjectKind.Array, ObjectKind.Set, ObjectKind.Map]);
 const HIDES_STATE = new Set<ObjectKind>([
   ObjectKind.Date,
   ObjectKind.RegExp,

@@ -332,20 +332,76 @@ export class Omissions {
     return holders;
   }
 
-  /** Decisions that kept something from being added to or removed from an object. */
-  ofContents(object: number, moment: number): Omission[] {
+  /**
+   * Decisions that kept something from being added to or removed from an object, as it was at `moment`. Only those
+   * between `since` and `until`, when these are given.
+   */
+  ofContents(object: number, moment: number, since = 0, until = moment): Omission[] {
     const { byHolder } = this.branchIndex();
     const found = new Map<number, Omission>();
     const holders = this.holders(object);
-    const start = this.firstUse.get(object) ?? moment;
+    const start = Math.max(this.firstUse.get(object) ?? moment, since);
     for (const holder of holders) {
       const changesIt = (part: Node, of: SourceFile): Verdict =>
         of.changes(part).contents.has(holder) ? this.changesMember(part, of, null, object, moment) : 'no';
       const name = typeof holder === 'string' ? holder : holder.name;
-      for (const edge of this.skipped(byHolder.get(holder), start, moment, changesIt, name))
+      for (const edge of this.skipped(byHolder.get(holder), start, until, changesIt, name))
         if (!found.get(edge.to)?.skips) found.set(edge.to, edge);
     }
     return [...found.values()];
+  }
+
+  /** The decisions that ended the loops around an event early, before a moment. */
+  endsOfLoops(inside: number, moment: number): Omission[] {
+    const { trace } = this.graph;
+    const found: Omission[] = [];
+    let last = 0;
+    for (let at = trace.decision(inside); trace.has(at); at = trace.decision(at)) {
+      const site = trace.siteId(at);
+      if (ENTERS.has(trace.kind(at))) break;
+      const loop = this.graph.node(at);
+      // Every round of some loops runs under the round before.
+      if (site === last || !loop || !LOOPS.test(loop.type)) continue;
+      last = site;
+      const jump = this.jumpOutOf(loop, this.lastRound(at, moment), moment);
+      if (jump) found.push({ to: jump, kind: 'omission', mode: 'run' });
+    }
+    return found;
+  }
+
+  /** The last round of a loop that has begun before a moment; 0 when the loop came to its end before. */
+  private lastRound(round: number, moment: number): number {
+    const { trace } = this.graph;
+    const events = this.graph.eventsAt(trace.siteId(round));
+    const isChain = trace.kind(round) === EventKind.Branch;
+    const end = Math.min(this.graph.endOfCall(round), moment);
+    let last = round;
+    for (let i = lastBefore(events, round + 1) + 1; i < events.length && events[i]! <= moment; i++) {
+      const id = events[i]!;
+      const isSame = isChain
+        ? id <= end
+        : trace.decision(id) === trace.decision(round) && trace.a(id) === trace.a(round) && trace.c(id) !== 0;
+      if (!isSame) break;
+      if (!this.graph.isTrue(id)) return 0;
+      last = id;
+    }
+    return last;
+  }
+
+  /** The condition in the last round of a loop that led to a jump out of it; 0 when there was none. */
+  private jumpOutOf(loop: Node, round: number, moment: number): number {
+    if (round === 0) return 0;
+    const { trace } = this.graph;
+    const file = trace.fileOfSite(trace.siteId(round))!;
+    const source = this.graph.source(file);
+    for (let id = Math.min(this.graph.endOfCall(round), moment); id > round; id--) {
+      if (trace.kind(id) !== EventKind.Branch || trace.fileOfSite(trace.siteId(id)) !== file) continue;
+      const node = this.graph.node(id);
+      if (node?.type !== 'IfStatement' || node.start < loop.start || node.end > loop.end) continue;
+      const arm = this.graph.isTrue(id) ? node.consequent : node.alternate;
+      if (arm && source.jumpsOut(arm, loop)) return id;
+    }
+    return 0;
   }
 
   private skipped(

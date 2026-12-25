@@ -576,6 +576,60 @@ export function sentences(seed) {
     },
   };
 
+  /** Comparisons of two lists that come from the same elements in different ways. */
+  const comparison = () => {
+    const isObjects = chance(0.3);
+    const element = () => (isObjects ? `{ n: ${int(6)}, s: ${text()} }` : pick([String(int(9)), text()]));
+    const from = fresh('l');
+    line(`const ${from} = [${Array.from({ length: 2 + int(6) }, element).join(', ')}];`);
+    const part = isObjects ? '.n' : '';
+    const test = (x) =>
+      pick([`${x}${part} > ${int(6)}`, `${x}${part} !== ${int(6)}`, `${x}${part} < ${2 + int(7)}`]);
+    const compare = () => {
+      const [x, y] = chance(0.5) ? ['p', 'q'] : ['q', 'p'];
+      return `(p, q) => ${x}${part} ${pick(['>', '>', '>', '<', '-'])} ${y}${part}`;
+    };
+    const steps = [
+      () => `.filter((x) => ${test('x')})`,
+      () => `.filter((x) => ${test('x')})`,
+      () => `.toSorted(${compare()})`,
+      () => `.toSorted(${compare()})`,
+      () => `.slice(${int(3)}${chance(0.5) ? `, ${pick([-1, 3, 4])}` : ''})`,
+      () => `.concat(${pick([from, element(), `[${element()}, ${element()}]`])})`,
+      () => pick(['.toReversed()', '.flat()', '.map((x) => x)', `.toSpliced(${int(3)}, 1)`]),
+      () => `.flatMap((x) => ${test('x')} ? [x] : [])`,
+    ];
+    const way = () => {
+      const name = fresh('l');
+      const chain = Array.from({ length: 1 + int(2) }, () => pick(steps)()).join('');
+      const kind = int(5);
+      if (kind === 0) {
+        line(`const ${name} = [];`);
+        line(
+          `for (const x of ${from}) { if (${test('x')}) ${name}.${pick(['push', 'push', 'unshift'])}(x); }`,
+        );
+      } else if (kind === 1) {
+        line(`const ${name} = [...${from}];`);
+        line(
+          `${name}.${pick([`sort(${compare()})`, `sort(${compare()})`, `splice(${int(4)}, 1)`, 'pop()', 'shift()', 'reverse()'])};`,
+        );
+      } else line(`const ${name} = ${kind === 2 ? 'Array.from' : ''}(${from}${chain});`);
+      return name;
+    };
+    const [first, second] = [way(), chance(0.3) ? from : way()];
+    const [open, close] = pick([
+      ['', ''],
+      ['', ''],
+      ['', ''],
+      ['new Set(', ')'],
+      ['{ a: [1], b: ', ' }'],
+      ['[0, ', ']'],
+    ]);
+    line(
+      `try { assert.${pick(['deepEqual', 'deepStrictEqual'])}(${open}${first}${close}, ${open}${second}${close}); } catch {}`,
+    );
+  };
+
   for (const first of [make.object, make.nested, make.list, make.number, make.map]) first();
   const groups = [make, properties, properties, change, outside, outside, calls, calls, flow, flow, waiting];
   for (let i = 0; i < 22; i++) pick(Object.values(pick(groups)))();
@@ -591,5 +645,8 @@ export function sentences(seed) {
   define('any', `${date}.${pick(local)}`);
   line(`${pick(['function*', 'async function*'])} steps() { yield 1; }`);
   define('any', pick(['steps()', '[1].values()', `[steps(), ${int(3)}]`, 'new Set([2]).values()']));
+  random = randomFrom(seed ^ 0x3c6ef372);
+  line(`const assert = require('node:assert');`);
+  for (let i = 0; i < 4; i++) comparison();
   return lines.join('\n');
 }

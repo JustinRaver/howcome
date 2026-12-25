@@ -122,6 +122,12 @@ export class SourceFile {
     return false;
   }
 
+  /** Whether some code can jump out of `outer`, which is around it. */
+  jumpsOut(node: Node, outer: { start: number; end: number }): boolean {
+    for (const jump of jumpsIn(node)) if (this.leaves(jump, outer)) return true;
+    return false;
+  }
+
   parent(node: Node): Node | undefined {
     return this.parents.get(node);
   }

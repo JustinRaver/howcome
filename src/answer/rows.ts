@@ -46,6 +46,7 @@ interface Note extends Omit<Stated, 'note'> {
 const MOST_NOTES = 3;
 /** Lost updates are searched for the first causes of a line only, because a line can have thousands. */
 const MOST_COMPARED = 20;
+const CALLS = new Set<EventKind>([EventKind.Call, EventKind.NativeCall]);
 const NOTHING: Fact = { kind: 'nothing' };
 
 export class RowBuilder {
@@ -171,11 +172,18 @@ export class RowBuilder {
       const { id } = cause;
       const stale = i < MOST_COMPARED ? this.staleFact(id) : null;
       if (stale) tell(cause, stale);
+      const difference = this.explainer.differences.fact(id);
+      if (difference) tell(cause, difference);
       if (i < MOST_COMPARED) for (const fact of this.overlooked.facts(cause, moment)) tell(cause, fact);
       // `reject(error)` is told as the end of the promise; what the call itself returned does not matter.
       if (rejecting.has(id)) continue;
       if (this.isWrittenTo(id, here)) continue;
-      if (cause.isAdded || this.isRedundant(id, here) || this.tellsMessage(id, causes)) continue;
+      if (
+        cause.isAdded ||
+        (!this.decisionOf(cause) && this.isRedundant(id, here)) ||
+        this.tellsMessage(id, causes)
+      )
+        continue;
       // A call that is on the line for its value and as the caller of another line is told once.
       if (
         cause.edge?.mode === 'run' &&
@@ -302,6 +310,8 @@ export class RowBuilder {
     const { id, edge, parent } = cause;
     const { declaration } = this.engineReasons.of(parent?.id ?? 0);
     if (declaration?.site === id) return declaration.fact;
+    const decision = this.decisionOf(cause);
+    if (decision) return decision;
     const root = this.rootFact(cause);
     if (id < 0 || edge?.mode !== 'run') return root ?? this.notes.fact(id);
     if (this.graph.trace.kind(id) === EventKind.Call) return this.notes.startFact(id);
@@ -312,6 +322,13 @@ export class RowBuilder {
       return { kind: 'skipped', decision: fact, what: skips ?? null, isAgain: false };
     const isAgain = this.rounds.changed(id, skips, parent?.id ?? 0);
     return { kind: 'skipped', decision: fact, what: isAgain === null ? null : skips, isAgain: !!isAgain };
+  }
+
+  /** For the call of a condition or a comparison that has decided which elements a list has, or their order. */
+  private decisionOf({ id, edge }: Cause): Fact | null {
+    return id > 0 && edge?.kind === 'content' && edge.mode === 'value' && CALLS.has(this.graph.trace.kind(id))
+      ? this.notes.decisionFact(id)
+      : null;
   }
 
   /** For an exception, the first row names the value that broke the operation. */
