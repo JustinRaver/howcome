@@ -85,7 +85,15 @@ The transitive closure of these edges is the _full slice_. It is large, so an an
 
 Names play a part in two places, and only to choose among recorded events: an unrecorded function counts as a comparison
 when it is called something like `equal`, `same` or `is`, and a skipped method call counts as a change of its object when
-it is called `push`, `add`, `set` and so on.
+it is called `push`, `add`, `set` and so on. Only for arrays, maps and sets, whose methods are known, does the answer
+also state that the object was not changed.
+
+**Sentences.** The text next to a step is made in two stages: `src/answer/notes.ts` collects a _fact_, a kind with its
+values, and `src/answer/facts.ts` turns it into words. This is what makes the sentences testable.
+`bench/truth/sentences` generates programs with builtins, unrecorded packages, rejected promises, missing properties,
+callbacks and skipped conditions. One copy runs under howcome. The other is rewritten by a small separate instrumenter
+that shares no code with the recorder and notes what happened at each place. Then every fact is compared with these
+notes. A second mode keeps so few events that the old ones are dropped.
 
 `howcome why '#123'` continues from any step. The prices were tuned with the fault
 benchmark on seed 1, and gaps in the data flow were found with seeds 1 and 2; the numbers in the README are from seed 3.
@@ -127,9 +135,18 @@ What an answer can miss:
 Where a program can notice the recorder:
 
 - It runs slower, so tests that measure time can fail.
-- Calls use more of the stack: a simple recursion gets about 3,900 levels deep instead of 10,300. A program that
-  recurses deeper than that fails with "Maximum call stack size exceeded" only when it is recorded. howcome cannot raise
-  the limit, because Node does not take `--stack-size` from `NODE_OPTIONS`; `howcome node --stack-size=3000 app.js` does.
+- Calls use more of the stack: a simple recursion gets about 3,000 levels deep instead of 10,000. Through the callback of
+  `map` it is 700 instead of 2,600, because the recorder is around the builtin and around each call of the callback. A
+  program that recurses deeper than that fails with "Maximum call stack size exceeded" only when it is recorded, and the
+  answer then says so. howcome cannot raise the limit, because Node does not take `--stack-size` from `NODE_OPTIONS`;
+  `howcome node --stack-size=3900 app.js` does, and gives the same depths as Node without howcome.
+- `process.env` has `NODE_OPTIONS` and `HOWCOME_SETTINGS`, so that child processes are recorded as well.
+- There are listeners for `SIGINT`, `SIGTERM` and `uncaughtExceptionMonitor`, `process.sourceMapsEnabled` is true, and
+  `require.cache` has two more entries.
+- Frames of stack traces can have other names: `B.get g` for `get g`, `B.#p` for `#p`, and `Timeout.<anonymous>` for
+  `Timeout._onTimeout`. In code from `new Function` they name a file of howcome.
+- An `import` of a name that a CommonJS file does not have fails with the shorter message of the engine, without the
+  advice that Node adds.
 - `Error.stackTraceLimit` starts at 60 instead of 10, because frames of the recorder are removed from stack traces
   afterwards. Programs that read `CallSite` objects themselves see the frames.
 - Places in stack traces have the right file. The column can be another one inside the same expression. The line is right
