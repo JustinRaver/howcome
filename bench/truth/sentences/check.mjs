@@ -10,10 +10,11 @@ import { Run } from '../../../dist/answer/run.js';
 import { lastRun, readRecording } from '../../../dist/trace/folder.js';
 import { EventKind, ThrowWay } from '../../../dist/trace/kinds.js';
 import { CAUSE, OTHER, sentences } from './generate.mjs';
-import { instrument } from './instrument.mjs';
+import { instrument, skippedPlaces } from './instrument.mjs';
 
 const CLI = fileURLToPath(new URL('../../../dist/cli/main.js', import.meta.url));
-const WATCH = fileURLToPath(new URL('./watch.cjs', import.meta.url));
+const PLAIN = fileURLToPath(new URL('./plain.cjs', import.meta.url));
+const TURN = fileURLToPath(new URL('./turn.cjs', import.meta.url));
 
 /** Numbers of the notes of the plain run that belong to each kind of event. */
 const PLACES = {
@@ -41,26 +42,50 @@ const PLACES = {
 /** The events that store a value in a variable. */
 const STORES = new Set([EventKind.Assign, EventKind.Operation]);
 const isCall = (kind) => kind === EventKind.Call || kind === EventKind.NativeCall;
+const isParameter = (kind) => kind === EventKind.Param || kind === EventKind.ForeignParam;
 
 /** Finds the note of the plain run for an event: the n-th at a place, counted from the last one. */
 class Matcher {
   indexes = new Map();
+  noted = new Map();
   constructor(investigation, file, records, lines) {
     Object.assign(this, { investigation, file, records, lines, trace: investigation.trace });
   }
 
-  recordOf(id, places = PLACES[this.trace.kind(id)] ?? []) {
+  /** Whether `++` or `--` had to make a number of its operand first, which is an event of its own. */
+  isConversion(id) {
+    return this.trace.kind(id) === EventKind.Operation && this.trace.c(id) === 1;
+  }
+
+  recordOf(id, places = this.isConversion(id) ? ['converted'] : (PLACES[this.trace.kind(id)] ?? [])) {
     const { trace } = this;
     const [, start, end] = trace.site(trace.siteId(id));
     const kind = trace.kind(id);
     for (const what of places) {
-      const all = this.records.at[`${start}:${end} ${what}`];
+      const all = this.notesAt(`${start}:${end} ${what}`);
       if (!all) continue;
       const position = this.positionOf(id, kind);
       const record = position === null ? undefined : all.at(position);
-      return record && { ...record, count: record.count ?? all.length };
+      const at = { place: `${start}:${end}`, time: all.length + position };
+      return record && { ...record, count: record.count ?? all.length, at };
     }
     return undefined;
+  }
+
+  notesAt(place) {
+    let notes = this.noted.get(place);
+    if (notes === undefined) {
+      notes = this.records.at[place]?.filter(({ isQuiet }) => !isQuiet);
+      this.noted.set(place, notes?.length ? notes : null);
+    }
+    return notes;
+  }
+
+  textOf(id) {
+    const { trace } = this;
+    const siteId = trace.siteId(id);
+    const file = trace.fileOfSite(siteId);
+    return file ? file.source.slice(...trace.site(siteId).slice(1, 3)) : '';
   }
 
   /** The record of the callback that a builtin called at this event. */
@@ -75,14 +100,17 @@ class Matcher {
     const { trace } = this;
     const { graph } = this.investigation;
     const site = trace.siteId(id);
-    const name = `${site} ${isCall(kind) ? 'call' : kind}`;
+    const isConversion = this.isConversion(id);
+    const what = isCall(kind) ? 'call' : isParameter(kind) ? 'parameter' : isConversion ? 'converted' : kind;
+    const name = `${site} ${what}`;
     let index = this.indexes.get(name);
     if (!index) {
-      const same = graph
-        .eventsAt(site)
-        .filter((one) =>
-          isCall(kind) ? isCall(trace.kind(one)) && !graph.isCallback(one) : trace.kind(one) === kind,
-        );
+      const isSame = (one) => {
+        if (isCall(kind)) return isCall(trace.kind(one)) && !graph.isCallback(one);
+        if (isParameter(kind)) return isParameter(trace.kind(one));
+        return trace.kind(one) === kind && this.isConversion(one) === isConversion;
+      };
+      const same = graph.eventsAt(site).filter(isSame);
       index = new Map(same.map((one, i) => [one, i - same.length]));
       this.indexes.set(name, index);
     }
@@ -147,7 +175,7 @@ function claims(fact, id, matcher, stated) {
     case 'headline': {
       if (!isThere || !('value' in record)) return null;
       // A name can have more values on its line than this place gave.
-      const isName = /^[\w.]+ (is|returns)$/.test(fact.text);
+      const isName = /^[\w.]+(\[[\w().]+\])? (is|returns)$/.test(fact.text);
       return [
         [fact.value, record.value],
         [
@@ -189,6 +217,7 @@ function claims(fact, id, matcher, stated) {
         [fact.hasThrown || fact.value, fact.hasThrown || record.value],
       ];
     case 'update':
+    case 'converted':
       return isThere
         ? [
             [fact.from, record.a],
@@ -267,18 +296,35 @@ function claims(fact, id, matcher, stated) {
           matcher.recordOf(id, ['store'])?.stale,
         ],
       ];
+    case 'entry': {
+      const { entry } = callFor(trace.decision(id)) ?? {};
+      return entry
+        ? [
+            [fact.key, entry.key],
+            [fact.value, entry.value],
+          ]
+        : null;
+    }
     case 'replaced': {
       const store = matcher.recordOf(id, ['store']);
       if (store) return [[`${fact.value} from ${fact.place}`, store.replaced]];
+      const changed = kind === EventKind.EntryWrite ? callFor(trace.decision(id))?.entry : record;
+      if (changed?.replaced !== undefined) {
+        const { value, place } = changed.replaced ?? {};
+        const { line } = place ? trace.placeAt(matcher.file, parseInt(place)) : {};
+        return place ? [[`${fact.value} from ${fact.place}`, `${value} from line ${line}`]] : null;
+      }
       const code = matcher.lines[lineIn(fact.place) - 1];
       return [[fact.value, /this\.size = (\d+);/.exec(code)?.[1]]];
     }
     case 'same object': {
-      const reads = Object.entries(matcher.records.at).flatMap(([place, all]) =>
-        place.endsWith(' get') ? all : [],
+      const named = Object.entries(matcher.records.at).flatMap(([place, all]) =>
+        / [gs]et$/.test(place) ? all : [],
       );
+      // An answer writes `list["a"]` for `list[key]`.
+      const withKey = ({ text, key }) => text.replace(/\[[^\]]*\]$/, `[${JSON.stringify(key)}]`);
       const ofText = (text) =>
-        reads.filter((read) => read.text.replaceAll("'", '"') === text && read.id !== 0);
+        named.filter((one) => one.id !== 0 && [one.text.replaceAll("'", '"'), withKey(one)].includes(text));
       const isTrue = ofText(fact.name).some((one) =>
         ofText(fact.other).some(
           (other) => one.id === other.id && (one.object !== other.object || one.key !== other.key),
@@ -430,29 +476,66 @@ function claims(fact, id, matcher, stated) {
     case 'skipped': {
       const isComparison = kind === EventKind.Branch && /^(binary|unary)$/.test(fact.decision.kind);
       const own = claims(fact.decision, isComparison ? trace.a(id) : id, matcher, stated) ?? [];
-      if (fact.what === null) return own;
-      const isOwn = kind === EventKind.Branch || kind === EventKind.ItemsEnd;
-      const branch = isOwn ? record : matcher.recordOf(trace.b(id));
-      const parent = matcher.trace.has(stated.parent) ? matcher.recordOf(stated.parent) : undefined;
-      // A comparison of lists also depends on those that they were made of.
-      const isAbout = (object) =>
-        !!parent.compared || [parent.id, parent.object, ...(parent.objects ?? [])].includes(object);
-      if (branch?.made && parent) {
-        const isChanged = branch.made.some(({ name, object, contents }) =>
-          contents ? isAbout(contents) : name === fact.what && (!object || object === parent.object),
-        );
-        return [...own, [fact.isAgain ? 'again' : 'here', isChanged ? 'again' : 'here']];
+      const goal = fact.what === null ? null : goalOf(fact.what, stated, matcher);
+      if (record?.made && goal) {
+        const isChanged = record.made.some((change) => isGoal(change, goal));
+        own.push([fact.isAgain ? 'again' : 'here', isChanged ? 'again' : 'here']);
       }
-      if (!branch?.missed || !parent) return own.length ? own : null;
-      const isTrue = branch.missed.some(
-        ({ name, object, contents }) =>
-          name === fact.what && (object ? object === parent.object : !contents || isAbout(contents)),
-      );
-      return [...own, [isTrue ? 'skipped' : `${fact.what} was not changed`, 'skipped']];
+      return own.length || fact.what === null ? own : null;
     }
     default:
       return null;
   }
+}
+
+/**
+ * What "so x was not changed" can be about, for the event that needs x: the number of the variable that it has read
+ * after the decision, and the numbers of the objects. Null when that is not known.
+ */
+function goalOf(name, { event, parent }, matcher) {
+  const { trace, records } = matcher;
+  if (!trace.has(parent)) return null;
+  const record = matcher.recordOf(parent);
+  if (!record) return null;
+  // The value of a parameter was read by the code with the call.
+  const reader = trace.kind(parent) === EventKind.Param ? matcher.recordOf(trace.b(parent)) : record;
+  const decision = matcher.recordOf(event);
+  const usesBefore = ({ time }) => records.uses.filter((one) => one.name === name && one.time < time);
+  const lastUse = (at) => usesBefore(at).filter(({ frame }) => frame === at.frame);
+  // Values that were found in an object depend on the variable as it was when the object got them.
+  const isOwn = new RegExp(`(?<![\\w$]|(?<!\\.\\.)\\.)${name}(?![\\w$:])`).test(matcher.textOf(parent));
+  const isSimple = !record.object && !record.objects?.length;
+  const literal = records.made[record.object];
+  const uses = !reader
+    ? []
+    : isOwn && isSimple
+      ? lastUse(reader).slice(-1)
+      : literal?.keys.includes(record.key) && !isOwn
+        ? lastUse(literal).slice(-1)
+        : usesBefore(reader);
+  // A comparison of lists also depends on those that they were made of.
+  const isAny = !!record.compared;
+  return {
+    name,
+    /** The names that the code around the decision has for something do not count. */
+    frame: decision?.frame ?? 0,
+    slots: reader ? uses.filter(({ time }) => time > decision?.time).map(({ slot }) => slot) : null,
+    objects: isAny ? null : [record.object],
+    contents: isAny ? null : [record.id, record.object, ...(record.objects ?? [])],
+  };
+}
+
+/** `turn.cjs` has the same rule. */
+function isGoal({ name, slot, object, contents, names }, goal) {
+  if (contents) {
+    const isNamed =
+      [null, goal.name].includes(name) ||
+      names.some((one) => one.name === goal.name && one.frame >= goal.frame);
+    return isNamed && (goal.contents === null || goal.contents.includes(contents));
+  }
+  if (name !== goal.name) return false;
+  if (object) return goal.objects === null || goal.objects.includes(object);
+  return goal.slots === null || goal.slots.includes(slot);
 }
 
 /** `compared`: how often the elements of both lists are in them. */
@@ -588,6 +671,7 @@ export function checkSentences(folder, seeds, events = null) {
   const start = programs
     .map(
       ({ name }) =>
+        `delete require.cache[require.resolve('other')];\n` +
         `try { require('./${name}'); } catch (error) { console.log('${name}', error.message); }\n`,
     )
     .join('');
@@ -606,7 +690,7 @@ export function checkSentences(folder, seeds, events = null) {
     if (status !== 0) throw new Error(`the ${part} programs ended with ${status}: ${stderr}`);
     return stdout;
   };
-  const plain = run('plain', '--require', WATCH, 'main.js');
+  const plain = run('plain', '--require', PLAIN, 'main.js');
   const limit = events ? ['--events', String(events)] : [];
   const recorded = run('recorded', CLI, '--quiet', ...limit, 'node', 'main.js');
   if (plain !== recorded) throw new Error(`the programs behave differently:\n${plain}\n${recorded}`);
@@ -619,14 +703,43 @@ export function checkSentences(folder, seeds, events = null) {
     /** Steps with the one that led to them, and assignments to what several calls change. */
     steps: 0,
     updates: 0,
+    /** Decisions that were turned round, by what that showed. */
+    turned: { right: 0, open: 0 },
     wrong: [],
     hasDropped: investigation.trace.first > 1,
   };
   // Every program deals with all of its errors.
   for (const failure of investigation.trace.header.failures)
     found.wrong.push({ seed: seeds.join(), note: 'a failure', said: failure.message, truth: 'no failure' });
-  for (const program of programs) checkProgram(investigation, program, reports[program.name], found);
+  const turns = programs.flatMap((program) =>
+    checkProgram(investigation, program, reports[program.name], found),
+  );
+  checkTurns(folder, run, programs, turns, found);
   return found;
+}
+
+/** Runs the programs again with single decisions turned round: the skipped code has to change what was named. */
+function checkTurns(folder, run, programs, turns, found) {
+  const decisions = Object.fromEntries(programs.map(({ name }) => [name, new Map()]));
+  for (const { program, decision, goal, claim } of turns) {
+    const known = decisions[program.name];
+    const key = `${decision.place} ${decision.time}`;
+    if (!known.has(key)) known.set(key, { ...decision, goals: [], claims: [] });
+    known.get(key).goals.push(goal);
+    known.get(key).claims.push(claim);
+  }
+  const lists = Object.fromEntries(Object.entries(decisions).map(([name, all]) => [name, [...all.values()]]));
+  writeFileSync(join(folder, 'plain', 'turns.json'), JSON.stringify(lists));
+  run('plain', TURN);
+  const turned = JSON.parse(readFileSync(join(folder, 'plain', 'turned.json'), 'utf8'));
+  for (const [name, all] of Object.entries(lists))
+    all.forEach(({ claims }, i) =>
+      claims.forEach((claim, k) => {
+        const isChanged = turned[name][i][k];
+        if (isChanged === false) found.wrong.push({ ...claim, truth: 'the skipped code does not change it' });
+        else found.turned[isChanged ? 'right' : 'open']++;
+      }),
+    );
 }
 
 /** Every step names an earlier one as the step that led to it. */
@@ -636,6 +749,47 @@ function checkSteps({ steps }, seed, line, found) {
     if (from !== null && !(from >= 0 && from < i))
       found.wrong.push({ seed, line, code: '', note: 'the step before', said: from, truth: `below ${i}` });
   });
+}
+
+/** Notes without a mark are about one run of their line: no name has two values in them, and they are of one callback. */
+function checkRuns({ trace, investigation }, rows, stated, seed, lines, found) {
+  const { graph } = investigation;
+  const callbackOf = (id) => {
+    if (!trace.has(id)) return 0;
+    const call = trace.kind(id) === EventKind.Param ? trace.b(id) : id;
+    return trace.has(call) && isCall(trace.kind(call)) && graph.isCallback(call) ? call : 0;
+  };
+  let next = 0;
+  for (const row of rows) {
+    const facts = stated.slice(next, (next += row.notes.length));
+    const end = row.notes.findIndex((note) => /^(earlier|later): /.test(note));
+    const own = facts
+      .slice(0, end < 0 ? undefined : end)
+      .filter(({ fact }) => fact.kind !== 'item' && fact.kind !== 'later');
+    found.sentences['one run'] = (found.sentences['one run'] ?? 0) + 1;
+    const values = new Map();
+    const callbacks = new Set();
+    let truth = '';
+    for (const { event, note } of own) {
+      const [, name, value] = /^([\w$]+) is ("(?:[^"\\]|\\.)*"|[^\s:,]+)/.exec(note) ?? [];
+      if (name === undefined) continue;
+      if (values.has(name) && values.get(name) !== value) truth = `${name} is ${values.get(name)}`;
+      values.set(name, value);
+      callbacks.add(callbackOf(event));
+    }
+    callbacks.delete(0);
+    const siblings = Map.groupBy(callbacks, (call) => trace.decision(call));
+    if ([...siblings.values()].some((calls) => calls.length > 1)) truth ||= 'one run of the callback';
+    if (truth)
+      found.wrong.push({
+        seed,
+        line: row.line,
+        code: lines[row.line - 1],
+        note: row.notes.join('; '),
+        said: 'two runs of the line',
+        truth,
+      });
+  }
 }
 
 /** Every lost update has to be told, too. */
@@ -701,7 +855,7 @@ function checkCalls({ trace, investigation, file, records }, seed, source, found
     if (outcome !== 'returned') continue;
     const said = investigation.at(file, { path: file.path, line, column: null }, null).summary;
     // What a callback on the line stores is a subject of its own.
-    if (/=>/.test(code) && /^[\w.]+(\[\w+\])? is /.test(said)) continue;
+    if (/=>|\bfunction\b/.test(code) && /^[\w.]+(\[[\w().]+\])? is /.test(said)) continue;
     const times = calls.length > 1 ? ` (the last of ${calls.length} values)` : '';
     const isPrint = /^console\./.test(code.trim());
     found.sentences['headline of a call'] = (found.sentences['headline of a call'] ?? 0) + 1;
@@ -759,6 +913,25 @@ function checkProgram(investigation, { seed, name, source }, records, found) {
   const lines = source.split('\n');
   const matcher = new Matcher(investigation, file, records, lines);
   const seen = new Set();
+  const places = skippedPlaces(source);
+  const turns = [];
+  const turn = ({ event: id, fact, note, parent }) => {
+    const record = matcher.recordOf(id);
+    const goal = goalOf(fact.what, { event: id, parent }, matcher);
+    const { [record?.way ? 'whenTrue' : 'whenFalse']: skipped, test } = places[record?.at.place] ?? {};
+    if (!goal || !skipped) return;
+    // `if (user) names.push(user.name)`: for the other way, the condition needs another value, too.
+    const text = test && source.slice(...test);
+    const isUsed = /^(undefined|null)$/.test(record.value) && /[a-z]\w*$/i.test(text ?? '');
+    const usesTest = isUsed && skipped.some((place) => source.slice(...place).includes(text));
+    const { line } = trace.placeAt(file, trace.site(trace.siteId(id))[1]);
+    turns.push({
+      program: { name },
+      decision: { ...record.at, isTrue: record.way, skipped, usesTest },
+      goal,
+      claim: { seed, line, code: lines[line - 1], note, said: fact.what },
+    });
+  };
   const check = (stated) => {
     const { event: id, fact, note, parent } = stated;
     if (!note || trace.fileOfSite(trace.siteId(id)) !== file || seen.has(`${id} ${parent} ${note}`)) return;
@@ -766,6 +939,7 @@ function checkProgram(investigation, { seed, name, source }, records, found) {
     const list =
       engineClaims(fact, id, matcher, lines) ??
       (id > 0 || fact.kind === 'shadowed' ? claims(fact, id, matcher, stated) : null);
+    if (fact.kind === 'skipped' && fact.what !== null) turn(stated);
     const count = list === null ? found.unchecked : found.sentences;
     count[fact.kind] = (count[fact.kind] ?? 0) + 1;
     if (list === null) found.samples.push(`${fact.kind}: ${note} | ${id} ${trace.kind(id)}`);
@@ -799,6 +973,19 @@ function checkProgram(investigation, { seed, name, source }, records, found) {
   checkRaces(matcher, seed, source, found);
   checkCauses(matcher, ids, seed, lines, found);
   notes.onFact = check;
+  const { rows: rowsOf } = rows;
+  rows.rows = (...asked) => {
+    const stated = [];
+    const { onFact } = notes;
+    notes.onFact = (one) => {
+      stated.push(one);
+      onFact(one);
+    };
+    const list = rowsOf.apply(rows, asked);
+    notes.onFact = onFact;
+    checkRuns(matcher, list, stated, seed, lines, found);
+    return list;
+  };
   checkUpdates(matcher, ids, seed, source, found);
   checkCalls(matcher, seed, source, found);
   for (const id of ids) if (trace.kind(id) === EventKind.Throw) rows.rows([id], 16);
@@ -816,4 +1003,6 @@ function checkProgram(investigation, { seed, name, source }, records, found) {
       }
   });
   notes.onFact = null;
+  delete rows.rows;
+  return turns;
 }

@@ -1,0 +1,103 @@
+# Repeats all measurements of the README on GitHub's machines, with programs that nobody has seen before.
+name: Evidence
+on:
+  workflow_dispatch:
+    inputs:
+      first-seed:
+        description: The generated programs start with this seed; each measurement takes 1,000,000 seeds for itself
+        default: '100000000'
+      fault-seed:
+        description: Chooses the faults that are put into the libraries
+        default: '100'
+permissions:
+  contents: read
+env:
+  FIRST_SEED: ${{ inputs.first-seed }}
+  FAULT_SEED: ${{ inputs.fault-seed }}
+
+jobs:
+  plan:
+    name: list of the jobs
+    runs-on: ubuntu-24.04
+    outputs:
+      jobs: ${{ steps.plan.outputs.jobs }}
+    steps:
+      - id: plan
+        shell: python
+        run: |
+          import json, os
+
+          first = int(os.environ['FIRST_SEED'])
+          fault = int(os.environ['FAULT_SEED'])
+          # Name, command without the part, number of parts.
+          work = [
+              ('faults', f'bench/faults/run.mjs --count 40 --seed {fault} --jobs 2', 7),
+              ('truth', f'bench/truth/run.mjs {first} 10000', 4),
+              ('sentences', f'bench/truth/sentences/run.mjs {first + 1_000_000} 24000', 12),
+              ('sentences-short-memory', f'bench/truth/sentences/run.mjs {first + 2_000_000} 400 0.1', 2),
+              ('places', f'bench/truth/places.mjs {first + 3_000_000} 5000', 4),
+              ('coverage', 'bench/coverage/run.mjs', 3),
+              ('packages', 'bench/packages/run.mjs', 3),
+              ('behaviour', f'bench/behaviour/run.mjs {first + 4_000_000} 10000 2000', 4),
+              ('test262', 'bench/test262/run.mjs --jobs 3', 10),
+              ('cost', 'bench/cost/run.mjs', 1),
+              ('answers', 'bench/answers/run.mjs 500000', 2),
+          ]
+          jobs = [
+              {'name': f'{name} {part} of {parts}', 'file': f'{name}-{part}', 'run': f'{command} --part {part}/{parts}'}
+              for name, command, parts in work
+              for part in range(1, parts + 1)
+          ]
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
+              print(f'jobs={json.dumps(jobs)}', file=output)
+
+  measure:
+    name: ${{ matrix.job.name }}
+    needs: plan
+    strategy:
+      fail-fast: false
+      matrix:
+        job: ${{ fromJSON(needs.plan.outputs.jobs) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26
+      - run: npm ci
+      - run: npm run build
+      - run: node ${{ matrix.job.run }} --json results/${{ matrix.job.file }}.json | tee -a "$GITHUB_STEP_SUMMARY"
+        shell: bash
+      # A wrong answer makes the job fail, and its numbers count all the same.
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: results-${{ matrix.job.file }}
+          path: results
+
+  summary:
+    name: tables of the README
+    needs: measure
+    if: always()
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26
+      - run: npm ci
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: results-*
+          path: results
+          merge-multiple: true
+      - run: node bench/summary.mjs results | tee summary.md | tee -a "$GITHUB_STEP_SUMMARY"
+        shell: bash
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: summary
+          path: |
+            summary.md
+            results

@@ -76,6 +76,7 @@ const SECTIONS = {
   sentences(parts, config) {
     const checked = parts.reduce((all, p) => addCounts(all, p.sentences), {});
     const unchecked = parts.reduce((all, p) => addCounts(all, p.unchecked), {});
+    const turned = parts.reduce((all, p) => addCounts(all, p.turned), { right: 0, open: 0 });
     const wrong = parts.flatMap((p) => p.wrong);
     const most = Object.entries(checked)
       .sort(([a, x], [b, y]) => y - x || (a < b ? -1 : 1))
@@ -88,6 +89,9 @@ const SECTIONS = {
       `Also: ${number(total(parts, 'steps'))} steps name an earlier step as the one that led to them. ` +
         `${number(total(parts, 'updates'))} assignments to what several calls change were checked for lost updates, ` +
         `and ${number(checked.stale ?? 0)} notes tell of one.`,
+      `${number(turned.right + turned.open)} times an answer names something that skipped code did not change. Each ` +
+        `program ran again with only this decision turned round: ${number(turned.right)} times the change happened, and ` +
+        `${number(turned.open)} times that could not be decided.`,
       `Kinds: ${most.join(', ')}.`,
     ];
   },
