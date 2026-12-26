@@ -330,6 +330,9 @@ export class RowBuilder {
       }
       case EventKind.Branch:
         return from > 0 && here.has(from) && trace.kind(from) === EventKind.Operation;
+      case EventKind.Operation:
+        // `count++` tells what it started from, whether that was a number or not.
+        return this.notes.isConversion(id) && here.has(id + 1);
       default:
         return false;
     }

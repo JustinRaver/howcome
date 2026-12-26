@@ -291,7 +291,7 @@ export class Operations extends Core {
     if (typeof a !== 'number') {
       const before = a;
       old = a--;
-      if (old !== before) origin = this.log.write(Operation, s, d, ao, 0, 0, old);
+      if (old !== before) origin = this.log.write(Operation, s, d, ao, 0, 1, old);
     }
     const next = typeof old === 'bigint' ? old + BigInt(by) : old + by;
     this.old = old;

@@ -239,16 +239,22 @@ export class Notes {
     return trace.kind(id) === EventKind.Read ? trace.c(id) : trace.list(trace.c(id), 0);
   }
 
+  /** Whether `++` or `--` only made a number of its operand here. */
+  isConversion(id: number): boolean {
+    const { trace } = this.graph;
+    return id > 0 && trace.has(id) && trace.kind(id) === EventKind.Operation && trace.c(id) === 1;
+  }
+
   private operationFact(id: number, value: string): Fact {
     const { trace } = this.graph;
     const operator = trace.extra(id).t ?? '';
     const hasThrown = trace.value(id)?.tag === Tag.Open;
-    const a = this.format.origin(trace.a(id), id, 32);
+    const converted = this.isConversion(trace.a(id)) ? trace.a(id) : 0;
+    const a = this.format.origin(converted ? trace.a(converted) : trace.a(id), id, 32);
     switch (trace.siteKind(id)) {
       case SiteKind.Update:
-        return hasThrown
-          ? { kind: 'unary', operator, a, value, hasThrown }
-          : { kind: 'update', from: a, to: value };
+        if (hasThrown) return { kind: 'unary', operator, a, value, hasThrown };
+        return { kind: this.isConversion(id) ? 'converted' : 'update', from: a, to: value };
       case SiteKind.Unary:
         return { kind: 'unary', operator, a, value, hasThrown };
       case SiteKind.Binary:

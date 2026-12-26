@@ -2,7 +2,7 @@
 export const EventKind = {
   /** A variable got a value. a = origin of the value. */
   Assign: 1,
-  /** An operator. a, b = operands. */
+  /** An operator. a, b = operands, c = 1 when it only made a number of the operand of `++` or `--`. */
   Operation: 2,
   /** A property with a name in the source was read. a = object, b = origin of the stored value, c = object id. */
   Read: 3,

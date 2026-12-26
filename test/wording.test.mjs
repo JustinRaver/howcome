@@ -25,6 +25,23 @@ console.log(it, more, list, box, none);`,
   assert.match(why('main.js:4', 'none'), /none is \{\} /);
 });
 
+test('`++` of a value that is not a number', (t) => {
+  const { why } = asking(
+    t,
+    `const counts = {};
+counts.a++;
+let page = '7';
+const old = page++;
+let n = 1;
+n++;`,
+  );
+  const missing = /counts\.a is undefined: .*; counts\.a becomes NaN; goes from undefined to NaN/;
+  assert.match(why('main.js:2'), missing);
+  assert.match(why('main.js:4', 'page'), /page is 8 .*← goes from "7" to 8 /);
+  assert.match(why('main.js:4', 'old'), /old is 7 .*← "7" as a number is 7 /);
+  assert.match(why('main.js:6'), /n is 2 .*← goes from 1 to 2 /);
+});
+
 test('a generator has its name also when nothing is known about where it was made', (t) => {
   const source = `const { pages } = require('made');
 function* ids() { yield 1; }

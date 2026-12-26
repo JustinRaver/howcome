@@ -18,6 +18,7 @@ export type Fact =
   | { kind: 'binary'; operator: string; a: string; b: string; value: string; hasThrown: boolean }
   | { kind: 'unary'; operator: string; a: string; value: string; hasThrown: boolean }
   | { kind: 'update'; from: string; to: string }
+  | { kind: 'converted'; from: string; to: string }
   | { kind: 'read'; text: string; value: string; key?: string; isNullKept: boolean }
   | { kind: 'deleted'; text: string; value: string; key: string }
   /** The object has no such property, neither itself nor from its prototypes. */
@@ -241,6 +242,8 @@ export function say(fact: Fact): string {
       return `${fact.operator}${/^\w/.test(fact.operator) ? ' ' : ''}${fact.a} is ${fact.value}`;
     case 'update':
       return `goes from ${fact.from} to ${fact.to}`;
+    case 'converted':
+      return `${fact.from} as a number is ${fact.to}`;
     case 'read': {
       const key = fact.key === undefined ? '' : ` (the key is ${fact.key})`;
       if (fact.text === fact.value) return '';
