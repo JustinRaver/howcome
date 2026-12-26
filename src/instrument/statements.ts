@@ -1,7 +1,7 @@
 import type * as acorn from 'acorn';
 import { writeVariable } from './assignments.js';
 import type { Code, Generator } from './context.js';
-import { discard, expression, withName } from './expressions.js';
+import { discard, expression, mapToLast, startingAt, withName } from './expressions.js';
 import { classExpression, functionExpression, replacedFunction, returned, verbatim } from './functions.js';
 import { asDeclarators, patternSteps } from './patterns.js';
 import { type Node, patternNames, type Scope } from './scope.js';
@@ -58,7 +58,7 @@ function translate(g: Generator, node: Node, labels: string): string {
   switch (node.type) {
     case 'ExpressionStatement':
       if (node.directive !== undefined) return `${node.directive === 'use strict' ? '"use strict"' : '""'};`;
-      return `${guarded(discard(g, node.expression))};`;
+      return `${guarded(discard(g, startingAt(g, node.start, node.expression)))};`;
     case 'VariableDeclaration':
       return usingShadows(g, node) + variables(g, node);
     case 'FunctionDeclaration':
@@ -69,13 +69,14 @@ function translate(g: Generator, node: Node, labels: string): string {
       return returnStatement(g, node);
     case 'ThrowStatement': {
       const s = g.site(SiteKind.Throw, node);
-      return `throw ${h}.thrown(${s},${g.decision},${g.operands(expression(g, node.argument))});`;
+      const value = g.operands(expression(g, startingAt(g, node.start, node.argument)));
+      return `throw ${h}.thrown(${s},${g.decision},${value});`;
     }
     case 'BlockStatement':
       return `${labels}{${statements(g, node.body, g.analysis.scopes.get(node))}}`;
     case 'IfStatement': {
       const s = g.site(SiteKind.If, node);
-      const test = expression(g, node.test);
+      const test = expression(g, startingAt(g, node.start, node.test));
       const d = g.fn.decision();
       const [yes, no] = g.under(d, () => [
         statement(g, node.consequent),
@@ -155,6 +156,7 @@ function variables(g: Generator, node: acorn.VariableDeclaration, terminated = t
   }
   const parts: string[] = [];
   for (const { id, init } of node.declarations) {
+    if (init) startingAt(g, init.start, init);
     if (id.type !== 'Identifier') {
       parts.push(asDeclarators(g, patternSteps(g, id, expression(g, init!), 'declare', { node: init! })));
       continue;
@@ -183,7 +185,9 @@ function variables(g: Generator, node: acorn.VariableDeclaration, terminated = t
 
 function returnStatement(g: Generator, node: acorn.ReturnStatement): string {
   const s = g.site(SiteKind.Return, node);
-  const value: Code = node.argument ? expression(g, node.argument) : { c: 'void 0', o: '0' };
+  const value: Code = node.argument
+    ? expression(g, startingAt(g, node.start, node.argument))
+    : { c: 'void 0', o: '0' };
   const result = returned(g, s, value);
   // An async generator awaits the operand of `return x`, but not a plain `return`.
   if (!node.argument && g.fn.isAsync && g.fn.isGenerator) return `{${result};return;}`;
@@ -254,13 +258,13 @@ function iteration(g: Generator, node: acorn.ForInStatement | acorn.ForOfStateme
       const text = stringify(printLikeV8(from) + (isCall ? ' is not a function or its return value' : ''));
       const list = g.fn.temporary();
       const origin = g.fn.temporary();
-      const items = `${list}=${h}.eachAsync(${s},${g.decision},${right.c},${origin}=${right.o},${text})`;
+      const items = `${list}=${mapToLast(g, from)}${h}.eachAsync(${s},${g.decision},${right.c},${origin}=${right.o},${text})`;
       head = `const ${item} of ${items}`;
       round = `${h}.asyncItem(${s},${g.decision},${list},${origin},${item})`;
       value = { c: item, o: d };
     } else {
       const text = stringify(iterableText(node.right));
-      head = `const ${item} of ${h}.each(${s},${g.decision},${g.operands(right)},${text})`;
+      head = `const ${item} of ${mapToLast(g, node.right)}${h}.each(${s},${g.decision},${g.operands(right)},${text})`;
       round = `${item}.o`;
       value = { c: `${item}.v`, o: d };
     }

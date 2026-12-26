@@ -95,6 +95,48 @@ export function* patternNames(pattern: Node): Generator<acorn.Identifier> {
   }
 }
 
+/** The variable that an expression reads before it does anything else. */
+export function firstRead(node: Node): acorn.Identifier | null {
+  switch (node.type) {
+    case 'Identifier':
+      return node;
+    case 'MemberExpression':
+      return firstRead(node.object);
+    case 'CallExpression':
+    case 'NewExpression':
+      return firstRead(node.callee);
+    case 'TaggedTemplateExpression':
+      return firstRead(node.tag);
+    case 'TemplateLiteral':
+      return node.quasis[0]!.value.raw === '' && node.expressions[0] ? firstRead(node.expressions[0]) : null;
+    case 'BinaryExpression':
+    case 'LogicalExpression':
+      return firstRead(node.left);
+    case 'AssignmentExpression':
+      return node.operator === '=' && node.left.type === 'Identifier'
+        ? firstRead(node.right)
+        : firstRead(node.left);
+    case 'ConditionalExpression':
+      return firstRead(node.test);
+    case 'UnaryExpression':
+    case 'UpdateExpression':
+    case 'AwaitExpression':
+      return firstRead(node.argument);
+    case 'YieldExpression':
+      return node.argument ? firstRead(node.argument) : null;
+    case 'SequenceExpression':
+      return firstRead(node.expressions[0]!);
+    case 'ArrayExpression': {
+      const first = node.elements[0];
+      return first?.type === 'SpreadElement' ? firstRead(first.argument) : null;
+    }
+    case 'ChainExpression':
+      return firstRead(node.expression);
+    default:
+      return null;
+  }
+}
+
 /** Only plain names, perhaps with a rest parameter at the end. */
 export const hasSimpleParams = (node: FunctionNode): boolean =>
   node.params.every(

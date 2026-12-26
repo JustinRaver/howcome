@@ -4,6 +4,7 @@ import {
   analyze,
   type Binding,
   children,
+  firstRead,
   isFunction,
   type Node,
   patternNames,
@@ -22,6 +23,8 @@ const CONSTANT =
   /^Assignment to constant variable\.$|^invalid assignment to const |^Attempted to assign to readonly property\.$/;
 const TOO_EARLY =
   /^Cannot access '\S+' before initialization$|^can't access lexical declaration |^Cannot access uninitialized variable\.$/;
+/** Only Safari leaves the name out. */
+const EARLY_NAME = / '(\S+)' before initialization/;
 const WITHOUT_NEW =
   /^Class constructor .* cannot be invoked without 'new'$|^class constructors must be invoked with 'new'$|^Cannot call a class constructor /;
 
@@ -77,7 +80,9 @@ export class EngineReasons {
       };
     }
     const isConstant = CONSTANT.test(message);
-    for (const { name } of isConstant ? changedNames(path) : usedNames(path)) {
+    const early = EARLY_NAME.exec(message);
+    const names = early ? [{ name: early[1]! }] : isConstant ? changedNames(path) : usedNames(path);
+    for (const { name } of names) {
       const binding = this.lookup(file, path, name);
       if (!binding) continue;
       const role = roleOf(binding);
@@ -191,6 +196,12 @@ function usedNames(path: Node[]): Iterable<acorn.Identifier> {
       return patternNames(node.argument as Node);
     case 'CallExpression':
       return patternNames(node.callee as Node);
+    case 'ReturnStatement':
+    case 'ThrowStatement':
+    case 'IfStatement': {
+      const first = firstRead((node.type === 'IfStatement' ? node.test : node.argument) ?? node);
+      return first ? [first] : [];
+    }
     default:
       return [];
   }

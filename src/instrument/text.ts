@@ -19,8 +19,7 @@ export function printLikeV8(node: Node): string {
     case 'MemberExpression': {
       const object = node.object.type === 'Super' ? '(intermediate value)' : printLikeV8(node.object);
       const optional = node.optional ? '?.' : '';
-      if (node.property.type === 'PrivateIdentifier')
-        return `${object}${optional || '.'}#${node.property.name}`;
+      if (node.property.type === 'PrivateIdentifier') return `${object}${optional}[#${node.property.name}]`;
       if (!node.computed) return `${object}${optional || '.'}${(node.property as { name: string }).name}`;
       const key = node.property;
       const text =

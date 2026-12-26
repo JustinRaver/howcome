@@ -1,6 +1,14 @@
 import type * as acorn from 'acorn';
 import { type Code, FunctionContext, type Generator } from './context.js';
-import { expression, isAnonymousFunction, quote, staticKey } from './expressions.js';
+import {
+  errorPosition,
+  expression,
+  isAnonymousFunction,
+  mapToLast,
+  quote,
+  startingAt,
+  staticKey,
+} from './expressions.js';
 import { asDeclarators, asPattern, patternSteps, type Step } from './patterns.js';
 import {
   type Binding,
@@ -183,7 +191,8 @@ function functionEnd(g: Generator, node: FunctionNode): string {
 function arrowResult(g: Generator, body: acorn.Expression): string {
   return g.fn.scoped(() => {
     const s = g.site(SiteKind.Return, body);
-    const [count, value] = g.arm(body, undefined, () => expression(g, body));
+    const start = startingAt(g, errorPosition(g, body), body);
+    const [count, value] = g.arm(body, undefined, () => expression(g, start));
     return `return ${returned(g, s, { ...value, c: `(${count},${value.c})` })}`;
   });
 }
@@ -254,7 +263,10 @@ function bindParameters(g: Generator, node: FunctionNode, mode: ParameterMode): 
       const name = param.type === 'AssignmentPattern' ? g.text(param.left) : g.text(param);
       pre.push([origin, noted(param, name.slice(0, 80), 'param', `${i},${value}`)]);
     }
-    steps.push(...patternSteps(g, inner, { c: value, o: origin }, 'declare', null));
+    const isArrow = node.type === 'ArrowFunctionExpression';
+    const at = isArrow ? node.start : g.source.indexOf('(', node.id?.end ?? node.start);
+    const source = { text: '', at };
+    steps.push(...patternSteps(g, inner, { c: value, o: origin }, 'declare', source));
   });
   if (mode === 'head') {
     // The temporaries are declared before; here they get their values through throw-away names.
@@ -320,13 +332,13 @@ function heritageOf(
   hasName: boolean,
 ): [string, string] {
   if (!base) return ['', ''];
-  if (base.type === 'Identifier') return ['', ` extends ${g.text(base)}`];
+  if (base.type === 'Identifier') return ['', ` extends ${g.mapTo(base.start)}${g.text(base)}`];
   const { c } = expression(g, base);
   // Only a class expression that stands alone gets the name of a variable.
   if (!hasName || base.type !== 'MemberExpression' || g.text(base).includes('('))
     return ['', ` extends (${c})`];
   const kept = g.fn.temporary();
-  return [`${kept}=${c}`, ` extends ${kept}`];
+  return [`${kept}=${c}`, ` extends ${mapToLast(g, base)}${kept}`];
 }
 
 function classMember(g: Generator, member: acorn.ClassBody['body'][number], facts: FunctionFacts): string {

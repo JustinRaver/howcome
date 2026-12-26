@@ -15,8 +15,11 @@ export type Step = [target: string | null, value: string];
 
 type Mode = 'declare' | 'assign';
 
-/** What an error message calls the value that a pattern takes apart; `key` when it is a property of that. */
-type Source = { node: Node } | { text: string; key?: string };
+/**
+ * What an error message calls the value that a pattern takes apart; `key` when it is a property of that. `at` is where
+ * V8 reports a value that is not iterable, if not at the pattern.
+ */
+type Source = { node: Node } | { text: string; key?: string; isDeep?: boolean; at?: number };
 const textOf = (source: Source | null): string =>
   source === null ? '' : 'node' in source ? printLikeV8(source.node) : source.text;
 
@@ -46,8 +49,10 @@ export function patternSteps(
       const write = target.write({ c: kept, o: origin });
       return [[null, `(${target.setup},${kept}=${value.c},${origin}=${value.o},${write.c})`]];
     }
-    case 'AssignmentPattern':
-      return patternSteps(g, pattern.left, withDefault(g, pattern, value), mode, null);
+    case 'AssignmentPattern': {
+      const from = source && 'at' in source ? source : null;
+      return patternSteps(g, pattern.left, withDefault(g, pattern, value), mode, from);
+    }
     case 'ObjectPattern':
       return objectSteps(g, pattern, value, mode, source);
     case 'ArrayPattern': {
@@ -103,12 +108,13 @@ function objectSteps(
     ...(key === null ? {} : { v: key }),
     ...(isRead ? { r: true } : {}),
   });
-  let setup = `${object}=${value.c},${origin}=${value.o},${g.mapTo((first ?? pattern).start)}${h}.coercible(${check},${g.decision},${object},${origin})`;
+  const place = g.mapTo(firstTarget(pattern).start);
+  let setup = `${object}=${value.c},${origin}=${value.o},${place}${h}.coercible(${check},${g.decision},${object},${origin})`;
   const steps: Step[] = [];
   const add = (target: Node, part: Code, key: string | null = null): void => {
     const code = setup ? `(${setup},${part.c})` : part.c;
     setup = '';
-    const from = { text: textOf(source), key: key ?? '' };
+    const from = { text: textOf(source), key: key ?? '', isDeep: isNested };
     steps.push(...patternSteps(g, target, { c: code, o: part.o }, mode, from));
   };
   const keys: string[] = [];
@@ -137,6 +143,13 @@ function objectSteps(
   return steps;
 }
 
+/** Where V8 reports a value that has no properties. */
+function firstTarget(pattern: acorn.ObjectPattern): Node {
+  const first = pattern.properties[0];
+  if (first?.type === 'RestElement') return first.argument;
+  return first && !first.computed ? first.value : pattern;
+}
+
 /**
  * Array patterns stay array patterns, so that the engine drives the iterator and closes it when a default throws.
  * The recorder hands out one cell per element: `{ c: the cell itself, v: value, o: origin }`.
@@ -152,7 +165,9 @@ function arrayPattern(
   // The engine only names what stands in the declaration itself.
   const isNamed = mode === 'declare' && source !== null && !('key' in source);
   const isMember = source !== null && 'node' in source && source.node.type === 'MemberExpression';
-  const text = !isNamed || isMember ? '' : 'node' in source ? iterableText(source.node) : source.text;
+  const isPart = source !== null && 'key' in source && source.key !== '' && !source.isDeep;
+  const name = !isNamed || isMember ? '' : 'node' in source ? iterableText(source.node) : source.text;
+  const text = isPart ? `: ${textOf(source)}` : name;
   const s = g.site(SiteKind.Destructure, pattern, { t: text });
   const elements = pattern.elements.map((element) => {
     const place = mode === 'assign' && element ? placeOf(g, element) : null;
@@ -168,8 +183,14 @@ function arrayPattern(
     return `{c:${cell},${asPattern(g, steps, mode)}}=${h}.absent()`;
   });
   const holeAtEnd = pattern.elements.length > 0 && !pattern.elements[pattern.elements.length - 1];
-  const from = `${h}.cells(${s},${g.decision},${g.operands(value)})`;
+  const from = `${placeOfArray(g, pattern, mode, source)}${h}.cells(${s},${g.decision},${g.operands(value)})`;
   return [`[${elements.join()}${holeAtEnd ? ',' : ''}]`, from];
+}
+
+/** Marks where V8 reports a value that has no iterator. */
+function placeOfArray(g: Generator, pattern: Node, mode: Mode, source: Source | null): string {
+  if (!source || !('node' in source)) return g.mapTo(source?.at ?? pattern.start);
+  return mode === 'assign' ? g.mapToOperator(pattern, '=') : g.mapTo(source.node.start);
 }
 
 /**

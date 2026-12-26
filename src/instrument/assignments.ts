@@ -3,10 +3,11 @@ import { keyCode, propertyName, read } from './access.js';
 import type { Code, Generator } from './context.js';
 import {
   BINARY_METHODS,
-  errorPosition,
   expression,
   identifier,
   isAnonymousFunction,
+  lastPosition,
+  lastPositionOfTarget,
   LOGICAL_METHODS,
   quote,
 } from './expressions.js';
@@ -65,7 +66,7 @@ export function reference(
       read: () => read(g, node, target),
       write: (code) => {
         const s = writeSite(`#${name}`);
-        const store = `${value}.#${name}=${code.c}`;
+        const store = `${value}.#${name}${writePlace}=${code.c}`;
         return {
           c: `${h}.privateWrite(${s},${g.decision},${value},${origin},"#${name}",${store},${code.o})`,
           o,
@@ -74,11 +75,12 @@ export function reference(
     };
   }
   const suffix = g.strict ? '' : 'Sloppy';
+  const readPosition = lastPositionOfTarget(g, node) ?? writeNode.start;
   if (!node.computed) {
     const name = propertyName(node);
     return {
       setup,
-      read: () => read(g, node, target, false, errorPosition(g, node.object as Node)),
+      read: () => read(g, node, target, false, readPosition),
       write: (code) => ({
         c: `${writePlace}${h}.set${suffix}(${writeSite(name)},${g.decision},${value},${origin},${quote(name)},${g.operands(code)})`,
         o,
@@ -93,7 +95,7 @@ export function reference(
   return {
     setup,
     read: () => ({
-      c: `${g.mapTo(node.property.start)}${h}.at(${g.site(SiteKind.Member, node)},${g.decision},${value},${origin},${key}=${h}.keyOf(${value},${key}),${keyOrigin})`,
+      c: `${g.mapTo(readPosition)}${h}.at(${g.site(SiteKind.Member, node)},${g.decision},${value},${origin},${key}=${h}.keyOf(${value},${key}),${keyOrigin})`,
       o,
     }),
     write: (code) => ({
@@ -162,7 +164,8 @@ export function assignment(g: Generator, node: acorn.AssignmentExpression, used:
     const operator = node.operator.slice(0, -1);
     const s = g.site(SiteKind.Binary, node, { t: operator });
     const before = g.at(left) + g.operands(current);
-    const result = `${h}.${BINARY_METHODS[operator]!}(${s},${g.decision},${before},${g.operands(expression(g, node.right))})`;
+    const place = g.mapTo(lastPosition(g, node.right) ?? left.start);
+    const result = `${place}${h}.${BINARY_METHODS[operator]!}(${s},${g.decision},${before},${g.operands(expression(g, node.right))})`;
     return storeResult(g, left, result, used);
   }
   const member = left as acorn.MemberExpression;
@@ -187,7 +190,8 @@ export function assignment(g: Generator, node: acorn.AssignmentExpression, used:
   const operator = node.operator.slice(0, -1);
   const s = g.site(SiteKind.Binary, node, { t: operator });
   const before = g.operands(target.read());
-  const result = `${h}.${BINARY_METHODS[operator]!}(${s},${g.decision},${before},${g.operands(expression(g, node.right))})`;
+  const place = g.mapTo(lastPosition(g, node.right) ?? lastPositionOfTarget(g, member) ?? member.start);
+  const result = `${place}${h}.${BINARY_METHODS[operator]!}(${s},${g.decision},${before},${g.operands(expression(g, node.right))})`;
   return { c: `(${g.at(left)}${target.setup},${target.write({ c: result, o }).c})`, o };
 }
 
@@ -237,11 +241,12 @@ export function update(g: Generator, node: acorn.UpdateExpression, used: boolean
   }
   const target = reference(g, argument as acorn.MemberExpression, node);
   const value = target.read();
-  if (!wantsOld) return { c: `(${target.setup},${target.write({ c: stepped(value), o }).c})`, o };
+  const place = g.mapTo(lastPositionOfTarget(g, argument as acorn.MemberExpression) ?? node.start);
+  if (!wantsOld) return { c: `(${target.setup},${target.write({ c: place + stepped(value), o }).c})`, o };
   const old = g.fn.temporary();
   const oldOrigin = g.fn.temporary();
   const result = g.fn.temporary();
-  const remember = `${result}=${stepped(value)},${old}=${h}.old,${oldOrigin}=${h}.oldOrigin`;
+  const remember = `${result}=${place}${stepped(value)},${old}=${h}.old,${oldOrigin}=${h}.oldOrigin`;
   const write = target.write({ c: `(${remember},${result})`, o });
   return { c: `(${target.setup},${write.c},${o}=${oldOrigin},${old})`, o };
 }

@@ -193,7 +193,13 @@ export class Trace {
     return this.site(this.siteId(id))?.[0];
   }
   extra(id: number): SiteExtra {
-    return this.site(this.siteId(id))?.[3] ?? {};
+    const extra = this.site(this.siteId(id))?.[3] ?? {};
+    if (!extra.t?.includes('[#')) return extra;
+    // The text is the one of the engine, which writes `a[#b]` for `a.#b`.
+    return {
+      ...extra,
+      t: extra.t.replace(/(\?\.)?\[(#[^\]]+)\]/g, (_, sign = '.', name) => `${sign}${name}`),
+    };
   }
 
   private lineIndex(file: TraceFile): LineIndex {

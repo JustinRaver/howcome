@@ -4,6 +4,16 @@ import { type LiteralValue, type Mark, MarkKind, type SiteExtra, SiteKind, type 
 
 const { isFinite } = Number;
 
+const SPACE = /(?:\s|\/\*[^]*?\*\/|\/\/.*)*/y;
+const SPACE_AND_PARENTHESES = /(?:[\s)]|\/\*[^]*?\*\/|\/\/.*)*/y;
+
+/** Where `pattern`, which can be empty, ends when it starts at `offset`. */
+function endOf(pattern: RegExp, source: string, offset: number): number {
+  pattern.lastIndex = offset;
+  pattern.exec(source);
+  return pattern.lastIndex;
+}
+
 /**
  * Generated code of an expression. `c` is the code that yields the value. `o` is the code that yields the origin
  * of that value; it is valid right after `c` was evaluated and has no side effects.
@@ -95,6 +105,8 @@ export class Generator {
   defaultOrigin = '0';
   /** Name of the variable that collects the cells of a rest element. */
   readonly restNames = new Map<Node, string>();
+  /** The variables that statements read first, with the place that V8 reports for them. */
+  readonly firstReads = new Map<Node, number>();
 
   /** Invisible mark that puts what follows on the line of `node` in the output. */
   at(node: { start: number }): string {
@@ -113,13 +125,21 @@ export class Generator {
     return `${MARK}~${offset};`;
   }
 
+  /** Where the operator behind `left` starts. */
+  operatorAt(left: { end: number }, operator: string): number | null {
+    const at = endOf(SPACE_AND_PARENTHESES, this.source, left.end);
+    return this.source.startsWith(operator, at) ? at : null;
+  }
+
+  /** Whether the next sign behind `node` closes a parenthesis. */
+  isInParentheses(node: { end: number }): boolean {
+    return this.source[endOf(SPACE, this.source, node.end)] === ')';
+  }
+
   /** Like `mapTo`, for the operator between two parts of an expression, where the engine reports mistakes. */
   mapToOperator(left: { end: number }, operator: string): string {
-    const between = /(?:[\s)]|\/\*[^]*?\*\/|\/\/.*)*/y;
-    between.lastIndex = left.end;
-    between.exec(this.source);
-    const at = between.lastIndex;
-    return this.source.startsWith(operator, at) ? this.mapTo(at) : '';
+    const at = this.operatorAt(left, operator);
+    return at === null ? '' : this.mapTo(at);
   }
 
   unique(): string {

@@ -3,7 +3,7 @@ import { argumentsArray, call, calleeCode, chain, invoke, keyCode, member, short
 import { assignment, update } from './assignments.js';
 import { type Code, type Generator, literalValue } from './context.js';
 import { classExpression, functionExpression } from './functions.js';
-import type { Node } from './scope.js';
+import { firstRead, type Node } from './scope.js';
 import { type LiteralValue, SiteKind } from './sites.js';
 import { iterableText, printLikeV8 } from './text.js';
 
@@ -87,20 +87,107 @@ const isFunctionOrClass = (node: Node): boolean =>
 
 /** Where V8 says that an exception in this expression happened. */
 export function errorPosition(g: Generator, node: Node): number {
-  if (node.type === 'CallExpression' && node.callee.type !== 'Super') {
-    const { callee } = node;
-    const opening = PARENTHESIS.exec(g.source.slice(callee.end, node.end))!;
-    const isPlain = !node.optional && !opening[0].includes(')');
-    if (isPlain && callee.type === 'Identifier') return callee.start;
-    if (isPlain && callee.type === 'MemberExpression' && !callee.computed) return callee.property.start;
-    return callee.end + opening[0].length - 1;
+  switch (node.type) {
+    case 'CallExpression': {
+      const { callee } = node;
+      if (callee.type === 'Super') return node.start;
+      const name = callee.type === 'MemberExpression' && !callee.computed ? callee.property : callee;
+      const isPlain = !node.optional && !g.isInParentheses(callee);
+      if (isPlain && name.type === 'Identifier' && !KEYWORDS.test(g.text(name))) return name.start;
+      const from = node.optional ? g.operatorAt(callee, '?.')! + 2 : callee.end;
+      return g.operatorAt({ end: from }, '(') ?? node.start;
+    }
+    case 'Identifier':
+      return g.firstReads.get(node) ?? node.start;
+    case 'TaggedTemplateExpression':
+      return node.quasi.start;
+    case 'MemberExpression': {
+      const { object, property, optional } = node;
+      const optionalAt = optional ? g.operatorAt(object, '?.')! : null;
+      if (node.computed) return g.operatorAt(optional ? { end: optionalAt! + 2 } : object, '[')!;
+      return optionalAt ?? (isBehindCall(g, object) ? g.operatorAt(object, '.')! : property.start);
+    }
+    case 'BinaryExpression':
+      return g.operatorAt(node.left, node.operator) ?? node.start;
+    default:
+      return node.start;
   }
-  if (node.type === 'TaggedTemplateExpression') return node.quasi.start;
-  return node.type === 'MemberExpression' ? node.property.start : node.start;
 }
 
-/** What stands between a callee and its arguments: the end of parentheses around it, `?.` and comments. */
-const PARENTHESIS = /^(?:[\s)?.]|\/\/.*|\/\*[^]*?\*\/)*\(/;
+/** The start of a statement or a part of one: V8 reports its first variable at `start` when that does not exist. */
+export function startingAt(g: Generator, start: number, node: Node): Node {
+  const first = firstRead(node);
+  if (first) g.firstReads.set(first, start);
+  return node;
+}
+
+/** Like `lastPosition`, for the target of `+=`, `++` or `delete`: reading it notes no place of its own. */
+export function lastPositionOfTarget(
+  g: Generator,
+  { computed, object, property }: acorn.MemberExpression,
+): number | null {
+  if (object.type === 'Super') return property.start;
+  if (property.type === 'PrivateIdentifier') return g.operatorAt(object, '.');
+  return (computed ? lastPosition(g, property) : null) ?? lastPosition(g, object);
+}
+
+/** Marks code that takes the values out of `node`. */
+export const mapToSpread = (g: Generator, node: Node): string =>
+  g.mapTo(node.type === 'Identifier' ? node.start : errorPosition(g, node));
+
+/** Marks code whose mistakes V8 reports at the last place of `node`. */
+export const mapToLast = (g: Generator, node: Node): string => g.mapTo(lastPosition(g, node) ?? node.start);
+
+/** V8 gives a call the place of the name in front of it, but not when that is one of these. */
+const KEYWORDS =
+  /^(?:break|case|catch|class|const|continue|debugger|default|delete|do|else|enum|export|extends|false|finally|for|function|if|import|in|instanceof|new|null|return|switch|this|throw|true|try|typeof|var|void|while|with)$/;
+
+/** Whether a call or a `?.` stands in front in the same chain. V8 notes the dot of the names behind it. */
+function isBehindCall(g: Generator, node: Node): boolean {
+  if (g.isInParentheses(node)) return false;
+  if (node.type === 'MemberExpression') return node.optional || isBehindCall(g, node.object);
+  return (
+    node.type === 'CallExpression' || (node.type === 'TaggedTemplateExpression' && isBehindCall(g, node.tag))
+  );
+}
+
+/**
+ * The last place that V8 has noted when the value of an expression is there; null when it has noted none. An operator
+ * without a place of its own, such as `+=`, reports its mistakes there.
+ */
+export function lastPosition(g: Generator, node: Node): number | null {
+  switch (node.type) {
+    case 'Literal':
+    case 'ThisExpression':
+    case 'ArrowFunctionExpression':
+    case 'FunctionExpression':
+      return null;
+    case 'TemplateLiteral': {
+      const last = node.expressions.at(-1);
+      return last ? errorPosition(g, last) : null;
+    }
+    case 'AssignmentExpression':
+      return g.operatorAt(node.left, node.operator);
+    case 'UnaryExpression':
+      return /[-+~]/.test(node.operator) && node.argument.type !== 'Literal'
+        ? node.start
+        : lastPosition(g, node.argument);
+    case 'SequenceExpression': {
+      const last = node.expressions.at(-1)!;
+      return lastPosition(g, last) ?? last.start;
+    }
+    case 'ChainExpression':
+      return lastPosition(g, node.expression);
+    case 'LogicalExpression':
+      return lastPosition(g, node.right) ?? lastPosition(g, node.left);
+    case 'ConditionalExpression':
+      return (
+        lastPosition(g, node.alternate) ?? lastPosition(g, node.consequent) ?? lastPosition(g, node.test)
+      );
+    default:
+      return errorPosition(g, node);
+  }
+}
 
 function constant(g: Generator, node: Node, value: LiteralValue, text: string): Code {
   return { c: text, o: String(-g.site(SiteKind.Literal, node, { v: value })) };
@@ -137,8 +224,7 @@ function translate(g: Generator, node: Node): Code {
       const left = expression(g, node.left);
       const right = expression(g, node.right);
       const method = BINARY_METHODS[node.operator]!;
-      const place = g.mapToOperator(node.left, node.operator);
-      return { c: `${place}${h}.${method}(${s},${g.decision},${g.operands(left)},${g.operands(right)})`, o };
+      return { c: `${h}.${method}(${s},${g.decision},${g.operands(left)},${g.operands(right)})`, o };
     }
     case 'LogicalExpression': {
       const s = g.site(SiteKind.Logical, node, { t: node.operator });
@@ -178,7 +264,7 @@ function translate(g: Generator, node: Node): Code {
     case 'NewExpression': {
       const s = g.site(SiteKind.New, node, { t: printLikeV8(node.callee as Node) });
       const callee = expression(g, node.callee as Node);
-      const args = argumentsArray(g, node.arguments);
+      const args = argumentsArray(g, node);
       const prepare = `${h}.create(${s},${g.decision},${g.operands(callee)},${args})`;
       return { c: `${h}.done(${prepare},${g.mapTo(node.start)}${h}.construct(${h}.f,${h}.a))`, o };
     }
@@ -198,11 +284,12 @@ function translate(g: Generator, node: Node): Code {
     case 'ClassExpression':
       return classExpression(g, node);
     case 'YieldExpression': {
-      const isCall = node.delegate && node.argument?.type === 'CallExpression';
-      const s = g.site(SiteKind.Yield, node, isCall ? { t: 'yield* (intermediate value)' } : undefined);
+      const hasPlace = node.delegate && /^(?:Binary|Call|Member)Expression$/.test(node.argument!.type);
+      const s = g.site(SiteKind.Yield, node, hasPlace ? { t: 'yield* (intermediate value)' } : undefined);
       const value = node.argument ? expression(g, node.argument) : { c: 'void 0', o: String(-s) };
       if (node.delegate) {
-        const target = `${h}.${g.fn.isAsync ? 'delegateAsync' : 'delegate'}(${s},${g.decision},${g.operands(value)},${g.prefix}cell)`;
+        const place = g.mapTo(lastPosition(g, node.argument!) ?? node.start);
+        const target = `${place}${h}.${g.fn.isAsync ? 'delegateAsync' : 'delegate'}(${s},${g.decision},${g.operands(value)},${g.prefix}cell)`;
         return { c: `(yield* ${target})`, o };
       }
       const out = `${h}.yielding(${s},${g.decision},${g.operands(value)},${g.prefix}cell)`;
@@ -350,8 +437,9 @@ function deletion(g: Generator, node: acorn.UnaryExpression, argument: Node): Co
   const key = keyCode(g, target);
   const method = g.strict ? 'remove' : 'removeSloppy';
   // A property of a variable that is missing is reported at the operator.
-  const isVariable = target.object.type === 'Identifier';
-  const place = isVariable ? '' : g.mapTo(errorPosition(g, target.object as Node));
+  const isVariable = target.object.type === 'Identifier' && !target.computed;
+  const position = isVariable ? null : lastPositionOfTarget(g, target);
+  const place = position === null ? '' : g.mapTo(position);
   const code = `${place}${h}.${method}(${s},${g.decision},${g.operands(object)},${key})`;
   return { c: guard ? `(${guard.replaceAll('?void 0:', '?true:')}${code})` : code, o };
 }
@@ -423,7 +511,8 @@ function arrayLiteral(g: Generator, node: acorn.ArrayExpression): Code {
       layout.push(0);
       dynamic.push(t);
       const site = g.site(SiteKind.Spread, element, { t: iterableText(element.argument) });
-      return `...(${t}=${h}.spread(${site},${g.decision},${g.operands(expression(g, element.argument))})).values`;
+      const place = mapToSpread(g, element.argument);
+      return `...(${t}=${place}${h}.spread(${site},${g.decision},${g.operands(expression(g, element.argument))})).values`;
     }
     const code = expression(g, element);
     if (/^-\d+$/.test(code.o)) {

@@ -1,6 +1,6 @@
 import type * as acorn from 'acorn';
 import type { Code, Generator } from './context.js';
-import { errorPosition, expression, inPlace, quote } from './expressions.js';
+import { errorPosition, expression, inPlace, mapToSpread, quote } from './expressions.js';
 import type { Node } from './scope.js';
 import { MarkKind, SiteKind } from './sites.js';
 import { printLikeV8 } from './text.js';
@@ -26,7 +26,7 @@ export function read(
   object: Code | null,
   asMethod = false,
   /** Where the engine reports a mistake. */
-  position = node.property.start,
+  position = errorPosition(g, node),
 ): Code {
   const { h, register: o } = g;
   const s = g.site(SiteKind.Member, node, node.computed ? undefined : { t: propertyName(node) });
@@ -39,7 +39,8 @@ export function read(
   if (node.property.type === 'PrivateIdentifier') {
     const t = g.fn.temporary();
     const target = `${s},${g.decision},${t}=${object.c},${object.o}`;
-    return { c: `${h}.privateRead(${target},${nameCode(g, node)},${t}.#${node.property.name})`, o };
+    const value = `${g.mapTo(position)}${t}.#${node.property.name}`;
+    return { c: `${h}.privateRead(${target},${nameCode(g, node)},${value})`, o };
   }
   const place = g.mapTo(position);
   if (node.computed) {
@@ -102,7 +103,7 @@ export function chain(g: Generator, node: Node, end: number): Link {
     let { guard } = callee;
     let fn: Code = callee.fn;
     if (node.optional) ({ guard, object: fn } = shortCircuit(g, node, { ...fn, guard }, end));
-    const args = argumentsArray(g, node.arguments);
+    const args = argumentsArray(g, node);
     const code = invoke(g, node, `${s},${g.decision},${callee.receiver},${g.operands(fn)},${args}`);
     return { guard, c: g.mapTo(errorPosition(g, node)) + code.c, o: code.o };
   }
@@ -170,7 +171,7 @@ export function call(g: Generator, node: acorn.CallExpression): Code {
     const s = g.site(SiteKind.New, node, { t: 'super' });
     const frame = g.fn.temporary();
     if (node.arguments.some((a) => a.type === 'SpreadElement')) {
-      const args = argumentsArray(g, node.arguments);
+      const args = argumentsArray(g, node);
       const start = `${frame}=${h}.superCall(${s},${g.decision},${args})`;
       return { c: `(${start},${h}.superDone(${frame},super(...${h}.a)))`, o };
     }
@@ -183,19 +184,18 @@ export function call(g: Generator, node: acorn.CallExpression): Code {
   }
   const s = g.site(SiteKind.Call, node, { t: printLikeV8(node.callee) });
   const callee = calleeCode(g, node.callee);
-  return invoke(g, node, `${s},${g.decision},${callee},${argumentsArray(g, node.arguments)}`);
+  return invoke(g, node, `${s},${g.decision},${callee},${argumentsArray(g, node)}`);
 }
 
 /** Arguments as one array that alternates values and origins; a spread is one marker object. */
-export function argumentsArray(
-  g: Generator,
-  nodes: readonly (acorn.Expression | acorn.SpreadElement)[],
-): string {
+export function argumentsArray(g: Generator, call: acorn.CallExpression | acorn.NewExpression): string {
+  const nodes = call.arguments;
   const parts = nodes.map((node, i) => {
     if (node.type !== 'SpreadElement') return g.operands(expression(g, node));
     const isOnlyOne = i === nodes.length - 1 && !nodes.slice(0, i).some((n) => n.type === 'SpreadElement');
     const s = g.site(SiteKind.Spread, node, { t: isOnlyOne ? `...${printLikeV8(node.argument)}` : '' });
-    return `${g.h}.spread(${s},${g.decision},${g.operands(expression(g, node.argument))}),0`;
+    const place = isOnlyOne ? g.mapTo(errorPosition(g, call)) : mapToSpread(g, node.argument);
+    return `${place}${g.h}.spread(${s},${g.decision},${g.operands(expression(g, node.argument))}),0`;
   });
   return `[${parts.join()}]`;
 }

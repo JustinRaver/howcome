@@ -30,6 +30,75 @@ test('an error in a chain over several lines has the line that it has without ho
   assert.equal(howcome(folder, '--quiet', 'node', 'main.js').stdout, plain);
 });
 
+/** Statements that fail, with every place that V8 chooses by another rule. */
+const FAILING = [
+  ...[
+    'none.id;',
+    'none[key];',
+    'text.none.id;',
+    'text.at(9).id;',
+    'text?.none.id;',
+    'none.id();',
+    'text.none();',
+  ],
+  ...['text.at(0).none();', 'text[key]();', '(text.none)();', 'text.delete();', 'text.none`x`;', 'none();'],
+  ...['none.id = 1;', 'none[key] = 1;', 'none[key] += 1;', 'none.id++;', '--none.id;', 'delete none[key];'],
+  ...['one.n += 1n;', 'one.n *= big;', 'one.n -= one.n + big;', 'one.n + 1 + big;', '(one.n) * big;'],
+  ...['this.none.id;', 'new none();', 'new (text.at(9))();', 'print(...one);', 'print(...one, 1);'],
+  ...[
+    '[1, ...one.n];',
+    '[...none];',
+    'for (const x of one.n);',
+    'for (const x of one.n + 1);',
+    'const [a] = one.n;',
+  ],
+  ...[
+    'let a; [a] = one.n;',
+    'const { a } = one.none;',
+    '(([a]) => a)(5);',
+    'const { a: [b] } = one;',
+    'const { n: [b] } = one;',
+    'const { a: { b: c } } = one;',
+    'const { a: b } = none;',
+  ],
+  ...[
+    '(function named(x, [a]) {})(5);',
+    'class A extends one.n {}',
+    'class A extends none {}',
+    'missing.id;',
+  ],
+  ...[
+    'return missing;',
+    'return missing.id;',
+    'return -missing;',
+    'return [missing];',
+    'return big + missing;',
+  ],
+  ...[
+    'throw missing;',
+    'if (missing) a;',
+    'const b = missing.id;',
+    'print(missing);',
+    'return later; let later;',
+  ],
+  ...['class A { #p; m() { this.#p(); } } new A().m();', 'class A { #p; m(x) { x.#p; } } new A().m(one);'],
+  ...['class A { #p; m(x) { x.#p = 1; } } new A().m(one);', 'yield* one.n;', 'return yield* one.at;'],
+];
+
+test('errors have the line, the column and the message that they have without howcome', (t) => {
+  const source = `const text = 'x', key = 'id', none = undefined, one = { n: 1 }, big = 1n, print = () => {};
+const show = (f, error) => console.log(error.message, error.stack.split('\\n').find((l) => l.includes('main.js')).match(/:\\d+:\\d+/)[0]);
+${FAILING.map((code, i) => {
+  const isYield = code.includes('yield');
+  const call = isYield ? `[...f${i}.call({})]` : `f${i}.call({})`;
+  return `function${isYield ? '*' : ''} f${i}() { ${code} }\ntry { ${call}; console.log('no error'); } catch (error) { show(f${i}, error); }`;
+}).join('\n')}`;
+  const folder = temporaryFolder(t, { 'main.js': source });
+  const plain = spawnSync(process.execPath, ['main.js'], { cwd: folder, encoding: 'utf8' }).stdout;
+  assert.equal(plain.trim().split('\n').length, FAILING.length);
+  assert.deepEqual(howcome(folder, '--quiet', 'node', 'main.js').stdout.split('\n'), plain.split('\n'));
+});
+
 test('an error with the text of a function in its message shows no frames of the recorder', (t) => {
   const folder = temporaryFolder(t, {
     'main.js': `const base = () => 1;

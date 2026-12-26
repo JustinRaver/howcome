@@ -41,8 +41,14 @@ function described(value: unknown): string {
   return type === 'number' || type === 'boolean' ? `${type} ${String(value)}` : type;
 }
 
-/** `text` is what is iterated; empty in places where the engine does not name it. */
+/** `text` is what is iterated, or `: x` for a property of `x`; empty in places where the engine does not name it. */
 export function notIterable(text: string, value: unknown): string {
+  if (isAtStart(text, ': ')) {
+    const what = partOfText(text, 2);
+    if (value === null || value === undefined)
+      return notDestructurable(what, value, 'Symbol(Symbol.iterator)');
+    return `${what || described(value)} is not iterable (cannot read property Symbol(Symbol.iterator))`;
+  }
   if (isAtStart(text, '...')) {
     if (value !== null && value !== undefined)
       return 'Spread syntax requires ...iterable[Symbol.iterator] to be a function';
