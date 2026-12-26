@@ -1160,6 +1160,88 @@ export function sentences(seed) {
     define('any', `${name}.${part}`);
   };
 
+  /** Values that change in the middle of an expression, in the condition itself, or only after a wait. */
+  const passing = {
+    count: () => {
+      const [n, items] = [fresh('n'), fresh('items')];
+      line(`let ${n} = ${pick([`${int(4)}`, `${int(4)}`, `'${int(4)}'`, 'null', '0.5'])};`);
+      line(`const ${items} = [${int(9)}, ${int(9)}, ${int(9)}, ${int(9)}];`);
+      const step = () => pick(['++', '--']);
+      const steps = [
+        () => define('any', `${n}${step()} ${pick(['+', '-', '*', '<'])} ${n}`),
+        () =>
+          define('any', `(${n} ${pick(['+=', '-=', '*='])} ${int(4)}) ${pick(['>', '+', '*'])} ${int(9)}`),
+        () => define('any', `${items}[${n}${step()}]`),
+        () => define('any', `[${n}${step()}, ${n}]`),
+        () => define('any', `\`\${${n}${step()}} of \${${n}}\``),
+        () => define('any', `other.read(${n}${step()}, ${n})`),
+        () => line(`${items}[${n}++] = ${int(9)};`),
+        () => line(`if (${n}${step()} > ${int(4)}) ${items}.push(${n});`),
+        () => line(`if (${n}${step()} > ${int(4)}) ${n} = ${int(9)};`),
+      ];
+      for (let i = 0; i < 4; i++) pick(steps)();
+      define('any', n);
+      define('any', `${items}.length`);
+    },
+    condition: () => {
+      const [list, seen, box] = [make.list(), fresh('seen'), fresh('box')];
+      line(`const ${seen} = new Map([['a', ${int(9)}], ['b', ${int(9)}]]), ${box} = { n: ${int(9)} };`);
+      const steps = [
+        () => line(`if (${list}.push(${int(9)}) > ${2 + int(6)}) ${list}.pop();`),
+        () => line(`if (${list}.pop() > ${int(9)}) ${list}.push(${int(9)});`),
+        () => line(`if (${list}.shift() > ${int(9)}) ${list}.unshift(${int(9)});`),
+        () => line(`if (${seen}.delete('${pick(['a', 'b', 'c'])}')) ${seen}.set('a', ${int(9)});`),
+        () => line(`if (${seen}.set('c', 1).size > ${1 + int(3)}) ${seen}.delete('c');`),
+        () => line(`if (${seen}.get('b') > ${int(9)}) ${seen}.clear();`),
+        () => line(`if ((${box}.n += ${int(4)}) > ${int(9)}) ${box}.n = 0;`),
+        () => line(`if (${box}.n++ > ${int(9)}) ${box}.n = 0;`),
+        () => line(`if ((${box}.n = ${int(9)}) > ${int(9)}) ${box}.n = 0; else ${box}.last = 1;`),
+      ];
+      for (let i = 0; i < 5; i++) pick(steps)();
+      const values = [`${list}.length`, `${list}[0]`, `${seen}.get('a')`, `${seen}.size`, `${box}.n`];
+      for (const one of values) define('any', one);
+    },
+    order: () => {
+      const [n, box] = [fresh('n'), fresh('box')];
+      line(`let ${n} = ${int(4)}; const ${box} = { n: 0 };`);
+      line(`switch (${pick([n, `${n}++`, `${n} + 1`])}) {`);
+      const cases = [0, 1, 2].map((one) => `case ${one}:`);
+      cases.splice(int(4), 0, 'default:');
+      for (const one of cases) {
+        const change = pick([`${n} = ${int(9)};`, `${n} += 2;`, `${box}.n = ${int(9)};`, `${box}.n++;`, '']);
+        line(`  ${one}`);
+        line(`    ${change}${chance(0.5) ? ' break;' : ''}`);
+      }
+      line('}');
+      define('any', n);
+      define('any', `${box}.n`);
+    },
+    /** No answer may say that a value with such a name was not changed by code that waits before it does. */
+    wait: () => {
+      const name = fresh('tooLate');
+      const isProperty = chance(0.4);
+      const place = isProperty ? `${name}.n` : name;
+      line(`let ${name} = ${isProperty ? `{ n: ${int(9)} }` : int(9)};`);
+      const change = `await ${pick(['null', '1', 'Promise.resolve()'])}; ${place} = ${int(9)};`;
+      later(pick([`if (${value()}) { ${change} }`, `if (${value()}) return; ${change}`]));
+      define('any', place);
+    },
+    fields: () => {
+      const [name, made] = [fresh('Part'), fresh('part')];
+      line(`class ${name} {`);
+      line(`  a = ${value()};`);
+      line(`  b = ${pick(['this.a', 'this.a + 1', value()])};`);
+      line(`  constructor(p) {`);
+      line(`    if (p) this.${pick(['a', 'b'])} = ${int(9)};`);
+      line('  }');
+      line('}');
+      line(`const ${made} = new ${name}(${value()});`);
+      line(`if (${value()}) ${made}.${pick(['a', 'b'])} = ${value()};`);
+      define('any', `${made}.a`);
+      define('any', `${made}.b`);
+    },
+  };
+
   /** Comparisons of two lists that come from the same elements in different ways. */
   const comparison = () => {
     const isObjects = chance(0.3);
@@ -1240,5 +1322,7 @@ export function sentences(seed) {
   for (let i = 0; i < 4; i++) pick(Object.values(state))();
   random = randomFrom(seed ^ 0x9b05688c);
   ownedByOther();
+  random = randomFrom(seed ^ 0xc67178f2);
+  for (let i = 0; i < 5; i++) pick(Object.values(passing))();
   return lines.join('\n');
 }

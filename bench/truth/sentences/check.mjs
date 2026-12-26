@@ -942,6 +942,10 @@ function checkProgram(investigation, { seed, name, source }, records, found) {
       engineClaims(fact, id, matcher, lines) ??
       (id > 0 || fact.kind === 'shadowed' ? claims(fact, id, matcher, stated) : null);
     if (fact.kind === 'skipped' && fact.what !== null) turn(stated);
+    if (fact.kind === 'skipped' && /^tooLate/.test(fact.what)) {
+      const { line } = trace.placeAt(file, trace.site(trace.siteId(id))[1]);
+      found.wrong.push({ seed, line, code: lines[line - 1], note, said: 'not changed', truth: 'too late' });
+    }
     const count = list === null ? found.unchecked : found.sentences;
     count[fact.kind] = (count[fact.kind] ?? 0) + 1;
     if (list === null) found.samples.push(`${fact.kind}: ${note} | ${id} ${trace.kind(id)}`);

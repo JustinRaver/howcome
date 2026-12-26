@@ -100,6 +100,7 @@ const MUTATORS = new Set([
   'set',
   'delete',
   'add',
+  'clear',
 ]);
 /** A function that these get is an element and no callback. */
 const TAKES_VALUES = new Set(['push', 'unshift', 'fill', 'includes', 'indexOf', 'lastIndexOf', 'concat']);
