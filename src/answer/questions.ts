@@ -261,6 +261,8 @@ export class Investigation {
               [node.right, b],
             ];
       case 'AssignmentExpression':
+        // The decision of `??=` is about the old value on the left.
+        if (trace.kind(id) === EventKind.Branch) return [[node.left as Node, a]];
         return [[node.right, IN_A.has(trace.kind(id)) ? a : b]];
       case 'MemberExpression':
         return [[node.object, a]];
@@ -662,7 +664,7 @@ const timesText = (times: number): string => (times > 1 ? ` (${times} times)` : 
 
 const STORING_KINDS = new Set<EventKind>([EventKind.Assign, EventKind.Write, EventKind.Attempt]);
 /** Assignments of variables; the others have the target there. */
-const IN_A = new Set<EventKind>([EventKind.Assign, EventKind.Pick, EventKind.Branch]);
+const IN_A = new Set<EventKind>([EventKind.Assign, EventKind.Pick]);
 const PARAMETERS = new Set<EventKind>([EventKind.Param, EventKind.ForeignParam, EventKind.Catch]);
 const VALUE_KINDS = new Set<EventKind>([
   ...[EventKind.Assign, EventKind.Operation, EventKind.Read, EventKind.ReadComputed, EventKind.Write],

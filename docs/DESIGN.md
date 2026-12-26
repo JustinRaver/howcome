@@ -227,7 +227,8 @@ Where a program can notice the recorder:
   afterwards. Programs that read `CallSite` objects themselves see the frames.
 - Places in stack traces are the ones of Node, with a few exceptions inside the same expression. For example, Node marks
   the argument of `call(...none)` in the line that it prints when the program dies, and howcome marks the call. For
-  `class A extends {}` Node reports the start of the function around it, and howcome the class.
+  `class A extends {}` Node reports the start of the function around it, and howcome the class. For `delete none[2]` in a
+  field of a class Node can report line 1, and howcome the field.
 - A `TypeError` that quotes the code can quote it in other words, for example `(intermediate value).id is not a function`
   instead of `nothing.id is not a function`. This happens in nested spreads and conditions, and for objects that are not
   iterable. The type of the error is always the same.

@@ -212,6 +212,8 @@ export class Places {
   /** The parts of an expression that had a value before the expression failed. */
   private addFailed(id: number, node: Node): void {
     const { graph, trace } = this.investigation;
+    // In `a.n += 1` the addition can fail instead, and its own event has all the parts.
+    if (trace.value(trace.a(id))?.tag === Tag.Open) return;
     const culprit = this.culprit(node);
     if (culprit) this.addUse(culprit, { id: momentBefore(id), origin: trace.a(id) }, null);
     const target = node.type === 'AssignmentExpression' ? node.left : node;

@@ -189,3 +189,17 @@ console.log(
   recursive,
   greeting,
 );
+var mark = { a: Symbol('s'), n: 1n };
+var by = 1;
+var key = 'n';
+var failures = 0;
+try {
+  mark.a += by;
+} catch (error) {
+  failures++;
+}
+try {
+  mark[key] *= by;
+} catch (error) {
+  failures++;
+}

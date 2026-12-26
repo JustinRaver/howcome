@@ -68,6 +68,25 @@ make(1);`,
     [4, 'self', /self is Item/, /returned 2|1 \+ 1/],
   ],
 
+  'the object is not blamed when the calculation in `+=` fails': [
+    `const mark = { a: Symbol('s') };
+try { mark.a += 1; } catch {}
+let none = null;
+try { none.a += 1; } catch {}`,
+    [2, 'mark', /^mark is \{ a: Symbol\(s\) \}/, /nothing|of 2 values/],
+    [4, 'none', /^none is null/, /nothing|of 2 values/],
+  ],
+
+  'the old value of `??=` belongs to the left side': [
+    `const five = 5, box = {};
+let v = 1;
+box.id ??= five;
+v ||= five;`,
+    [3, 'five', /^five is 5/, /undefined/],
+    [3, 'box.id', /^box\.id is 5/],
+    [4, 'v', /^v is 1/, /five/],
+  ],
+
   'a field that the engine refuses is not said to be there': [
     `class Gives { constructor(object) { return object; } }
 class Adds extends Gives { extra = 1; }

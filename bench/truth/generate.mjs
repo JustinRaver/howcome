@@ -380,6 +380,14 @@ export function generate(seed) {
       const target = some('object', 'instance');
       if (target) line(`${target}.${pick(KEYS)}${pick(['++', ' += 1', ' ??= 5', ' ||= "or"', ' &&= 0'])};`);
     },
+    // Often the calculation fails, but not the access to the object.
+    compound: () => {
+      const target = some('object', 'instance');
+      if (!target) return;
+      const key = pick([`.${pick(KEYS)}`, `['${pick(KEYS)}']`]);
+      const operator = pick(['+=', '-=', '*=', '**=', '??=', '||=']);
+      line(`${target}${key} ${operator} ${pick([numeric(), value(1), '1n', '1n'])};`);
+    },
     delete: () => {
       const target = mutable('object', 'instance', 'array');
       if (target) line(`delete ${target}${pick([`.${pick(KEYS)}`, `[${int(4)}]`])};`);
