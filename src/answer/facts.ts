@@ -68,8 +68,8 @@ export type Fact =
   | { kind: 'deletes'; key: string; isEntry: boolean }
   /** The assignment replaces a newer value than the one that it was calculated from. */
   | { kind: 'stale'; replaced: string; place: string; older: string }
-  /** The assignment replaces what a call has stored that started later. */
-  | { kind: 'replaced'; value: string; place: string }
+  /** The assignment replaces a value that its code does not show. `isHere`: the same line had stored it. */
+  | { kind: 'replaced'; value: string; place: string; isHere: boolean }
   /** The change went through `name`, and the value was read through `other`. `isElsewhere`: both have the same text. */
   | { kind: 'same object'; name: string; other: string; type: string; isElsewhere: boolean }
   /** An array changed its length while `by` went over it: `count` elements instead of `expected`. */
@@ -101,7 +101,7 @@ export type Fact =
   | { kind: 'boolean order'; value: boolean; a: string; b: string }
   /**
    * A decision that kept some code from running, with what that code would have changed when that is certain. `isAgain`:
-   * the rounds of the loop before did change it.
+   * the condition itself did change it, or the rounds of the loop before.
    */
   | { kind: 'skipped'; decision: Fact; what: string | null; isAgain: boolean };
 
@@ -335,7 +335,7 @@ export function say(fact: Fact): string {
     case 'stale':
       return `replaces ${fact.replaced} from ${fact.place}, but was calculated from the older value ${fact.older}`;
     case 'replaced':
-      return `replaces ${fact.value} from ${fact.place}`;
+      return `replaces ${fact.value} ${fact.isHere ? 'that was stored here before' : `from ${fact.place}`}`;
     case 'same object':
       return `${fact.name} is the same ${fact.type} as ${fact.other}${fact.isElsewhere ? ' of another object' : ''}`;
     case 'other length': {

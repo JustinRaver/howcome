@@ -167,6 +167,34 @@ export class Lineage {
     return 0;
   }
 
+  /** The place in a list that a loop, a callback or `list[i]` has taken an element from; null for everything else. */
+  spotOf(id: number): Spot | null {
+    const { graph } = this;
+    const { trace, objects } = graph;
+    const at = trace.c(id);
+    switch (trace.kind(id)) {
+      case EventKind.Item:
+        return { object: graph.objectId(trace.a(id)), position: at, moment: id };
+      case EventKind.ReadComputed: {
+        const [object, key] = [trace.list(at, 0), objects.keyText(trace.list(at, 1))];
+        const isElement = objects.kindOf(object) === ObjectKind.Array && /^\d+$/.test(key);
+        return isElement ? { object, position: Number(key), moment: id } : null;
+      }
+      case EventKind.Param: {
+        const call = trace.b(id);
+        if (!trace.has(call) || !graph.isCallback(call)) return null;
+        const caller = trace.decision(call);
+        // `reduce` gives the sum first.
+        const isElement = at === (/reduce(Right)?$/.test(trace.extra(caller).t ?? '') ? 1 : 0);
+        const position = isElement ? graph.element(call) : null;
+        if (position === null) return null;
+        return { object: graph.objectId(graph.receiver(caller)), position, moment: call };
+      }
+      default:
+        return null;
+    }
+  }
+
   /** How an element came to its place; null when that is not certain. */
   arrival(spot: Spot): Arrival | null {
     const { objects } = this.graph;
@@ -261,10 +289,16 @@ export class Lineage {
     const origin = trace.list(trace.c(change), 2 + position);
     const call = trace.decision(change);
     const method = this.graph.builtin(call);
-    if (method === 'sort' || method === 'reverse') {
-      const source = { object, position: 0, moment: change - 1 };
-      return this.reordered(source, value, origin, call);
+    const moment = change - 1;
+    if (method === 'reverse') {
+      const from = {
+        object,
+        position: this.graph.objects.stateAt(object, moment).size - 1 - position,
+        moment,
+      };
+      return { way: 'moved', event: 0, origin, from: [from], arrangedBy: call };
     }
+    if (method === 'sort') return this.reordered({ object, position: 0, moment }, value, origin, call);
     return method === 'fill' ? { way: 'stored', event: change, origin, from: [] } : null;
   }
 

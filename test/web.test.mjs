@@ -16,7 +16,9 @@ const stories = fileURLToPath(new URL('stories/', import.meta.url));
 const programs = [
   ...readdirSync(stories)
     .filter((name) => name.endsWith('.js'))
-    .map((name) => ({ name: name.replace(/js$/, 'mjs'), source: readFileSync(stories + name, 'utf8') })),
+    .map((name) => ({ name: name.replace(/js$/, 'mjs'), source: readFileSync(stories + name, 'utf8') }))
+    // A browser has no modules of Node.
+    .filter(({ source }) => !source.includes("from 'node:")),
   ...Object.entries(PROGRAMS).map(([name, source]) => ({ name: `${name}.mjs`, source })),
 ];
 

@@ -1,5 +1,5 @@
-import { type Binding, children, type FunctionNode, isFunction, type Node } from '../instrument/scope.js';
-import type { Change, Changes, Member, SourceFile } from './source.js';
+import { type Binding, children, isFunction, type Node } from '../instrument/scope.js';
+import type { Change, Changes, Expression, Member, SourceFile } from './source.js';
 
 /** Code that did not run because of a decision. */
 export interface Skipped {
@@ -29,20 +29,19 @@ const CAN_RUN_OTHERS = new Set<Node['type']>([
  * `if (isNew) { next(); list[i] = x; }`, the call of `next` can give `i` another value before the assignment.
  */
 export class Kept {
-  /** For `node`, the object or the key of a change in skipped code. */
-  finds(node: Node, change: Member, skipped: Skipped): Finds {
+  /** For the object or the key of a change in skipped code. */
+  finds({ node, calls }: Expression, change: Member, skipped: Skipped): Finds {
     const { source, by } = skipped;
     switch (node.type) {
       case 'Literal':
         return 'the same';
       case 'ThisExpression':
-        return change.calls.length === 0 ? 'the same' : 'unknown';
+        return calls.length === 0 ? 'the same' : 'unknown';
       case 'Identifier': {
         const binding = source.bindings.get(node);
         if (!binding || !isVisible(binding, by)) return 'unknown';
         // Every call makes the variables of its function anew, also when the function calls itself.
-        if (change.calls.some((call) => isInside(binding.scope.node, calledBy(call, source))))
-          return 'unknown';
+        if (calls.some((call) => isInside(binding.scope.node, source.calledBy(call)))) return 'unknown';
         if (this.before(change, skipped, 'sets').some((set) => set.binding === binding))
           return 'something else';
         const isKept = !binding.assigned || isPrivate(binding, by, source);
@@ -54,7 +53,7 @@ export class Kept {
         const changes = this.before(change, skipped, 'members');
         if (changes.some(({ key }) => key === name)) return 'something else';
         const isUnknown = changes.some(({ computed }) => computed) || this.runsOthers(change, skipped);
-        return isUnknown ? 'unknown' : this.finds(node.object, change, skipped);
+        return isUnknown ? 'unknown' : this.finds({ node: node.object, calls }, change, skipped);
       }
       default:
         return 'unknown';
@@ -83,7 +82,7 @@ export class Kept {
     let code = this.code(skipped);
     for (const call of calls) {
       if (runsBefore(code, call, source) || runsBefore([...children(call)], null, source)) return true;
-      const called = calledBy(call, source);
+      const called = source.calledBy(call);
       if (!called) return true;
       code = [...called.params, called.body];
     }
@@ -95,7 +94,7 @@ export class Kept {
 function isBefore(one: Change, other: Change, code: Node[], source: SourceFile): boolean {
   const [a, b] = [one.calls[0] ?? one.at, other.calls[0] ?? other.at];
   if (a === b) {
-    const called = one.calls[0] && other.calls[0] ? calledBy(a, source) : null;
+    const called = one.calls[0] && other.calls[0] ? source.calledBy(a) : null;
     if (!called) return false;
     const [inner, end] = [one, other].map(({ at, calls }) => ({ at, calls: calls.slice(1) }));
     return isBefore(inner!, end!, [called.body], source);
@@ -107,12 +106,6 @@ function isBefore(one: Change, other: Change, code: Node[], source: SourceFile):
   if (isInside(b, a)) return a.type === 'ForOfStatement' || a.type === 'ForInStatement';
   if (isInside(a, b)) return other.calls.length > 0;
   return a.start < b.start;
-}
-
-/** The function that a call names. */
-function calledBy(call: Node, source: SourceFile): FunctionNode | null {
-  const called = call.type === 'CallExpression' && source.bindings.get(call.callee)?.value;
-  return called && isFunction(called) ? called : null;
 }
 
 const isInside = (node: Node, outer: Node | null): boolean =>

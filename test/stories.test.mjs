@@ -28,6 +28,7 @@ const BUGS = {
   'object-in-text': 8,
   'off-by-one': 3,
   'override-order': 3,
+  'same-key': 9,
   'shared-reference': 5,
   'skipped-branch': 3,
   'sort-numbers': 2,

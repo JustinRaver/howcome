@@ -163,8 +163,9 @@ export class RowBuilder {
       }
       if (id < 0 && (row.code.includes(text) || isQuotedIn(text, row.code))) return;
       const note: Note = { event: id, parent: cause.parent?.id ?? 0, fact, text, before: '' };
-      // "x is undefined" says less than "x is undefined: the object has no x".
-      const same = notes.findIndex((other) => other.text.startsWith(text) || text.startsWith(other.text));
+      const isSame = (other: Note): boolean =>
+        (continues(other.text, text) || continues(text, other.text)) && !this.isApart(other.event, id);
+      const same = notes.findIndex(isSame);
       if (same < 0) notes.push(note);
       else if (text.length > notes[same]!.text.length) notes[same] = note;
     };
@@ -208,12 +209,17 @@ export class RowBuilder {
 
   /**
    * At most `MOST_NOTES` notes. The first ones are about the run of the line that the answer needs, and of those the
-   * telling ones, because the end of a long row is cut. Notes of another run of the line say so.
+   * telling ones, because the end of a long row is cut. Notes of another run of the line say so, and older or newer
+   * values of the same variable.
    */
   private select(notes: Note[], first: number): Note[] {
     if (notes.length < 2) return notes;
-    const main = notes.some(({ event }) => !this.isApart(first, event)) ? first : notes[0]!.event;
-    const isMain = ({ event }: Note): boolean => !this.isApart(main, event);
+    const main = this.innermost(
+      notes.some(({ event }) => !this.isApart(first, event)) ? first : notes[0]!.event,
+      notes,
+    );
+    const contradicted = contradictions(notes.filter(({ event }) => !this.isApart(main, event)));
+    const isMain = (note: Note): boolean => !contradicted.has(note) && !this.isApart(main, note.event);
     const isTelling = ({ fact }: Note): boolean => this.notes.isTelling(fact);
     const own = notes.filter(isMain);
     const others = notes.filter((note) => !isMain(note));
@@ -231,16 +237,34 @@ export class RowBuilder {
       if (fact.kind === 'same object' || fact.kind === 'replaced')
         for (const note of notes) if (note.event === event) chosen.add(note);
     const isAfter = ({ fact }: Note): boolean => fact.kind === 'later';
-    const isLater = ({ event }: Note): boolean => this.strands.of(event)[0]! > this.strands.of(main)[0]!;
+    const isLater = (note: Note): boolean => {
+      const other = contradicted.get(note);
+      if (other) return note.event > other.event;
+      return this.strands.of(note.event)[0]! > this.strands.of(main)[0]!;
+    };
     let last = '';
+    let sameMark: Note[] = [];
     for (const note of [...otherTelling, ...otherPlain]) {
       if (!chosen.has(note) || namesTime(note.fact)) continue;
       const way = isLater(note) ? 'later: ' : 'earlier: ';
-      if (way !== last) note.before = way;
+      sameMark.push(note);
+      if (way === last && contradictions(sameMark).size === 0) continue;
+      note.before = way;
       last = way;
+      sameMark = [note];
     }
     const inOrder = [...telling, ...plain, ...otherTelling, ...otherPlain].filter((note) => chosen.has(note));
     return [...inOrder.filter((note) => !isAfter(note)), ...inOrder.filter(isAfter)];
+  }
+
+  /**
+   * A call such as `Array.from(…)` belongs to all runs of the function that it calls, so the first note about one of
+   * them decides which run the others are compared with.
+   */
+  private innermost(id: number, notes: Note[]): number {
+    const depth = (event: number): number => (event > 0 ? this.strands.of(event).length : 0);
+    for (const { event } of notes) if (depth(event) > depth(id) && !this.isApart(id, event)) id = event;
+    return id;
   }
 
   /** Whether an event belongs to another run of the line. */
@@ -379,6 +403,10 @@ export class RowBuilder {
   }
 }
 
+/** "x is 1" says less than "x is 1 (element 3)", but something else than "x is 10". */
+const continues = (note: string, start: string): boolean =>
+  note.startsWith(start) && /^(: |, | \(| from | after )/.test(note.slice(start.length));
+
 /** Notes such as "word is "tea" (element 3)" already tell which round of a loop they are about, or are about all. */
 const namesTime = (fact: Fact): boolean =>
   (fact.kind === 'item' && fact.position >= 0) || fact.kind === 'other length' || fact.kind === 'later';
@@ -399,8 +427,27 @@ function operandOf(node: Node): Node | null {
   }
 }
 
+/** Notes that give a name another value than a note before them does, with that note. */
+function contradictions(notes: Note[]): Map<Note, Note> {
+  const valueOf = ({ fact }: Note): { name: string; value: string } | null => {
+    if (fact.kind === 'value') return { name: fact.name, value: fact.value };
+    return fact.kind === 'read' ? { name: fact.text, value: fact.value } : null;
+  };
+  const told = new Map<string, { note: Note; value: string }>();
+  const found = new Map<Note, Note>();
+  for (const note of notes) {
+    const { name, value } = valueOf(note) ?? {};
+    if (name === undefined || value === undefined) continue;
+    const before = told.get(name);
+    if (!before) told.set(name, { note, value });
+    else if (before.value !== value) found.set(note, before.note);
+  }
+  return found;
+}
+
 /** Literals are often written with other quotes than the ones in the note. */
 function isQuotedIn(note: string, code: string): boolean {
-  const text = /^"(.*)"$/.exec(note)?.[1];
+  // Only between double quotes, a double quote needs a backslash.
+  const text = /^"(.*)"$/.exec(note)?.[1]?.replaceAll('\\"', '"');
   return text !== undefined && (code.includes(`'${text}'`) || code.includes(`\`${text}\``));
 }

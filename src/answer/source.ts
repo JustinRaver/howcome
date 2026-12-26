@@ -1,6 +1,14 @@
 import type * as acorn from 'acorn';
 import { parse } from '../instrument/index.js';
-import { analyze, type Binding, children, isFunction, type Node, patternNames } from '../instrument/scope.js';
+import {
+  analyze,
+  type Binding,
+  children,
+  type FunctionNode,
+  isFunction,
+  type Node,
+  patternNames,
+} from '../instrument/scope.js';
 import { SiteKind } from '../instrument/sites.js';
 import type { TraceFile } from '../trace/format.js';
 import { addAll } from './lists.js';
@@ -17,8 +25,8 @@ export interface Arms {
 export interface Changes {
   bindings: Set<Binding>;
   sets: (Change & { binding: Binding })[];
-  /** Local functions that the code calls; what they change is included. */
-  followed: Set<Node>;
+  /** Local functions that the code calls, with their changes of what they are given. All they change is included. */
+  followed: Map<Node, Given[]>;
   properties: Set<string>;
   /** Variables and properties that hold an object whose contents the code changes, as in `list.push(x)`. */
   contents: Set<Binding | string>;
@@ -34,18 +42,33 @@ export interface Change {
   calls: Node[];
 }
 
+/** Names an object, or a property as in `list[i] = x`. */
+export interface Expression {
+  node: Node;
+  /** The calls that lead to the function whose variables are meant; none for those of the code itself. */
+  calls: Node[];
+}
+
 /** A change of an object: of the property `key`, or of its contents when that is null. */
 export interface Member extends Change {
   key: string | null;
-  /** The expression for the object. */
-  object: Node;
-  /** The expression for the name of the property, as in `list[i] = x`. */
-  computed: Node | null;
+  object: Expression;
+  /** The name of the property when the code calculates it. */
+  computed: Expression | null;
+}
+
+/** A change of something that a function was given, in the words of this function. */
+interface Given {
+  member: Member;
+  /** The number of calls that lead to the function. */
+  depth: number;
 }
 
 const MUTATORS = new Set(
   'push unshift pop shift splice sort reverse fill set add delete clear append'.split(' '),
 );
+/** Calls of functions that were followed before are passed over when the code changes more objects than this. */
+const MOST_MEMBERS = 500;
 const LOOPS = new Set([
   ...['WhileStatement', 'DoWhileStatement', 'ForStatement'],
   ...['ForOfStatement', 'ForInStatement'],
@@ -300,7 +323,7 @@ export class SourceFile {
         contents: new Set(),
         members: [],
         throws: false,
-        followed: new Set(),
+        followed: new Map(),
       };
       this.changesOf.set(node, changes);
       const loop = this.parents.get(node);
@@ -327,6 +350,26 @@ export class SourceFile {
     if (parent?.type === 'Property' && !parent.computed && parent.key.type === 'Identifier')
       return parent.key.name;
     return null;
+  }
+
+  private readonly readAt = new Map<number, Set<Binding>>();
+  /** The variables that the code of a place reads itself, without those that only functions inside of it read. */
+  readsOf(siteId: number): Set<Binding> {
+    let reads = this.readAt.get(siteId);
+    if (reads) return reads;
+    this.readAt.set(siteId, (reads = new Set()));
+    const node = this.node(siteId);
+    const parent = node && this.parents.get(node);
+    // The place of `const total = price * 2` is the name.
+    const isTarget = parent?.type === 'VariableDeclarator' && parent.id === node;
+    const open = isTarget ? [parent.init] : node ? headOf(node) : [];
+    for (let at = open.pop(); at !== undefined; at = open.pop()) {
+      if (!at || isFunction(at)) continue;
+      const binding = at.type === 'Identifier' && this.bindings.get(at);
+      if (binding) reads.add(binding);
+      open.push(...children(at));
+    }
+    return reads;
   }
 
   private settersByBinding: Map<Binding, Node[]> | null = null;
@@ -369,9 +412,12 @@ export class SourceFile {
           : property.type === 'PrivateIdentifier'
             ? `#${property.name}`
             : null;
-      if (key === null) into.contents.add(this.holder(object) ?? '');
-      else into.properties.add(key);
-      into.members.push({ key, object, computed: key === null ? property : null, at, calls });
+      if (key !== null) into.properties.add(key);
+      const one = { node: object, calls };
+      this.addMember(
+        { key, object: one, computed: key === null ? named(property, calls) : null, at, calls },
+        into,
+      );
       return;
     }
     for (const name of patternNames(pattern)) {
@@ -390,18 +436,116 @@ export class SourceFile {
       this.addTarget(node.argument, into, node, calls);
     else if (node.type === 'CallExpression' && node.callee.type === 'MemberExpression') {
       const { object, property } = node.callee;
-      if (property.type === 'Identifier' && MUTATORS.has(property.name)) {
-        into.contents.add(this.holder(object) ?? '');
-        into.members.push({ key: null, object, computed: null, at: node, calls });
-      }
-    } else if (node.type === 'CallExpression' && node.callee.type === 'Identifier') {
-      const called = this.bindings.get(node.callee)?.value;
-      if (called && isFunction(called) && !into.followed.has(called)) {
-        into.followed.add(called);
-        this.collectChanges(called.body, into, [...calls, node]);
-      }
-    } else if (node.type === 'ThrowStatement') into.throws = true;
+      if (property.type === 'Identifier' && MUTATORS.has(property.name))
+        this.addMember({ key: null, object: { node: object, calls }, computed: null, at: node, calls }, into);
+    } else if (node.type === 'CallExpression') this.followCall(node, into, calls);
+    else if (node.type === 'ThrowStatement') into.throws = true;
     for (const child of children(node)) this.collectChanges(child, into, calls);
+  }
+
+  /** The function of this file whose code a call runs, when its name never stands for another one. */
+  calledBy(call: Node): FunctionNode | null {
+    if (call.type !== 'CallExpression' || call.callee.type !== 'Identifier') return null;
+    const binding = this.bindings.get(call.callee);
+    if (!binding || binding.assigned || binding.isUntracked || binding.declarations !== 1) return null;
+    const called = binding.value;
+    // The call of a generator only makes an iterator.
+    return called && isFunction(called) && !called.generator ? called : null;
+  }
+
+  private followCall(call: Node, into: Changes, calls: Node[]): void {
+    const called = this.calledBy(call);
+    if (!called) return;
+    const known = into.followed.get(called);
+    if (!known) {
+      into.followed.set(called, []);
+      this.collectChanges(called.body, into, [...calls, call]);
+    } else if (!calls.some((one) => this.calledBy(one) === called)) {
+      // The code of the function is known, but this call can give it something else.
+      for (const { member, depth } of [...known]) {
+        if (into.members.length > MOST_MEMBERS) return;
+        const again = (chain: Node[]): Node[] =>
+          chain.length ? [...calls, call, ...chain.slice(depth)] : chain;
+        const [object, computed] = [member.object, member.computed].map(
+          (one) => one && { node: one.node, calls: again(one.calls) },
+        );
+        const added = { ...member, object: object!, computed: computed!, calls: again(member.calls) };
+        this.addMember(added, into, calls.length);
+      }
+    }
+  }
+
+  /**
+   * Adds a change of an object, and names the object as the code that called the function does. Only the functions of
+   * the first `fresh` calls do not know this change yet.
+   */
+  private addMember(member: Member, into: Changes, fresh = member.calls.length): void {
+    const isContents = member.key === null;
+    if (isContents) into.contents.add(this.holder(member.object.node) ?? '');
+    for (let depth = member.calls.length; depth > 0; depth--) {
+      const call = member.calls[depth - 1]!;
+      const [object, computed] = [member.object, member.computed].map((one) =>
+        one?.calls.length === depth ? this.asGiven(one, call) : null,
+      );
+      if (!object && !computed) break;
+      if (depth <= fresh) into.followed.get(this.calledBy(call)!)!.push({ member, depth });
+      member = { ...member, object: object ?? member.object, computed: computed ?? member.computed };
+      if (isContents) into.contents.add(this.holder(member.object.node) ?? '');
+    }
+    into.members.push(member);
+  }
+
+  /** `cart.items` for `list.items` when the call `add(cart)` gives the function its `list`; null when it has no name. */
+  private asGiven({ node, calls }: Expression, call: Node): Expression | null {
+    const called = this.calledBy(call);
+    if (!called || call.type !== 'CallExpression') return null;
+    const find = (name: Node): Node | null => {
+      if (name.type === 'MemberExpression' && !name.computed) {
+        const object = find(name.object);
+        return object && { ...name, object: object as acorn.Expression };
+      }
+      const binding = name.type === 'Identifier' ? this.bindings.get(name) : null;
+      if (binding?.kind !== 'param' || binding.assigned || binding.scope.node !== called) return null;
+      const position = called.params.findIndex((one) => this.bindings.get(one) === binding);
+      const given = call.arguments.slice(0, position + 1);
+      if (position < 0 || given.some(({ type }) => type === 'SpreadElement')) return null;
+      const argument = given[position];
+      return argument && isName(argument) ? argument : null;
+    };
+    const given = find(node);
+    return given && named(given, calls.slice(0, -1));
+  }
+}
+
+/** A literal means the same everywhere. */
+const named = (node: Node, calls: Node[]): Expression => ({
+  node,
+  calls: node.type === 'Literal' ? [] : calls,
+});
+
+/** Whether an expression only names something, so that it means the same for the function that gets it. */
+function isName(node: Node): boolean {
+  if (node.type === 'MemberExpression') return !node.computed && isName(node.object);
+  return node.type === 'Identifier' || node.type === 'ThisExpression' || node.type === 'Literal';
+}
+
+/** What is evaluated before the event of a node, which is not the body of a statement. */
+function headOf(node: Node): (Node | null | undefined)[] {
+  switch (node.type) {
+    case 'IfStatement':
+    case 'WhileStatement':
+    case 'DoWhileStatement':
+    case 'ForStatement':
+      return [node.test];
+    case 'ForOfStatement':
+    case 'ForInStatement':
+      return [node.right];
+    case 'SwitchStatement':
+      return [node.discriminant];
+    case 'AssignmentExpression':
+      return node.operator === '=' && node.left.type === 'Identifier' ? [node.right] : [node];
+    default:
+      return [node];
   }
 }
 

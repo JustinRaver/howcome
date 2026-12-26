@@ -1,5 +1,5 @@
 import { type Binding, children, isFunction, type Node } from '../instrument/scope.js';
-import { EventKind, ObjectKind } from '../trace/kinds.js';
+import { EventKind } from '../trace/kinds.js';
 import type { Graph } from './graph.js';
 import type { Spot } from './lineage.js';
 import type { SourceFile } from './source.js';
@@ -82,7 +82,8 @@ export class Closures {
         case EventKind.Param: {
           const at = origin;
           [by, origin] = [trace.b(at), trace.a(at)];
-          if (origin < 0) return this.isShownBy(by, -origin, fn) ? by : this.inList(this.spotOf(at), fn);
+          if (origin < 0)
+            return this.isShownBy(by, -origin, fn) ? by : this.inList(this.graph.lineage.spotOf(at), fn);
           break;
         }
         case EventKind.Read:
@@ -103,7 +104,7 @@ export class Closures {
   /** Where an object or a list got the function that was read from it, when it is the function in the source. */
   private stored(read: number, fn: Node): number | null {
     const { lineage, objects, trace } = this.graph;
-    const spot = this.spotOf(read);
+    const spot = lineage.spotOf(read);
     if (spot) return this.inList(spot, fn);
     if (trace.kind(read) === EventKind.Item) return null;
     const at = trace.c(read);
@@ -115,25 +116,6 @@ export class Closures {
     const key = isNamed ? (trace.extra(read).t ?? '') : objects.keyText(trace.list(at, 1));
     const first = objects.propertyAt(object, key, maker)?.value;
     return first && objects.isSame(first, trace.value(read)) ? maker : null;
-  }
-
-  /** The place in a list that an element was taken from; null for everything else. */
-  private spotOf(id: number): Spot | null {
-    const { graph } = this;
-    const { trace, objects } = graph;
-    const at = trace.c(id);
-    if (trace.kind(id) === EventKind.Read) return null;
-    if (trace.kind(id) === EventKind.Item)
-      return { object: graph.objectId(trace.a(id)), position: at, moment: id };
-    if (trace.kind(id) === EventKind.ReadComputed) {
-      const [object, key] = [trace.list(at, 0), objects.keyText(trace.list(at, 1))];
-      const isElement = objects.kindOf(object) === ObjectKind.Array && /^\d+$/.test(key);
-      return isElement ? { object, position: Number(key), moment: id } : null;
-    }
-    const call = trace.b(id);
-    const position = at === 0 && trace.has(call) && graph.isCallback(call) ? graph.element(call) : null;
-    if (position === null) return null;
-    return { object: graph.objectId(graph.receiver(trace.decision(call))), position, moment: call };
   }
 
   private inList(from: Spot | null, fn: Node): number | null {

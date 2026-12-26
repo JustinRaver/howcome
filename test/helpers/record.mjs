@@ -1,3 +1,4 @@
+import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -31,6 +32,21 @@ export function howcome(folder, ...args) {
     env,
   });
   return { status, stdout, stderr };
+}
+
+/**
+ * Runs a program that fails, and asks questions about it. Each ask is a question, a pattern for the answer in one line,
+ * and one that must not be in it.
+ */
+export function checkAnswers(t, source, asks) {
+  const folder = temporaryFolder(t, { 'main.mjs': source });
+  assert.equal(howcome(folder, '--quiet', 'node', 'main.mjs').status, 1);
+  for (const [question, pattern, never] of asks) {
+    const { stdout } = howcome(folder, 'why', ...question.split(' ').filter(Boolean));
+    const answer = stdout.replace(/\s+/g, ' ');
+    if (pattern) assert.match(answer, pattern, question);
+    if (never) assert.doesNotMatch(answer, never, question);
+  }
 }
 
 export const openLastRun = (folder) => new Run(readRecording(lastRun(folder)));

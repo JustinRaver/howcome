@@ -1,4 +1,4 @@
-import type { Binding } from '../instrument/scope.js';
+import type { Binding, Node } from '../instrument/scope.js';
 import { SiteKind } from '../instrument/sites.js';
 import { EventKind } from '../trace/kinds.js';
 import type { Graph } from './graph.js';
@@ -9,7 +9,23 @@ const MOST_SEARCHED = 200_000;
 const LOOPS = new Set<SiteKind | undefined>([SiteKind.Loop, SiteKind.ForOf, SiteKind.ForIn]);
 const STORES = new Set<EventKind>([EventKind.Assign, EventKind.Operation, EventKind.Item]);
 
-/** Tells whether the rounds of a loop changed something before the loop came to its end. */
+/** What a decision looks at. */
+function testOf(node: Node): Node | null | undefined {
+  switch (node.type) {
+    case 'IfStatement':
+    case 'WhileStatement':
+    case 'DoWhileStatement':
+    case 'ForStatement':
+    case 'ConditionalExpression':
+      return node.test;
+    case 'LogicalExpression':
+      return node.left;
+    default:
+      return null;
+  }
+}
+
+/** Tells whether something was changed just before a decision: by its condition, or by the rounds of the loop. */
 export class Rounds {
   constructor(
     private readonly graph: Graph,
@@ -17,25 +33,57 @@ export class Rounds {
   ) {}
 
   /**
-   * Whether a loop had already changed `name` when `end` happened; false for all other decisions, and null when it is
-   * not known. `use`: the event that depends on the variable, the property or the object of this name.
+   * Whether the condition of the decision `end` has changed `name`, as in `if (!(match = next())) match = last`, or
+   * a loop before its end; null when it is not known. `use`: the event that depends on the variable, the property or
+   * the object of this name.
    */
   changed(end: number, name: string, use: number): boolean | null {
     const { trace } = this.graph;
-    if (!LOOPS.has(trace.siteKind(end))) return false;
-    const first = this.firstRound(end);
-    if (first === 0) return false;
-    if (first === null || use <= 0 || !trace.has(use)) return null;
-    const isInRound = (id: number): boolean => id > first && id < end && this.isInRound(id, end);
+    const test = this.testThatChanges(end, name);
+    const firstRound = LOOPS.has(trace.siteKind(end)) ? this.firstRound(end) : 0;
+    if (firstRound === 0 && !test) return false;
+    if (firstRound === null || use <= 0 || !trace.has(use)) return null;
+    const first = firstRound || Math.max(trace.decision(end), 0);
+    const isBefore = (id: number): boolean =>
+      id > first &&
+      id < end &&
+      ((firstRound > 0 && this.isInRound(id, end)) || (!!test && this.isInTest(id, end, test)));
     const object = this.objectWith(name, end, use);
     if (object) {
       const isOwn = (id: number): boolean => object.key === null || this.keyOf(id) === object.key;
-      return this.graph.objects.changesOf(object.id).some((id) => isOwn(id) && isInRound(id));
+      return this.graph.objects.changesOf(object.id).some((id) => isOwn(id) && isBefore(id));
     }
     const binding = this.bindingOf(end, name);
     if (!binding || end - first > MOST_SEARCHED) return null;
     for (let id = end - 1; id > first; id--)
-      if (STORES.has(trace.kind(id)) && this.stores(id, binding) && isInRound(id)) return true;
+      if (STORES.has(trace.kind(id)) && this.stores(id, binding) && isBefore(id)) return true;
+    return false;
+  }
+
+  /** The condition of a decision, when its code can change something of this name. */
+  private testThatChanges(end: number, name: string): Node | null {
+    const { trace } = this.graph;
+    const file = trace.fileOfSite(trace.siteId(end));
+    const node = this.graph.node(end);
+    const test = node && testOf(node);
+    if (!file || !test) return null;
+    const { bindings, contents, properties } = this.graph.source(file).changes(test);
+    const isIt = (one: Binding | string | null): boolean =>
+      (one === null || typeof one === 'string' ? one : one.name) === name;
+    return properties.has(name) || [...bindings, ...contents].some(isIt) ? test : null;
+  }
+
+  /** Whether an event belongs to the condition of this run of a decision, or to a call that the condition made. */
+  private isInTest(id: number, end: number, test: Node): boolean {
+    const { trace } = this.graph;
+    const file = trace.fileOfSite(trace.siteId(end));
+    const start = trace.decision(end);
+    for (let at = id; trace.has(at) && at > start; at = trace.decision(at)) {
+      if (trace.decision(at) !== start) continue;
+      const siteId = trace.siteId(at);
+      const [, from, to] = trace.site(siteId) ?? [0, -1, -1];
+      return trace.fileOfSite(siteId) === file && from >= test.start && to <= test.end;
+    }
     return false;
   }
 
@@ -87,15 +135,15 @@ export class Rounds {
     return this.graph.objects.keyOfWrite(change);
   }
 
-  /** The variable of this name that the loop changes. */
+  /** The variable of this name that the skipped code changes. */
   private bindingOf(end: number, name: string): Binding | null {
     const { trace } = this.graph;
     const file = trace.fileOfSite(trace.siteId(end));
     const node = this.graph.node(end);
     if (!file || !node) return null;
     const source = this.graph.source(file);
-    const parts = source.arms(node)?.yes ?? [];
-    const found = parts.flatMap((part) => [...source.changes(part).bindings]);
+    const { yes, no } = source.arms(node) ?? { yes: [], no: [] };
+    const found = [...yes, ...no].flatMap((part) => [...source.changes(part).bindings]);
     return found.find((binding) => binding.name === name) ?? null;
   }
 

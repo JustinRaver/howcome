@@ -25,6 +25,22 @@ console.log(it, more, list, box, none);`,
   assert.match(why('main.js:4', 'none'), /none is \{\} /);
 });
 
+test('a generator has its name also when nothing is known about where it was made', (t) => {
+  const source = `const { pages } = require('made');
+function* ids() { yield 1; }
+const own = ids();
+let n = 0;
+for (let i = 0; i < 300000; i++) n += i;
+const both = [own, pages()];`;
+  const folder = temporaryFolder(t, {
+    'main.js': source,
+    'node_modules/made/index.js': 'exports.pages = async function* () { yield 1; };',
+  });
+  howcome(folder, '--quiet', '--events', '0.1', 'node', 'main.js');
+  const { stdout } = howcome(folder, 'why', 'main.js:6', 'both');
+  assert.match(stdout, /both is \[a generator, an async generator\]/);
+});
+
 test('the operand on the right of || is the value', (t) => {
   const { why } = asking(t, `const rate = 0;\nconst used = rate || 0.05;\nconst own = 3 || 5;`);
   assert.match(why('main.js:2'), /the left side is 0, so the value is 0\.05/);

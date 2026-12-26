@@ -28,6 +28,8 @@ import { isLocalMethod, localTime, timeZoneOf } from './local-time.js';
 const OBJECT_NAMES = new Set(Object.getOwnPropertyNames(Object.prototype));
 const ARRAY_NAMES = new Set(Object.getOwnPropertyNames(Array.prototype));
 const SEARCHES = new Set(['find', 'findLast', 'findIndex', 'findLastIndex', 'filter', 'some', 'every']);
+/** With more names, a similar one is there by chance, and to search it for each lookup of a cache takes seconds. */
+const MOST_NAMES = 2000;
 const NOTHING: Fact = { kind: 'nothing' };
 const BRANCHES: Partial<Record<SiteKind, BranchKind>> = {
   [SiteKind.Switch]: 'switch',
@@ -337,7 +339,7 @@ export class Notes {
         : { of: 'array', index, size: state.size };
     }
     const inside = INSIDE[state.kind];
-    const names = [...state.named.keys()].filter((name) => name !== inside);
+    const names = state.size > MOST_NAMES ? [] : [...state.named.keys()].filter((name) => name !== inside);
     const given = keyOrigin ? trace.value(keyOrigin) : undefined;
     if (given?.tag === Tag.Object)
       return { of: 'key object', given: this.format.value(given, id, 30), names };

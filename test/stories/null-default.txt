@@ -10,7 +10,6 @@ Error: Cannot connect to null:8080
                           host = 'localhost' is null, and null does not use the default; the argument is { host: null,
                           port: 8080 }; port = 80 is 8080
 #1   null-default.js:5  const settings = JSON.parse('{"host": null, "port": 8080}');
-                          JSON.parse("{\"host\": null, \"port\":…) gave { host: null, port: 8080 }; "{\"host\": null,
-                          \"port\": 8080}"
+                          JSON.parse("{\"host\": null, \"port\":…) gave { host: null, port: 8080 }
 
 Ask about one step: howcome why '#1'

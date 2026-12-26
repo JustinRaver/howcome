@@ -76,7 +76,21 @@ find a value, a **decision** edge to the reason why the code ran. Two kinds of e
   still 0. For a value that was read, howcome looks at the decisions between its definition and its use whose
   other branch would have changed that variable or property. (The literature calls this potential dependence.)
   `if (extra[key]) result[key] = extra[key];` is about another property each time, so howcome looks up what `key` and
-  `result` held when the condition ran (`src/answer/variables.ts`).
+  `result` held when the condition ran (`src/answer/variables.ts`). When the skipped code calls a function of the same
+  file, as in `if (isOpen) add(cart.items, book);`, its changes count too, under the names of the caller.
+
+An answer states that a condition kept `x` from being changed only when the skipped code would have found the same `x`:
+
+- It must not give the key or the object another value first, as in `if (isNew) { i++; list[i] = item; }`, and no other
+  code may do so while it waits or calls something (`src/answer/kept.ts`).
+- A variable must be the one of the same call or the same round of a loop. Two counters from one function have a `count`
+  each. A function sees the variables of the code that made it, so howcome follows the called function back to the event
+  that made it: through variables, parameters, properties, lists and `return` (`src/answer/closures.ts`).
+- The value must have been read after the condition. `rows.push({ price }); if (isMember) price = 9;` is no reason for
+  `rows[0].price`, so howcome looks for the literal or the call that put the value where it was found
+  (`src/answer/readers.ts`).
+
+When one of these is not known, the condition stays in the answer without that statement.
 
 The transitive closure of these edges is the _full slice_. It is large, so an answer shows only a part of it:
 
@@ -110,9 +124,9 @@ The transitive closure of these edges is the _full slice_. It is large, so an an
    are left out.
 
 Some causes are not to be seen in the line that is shown: the write went through another place that holds the same
-object, a call that had started earlier overwrote the result of a later one, an array got shorter while a loop went over
-it, an iterator had already given its elements, an inner variable has the same name, or a callback changed the value
-after it was used. `src/answer/overlooked.ts` finds these in the recording and adds a note to the step.
+object, a call that had started earlier overwrote the result of a later one, a second entry with the same key replaced
+the first one, an array got shorter while a loop went over it, an iterator had already given its elements, an inner
+variable has the same name, or a callback changed the value after it was used. `src/answer/overlooked.ts` finds these in the recording and adds a note to the step.
 
 Names play a part in two places, and only to choose among recorded events: an unrecorded function counts as a comparison
 when it is called something like `equal`, `same` or `is`, and a skipped method call counts as a change of its object when
@@ -126,8 +140,12 @@ callbacks, classes, async tasks and skipped conditions. One copy runs under howc
 that shares no code with the recorder and notes what happened at each place. Then every fact is compared with these
 notes. A second mode keeps so few events that the old ones are dropped.
 
+A sentence about code that did not run cannot be compared with a run. For each "…, so x was not changed here", the plain
+program runs once more, and only this one decision goes the other way (`turn.cjs`). Then the language itself shows
+whether the skipped code changes `x`. Decisions inside of the skipped code may go either way.
+
 `howcome why '#123'` continues from any step. The prices were tuned with the fault
-benchmark on seed 1, and gaps in the data flow were found with seeds 1 and 2; the numbers in the README are from seed 3.
+benchmark on seed 1, and gaps in the data flow were found with seeds 1 and 2; the README has the numbers of other seeds.
 
 `why-not` looks for the innermost condition around the line that was evaluated and went the other way, then for an
 exception that left the function first, then for a function that was never called.

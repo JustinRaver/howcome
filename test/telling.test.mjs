@@ -94,6 +94,26 @@ const result = sum;
   assert.ok(notes[2].every((note) => !/^(earlier|later)/.test(note)));
 });
 
+test('one name never has two values in a row without a mark', (t) => {
+  const { why } = run(
+    t,
+    `const tens = Array.from({ length: 12 }, (_, i) => i);
+const second = tens[1];
+let n = 5;
+if (n && (n = 1)) { n = 3; }
+const kept = n;
+`,
+  );
+  const [numbers] = Object.values(why(2, 'second').notes);
+  assert.ok(numbers.includes('i is 1'), numbers.join('; '));
+  assert.ok(!numbers.some((note) => /^i is (?!1$)/.test(note)), numbers.join('; '));
+  assert.deepEqual(why(5, 'kept').notes[4], [
+    'n is 3',
+    'the condition is 1, which counts as true',
+    'earlier: n is 1',
+  ]);
+});
+
 test('what a method of console returned is left out', (t) => {
   const { why, printed } = run(t, `const middle = 41;\nconsole.log('median', middle);\n`);
   const { summary, notes } = why(2);

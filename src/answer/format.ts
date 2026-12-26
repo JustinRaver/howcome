@@ -1,6 +1,5 @@
-import { isFunction } from '../instrument/scope.js';
 import { SiteKind } from '../instrument/sites.js';
-import { EventKind, ObjectKind, Tag } from '../trace/kinds.js';
+import { ASYNC_GENERATOR, GENERATOR, ObjectKind, Tag } from '../trace/kinds.js';
 import type { EncodedValue } from '../trace/read.js';
 import { MOST_OF_NAME, shorten } from './facts.js';
 import type { Graph } from './graph.js';
@@ -97,37 +96,21 @@ export class Formatter {
       case ObjectKind.Array:
         return this.array(state, slot, most, depth);
       default:
-        return this.stepper(id, state) ?? this.namedObject(state, visible, slot, most, depth);
+        return this.stepper(state) ?? this.namedObject(state, visible, slot, most, depth);
     }
   }
 
   /** Generators and iterators have nothing inside that can be seen. */
-  private stepper(id: number, { kind, className, isKnown, size, named }: ObjectState): string | null {
+  private stepper({ kind, className, isKnown, size, named }: ObjectState): string | null {
     if (kind !== ObjectKind.Object || !isKnown || size > 0 || named.size > 0) return null;
-    if (className === '') return this.generators().get(id) ?? null;
+    if (isGenerator(className)) return className;
     return / Iterator$/.test(className) ? `${/^[AEIOU]/.test(className) ? 'an' : 'a'} ${className}` : null;
   }
 
   /** Whether an object gives its elements only once. */
   isIterator(id: number): boolean {
-    if (this.generators().has(id)) return true;
-    return / Iterator$/.test(this.graph.objects.stateAt(id, this.graph.trace.end).className);
-  }
-
-  private known: Map<number, string> | null = null;
-  /** What the calls of recorded generator functions gave. */
-  private generators(): Map<number, string> {
-    if (this.known) return this.known;
-    this.known = new Map();
-    const { trace } = this.graph;
-    for (let id = trace.first; id < trace.end; id++) {
-      const value = trace.kind(id) === EventKind.Call ? trace.value(id) : undefined;
-      if (value?.tag !== Tag.Object || trace.a(id) >= 0) continue;
-      const node = this.graph.node(trace.a(id));
-      if (node && isFunction(node) && node.generator)
-        this.known.set(value.payload, node.async ? 'an async generator' : 'a generator');
-    }
-    return this.known;
+    const { className } = this.graph.objects.stateAt(id, this.graph.trace.end);
+    return isGenerator(className) || / Iterator$/.test(className);
   }
 
   private array(
@@ -192,6 +175,8 @@ export class Formatter {
     return open + space + parts.join(', ') + space + close;
   }
 }
+
+const isGenerator = (className: string): boolean => className === GENERATOR || className === ASYNC_GENERATOR;
 
 const plain = (name: string): string => name.toLowerCase().replace(/[^a-z0-9]/g, '');
 /** Longer names are made by programs, such as the keys of a cache, and nobody mistypes them. */

@@ -1,6 +1,6 @@
 import { Module } from 'node:module';
 import { types } from 'node:util';
-import { ObjectKind, Tag } from '../trace/kinds.js';
+import { ASYNC_GENERATOR, GENERATOR, ObjectKind, Tag } from '../trace/kinds.js';
 import { Log } from './log.js';
 import {
   eachEntry,
@@ -414,18 +414,29 @@ export class Heap {
     let name = this.classNameOf.get(prototype);
     if (name === undefined) {
       const constructor = types.isProxy(prototype) ? undefined : valueIn(prototype, 'constructor');
-      // Iterators of the language have no constructor of their own, but a tag such as "Array Iterator".
       const own =
         typeof constructor === 'function' && !types.isProxy(constructor)
           ? valueIn(constructor, 'name')
           : types.isProxy(prototype)
             ? ''
-            : valueIn(prototype, Symbol.toStringTag);
+            : tagFrom(prototype);
       name = this.log.string(typeof own === 'string' ? own : '');
       this.classNameOf.set(prototype, name);
     }
     return name;
   }
+}
+
+/** Iterators and generators of the language have no constructor of their own, but a tag such as "Array Iterator". */
+function tagFrom(prototype: object): unknown {
+  const tag = valueIn(prototype, Symbol.toStringTag);
+  if (tag !== undefined) return tag;
+  // Each generator function has a prototype of its own for its generators, and only the one above it has the tag.
+  const above = getPrototypeOf(prototype) as object | null;
+  if (above === null || types.isProxy(above)) return undefined;
+  const shared = valueIn(above, Symbol.toStringTag);
+  if (shared === 'Generator') return GENERATOR;
+  return shared === 'AsyncGenerator' ? ASYNC_GENERATOR : undefined;
 }
 
 /** Node keeps the exports of every file, and no package looks for the objects in them. */

@@ -2,21 +2,10 @@
 // with helper functions around the stored value, and with a test that does not wait.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { howcome, temporaryFolder } from './helpers/record.mjs';
-
-function answers(t, source, asks) {
-  const folder = temporaryFolder(t, { 'main.mjs': source });
-  assert.equal(howcome(folder, '--quiet', 'node', 'main.mjs').status, 1);
-  for (const [question, pattern, never] of asks) {
-    const { stdout } = howcome(folder, 'why', ...question.split(' ').filter(Boolean));
-    const answer = stdout.replace(/\s+/g, ' ');
-    if (pattern) assert.match(answer, pattern, question);
-    if (never) assert.doesNotMatch(answer, never, question);
-  }
-}
+import { checkAnswers } from './helpers/record.mjs';
 
 test('a merge that takes a zero for no value', (t) =>
-  answers(
+  checkAnswers(
     t,
     `const defaults = { retries: 3, timeout: 1000, size: 1 };
 function merge(base, extra) {
@@ -37,7 +26,7 @@ if (merged.retries !== 0) throw new Error('retries');`,
   ));
 
 test('entries, callbacks and an index that leave something out', (t) =>
-  answers(
+  checkAnswers(
     t,
     `const users = [{ id: 'a', active: true }, { id: 'b', active: false }, { id: 'c', active: true }];
 const byId = { b: 'nobody' };
@@ -64,7 +53,7 @@ if (byId.b) throw new Error('b');`,
   ));
 
 test('a condition with an operator tells what it prevented', (t) =>
-  answers(
+  checkAnswers(
     t,
     `const groups = new Map();
 for (const [team, name] of [['red', 'Ann'], ['blue', 'Bo']]) {
@@ -77,7 +66,7 @@ if (groups.size !== 2) throw new Error('groups');`,
   ));
 
 test('an update that is lost between two helper functions', (t) =>
-  answers(
+  checkAnswers(
     t,
     `const accounts = { a: 100, b: 100 };
 async function read(id) { await null; return accounts[id]; }
@@ -98,7 +87,7 @@ if (accounts.a !== 20) throw new Error('balance');`,
   ));
 
 test('a test that does not wait', (t) =>
-  answers(
+  checkAnswers(
     t,
     `import assert from 'node:assert/strict';
 import { test } from 'node:test';

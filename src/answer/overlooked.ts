@@ -61,20 +61,41 @@ export class Overlooked {
     return true;
   }
 
-  /** An assignment over a value that a call has stored that started later, such as the answer to a newer request. */
+  /** An assignment over another value that the code does not show. */
   replaced({ id, file }: Pick<Cause, 'id' | 'file'>): Fact | null {
     if (id <= 0 || this.updates.stale(id)) return null;
-    const { trace } = this.graph;
-    const before = this.updates.replacedBy(id);
-    if (before <= 0 || this.updates.callAt(before) <= Math.max(this.updates.callAt(id), 0)) return null;
-    const type = this.graph.node(id)?.type;
-    const isPlain = type === 'AssignmentExpression' || type === 'PropertyDefinition';
-    const tag = trace.value(before)?.tag;
-    if (!isPlain || tag === Tag.Undefined || tag === Tag.Null || this.comesFrom(id, before)) return null;
+    const before = this.withSameKey(id) || this.fromLaterCall(id);
+    const tag = before > 0 ? this.graph.trace.value(before)?.tag : undefined;
+    const isNothing = tag === undefined || tag === Tag.Undefined || tag === Tag.Null;
+    if (isNothing || this.comesFrom(id, before)) return null;
     const value = this.notes.valueAt(before, id - 1);
     const place = this.where(before, file);
     if (!place || value === this.notes.valueAt(id, id)) return null;
-    return { kind: 'replaced', value, place };
+    return { kind: 'replaced', value, place, isHere: place === this.where(id, file) };
+  }
+
+  /** What the same code had stored under the same key, for example when two entries of a list have the same number. */
+  private withSameKey(id: number): number {
+    const { trace, objects } = this.graph;
+    const kind = trace.kind(id);
+    const node = this.graph.node(id);
+    const isByKey =
+      kind === EventKind.EntryWrite ||
+      (kind === EventKind.Write &&
+        node?.type === 'AssignmentExpression' &&
+        node.operator === '=' &&
+        node.left.type === 'MemberExpression' &&
+        node.left.computed);
+    const before = isByKey ? (objects.slotBefore(id)?.origin ?? 0) : 0;
+    return before > 0 && trace.has(before) && trace.siteId(before) === trace.siteId(id) ? before : 0;
+  }
+
+  /** What a call has stored that started later, such as the answer to a newer request. */
+  private fromLaterCall(id: number): number {
+    const type = this.graph.node(id)?.type;
+    if (type !== 'AssignmentExpression' && type !== 'PropertyDefinition') return 0;
+    const before = this.updates.replacedBy(id);
+    return before > 0 && this.updates.callAt(before) > Math.max(this.updates.callAt(id), 0) ? before : 0;
   }
 
   /** Whether a value was made with another one; also when that is not certain. */

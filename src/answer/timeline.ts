@@ -87,6 +87,15 @@ export class Timeline {
     return this.named.get(name)?.slot;
   }
 
+  /** Its entry for a key. */
+  entryAt(key: EncodedValue | undefined, moment: number): Slot | undefined {
+    const segment = this.segmentAt(moment);
+    const text = this.entryKey(key);
+    if (text === null || segment < 0 || this.missesChange(this.descriptions[segment]!)) return undefined;
+    this.moveTo(moment);
+    return this.entries.get(text)?.slot;
+  }
+
   elementsAt(moment: number): Elements {
     this.moveTo(moment);
     return this.elements;

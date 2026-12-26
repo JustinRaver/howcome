@@ -132,6 +132,10 @@ export const ThrowWay = {
 } as const;
 export type ThrowWay = (typeof ThrowWay)[keyof typeof ThrowWay];
 
+/** The class names of generators. They have a space, because classes of a program cannot have one. */
+export const GENERATOR = 'a generator';
+export const ASYNC_GENERATOR = 'an async generator';
+
 export const ObjectKind = {
   Object: 0,
   Array: 1,

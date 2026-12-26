@@ -1,0 +1,18 @@
+
+Error: A-1 has 0 left
+
+#32  same-key.js:14  if (stock !== 4) throw new Error(`A-1 has ${stock} left`);
+                       0 !== 4 is true
+#27  same-key.js:13  const { stock } = indexBy(shirts, 'sku').get('A-1');
+                       stock is 0; indexBy(...).get("A-1") gave { sku: "A-1", size: "L", stock: 0 }; …
+#2   same-key.js:3   { sku: 'A-1', size: 'L', stock: 0 },
+#18  same-key.js:9   for (const item of list) index.set(item[key], item);
+                       replaces { sku: "A-1", size: "M", stock: 4 } that was stored here before; the entry for "A-1"
+                       becomes { sku: "A-1", size: "L", stock: 0 }; …
+#7   same-key.js:7   function indexBy(list, key) {
+                       list is [{ sku: "A-1", size: "M", … 1 more }, … 2 more]; key is "sku"
+#5   same-key.js:1   const shirts = [
+                       shirts is [{ sku: "A-1", size: "M", … 1 more }, … 2 more]
+#10  same-key.js:8   const index = new Map();                          ← new Map() gave Map {}
+
+Ask about one step: howcome why '#27'

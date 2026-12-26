@@ -56,7 +56,7 @@ resize(1);
 resize(2);
 const now = size;`,
   [
-    ['main.js:8 shown', /replaces \["cat"\] from line 5; results is \["ca"\]/],
+    ['main.js:8 shown', /replaces \["cat"\] that was stored here before; results is \["ca"\]/],
     ['main.js:14 now', /now is 2/, /replaces/],
   ],
 );
@@ -68,6 +68,31 @@ class Box extends Base { size = 1; }
 const box = new Box({ size: 5 });
 box.size;`,
   [['main.js:4 box.size', /replaces 5 from line 1; size becomes 1/]],
+);
+
+told(
+  'an entry that replaces another one with the same key',
+  `const users = [{ id: 1, name: 'Ada' }, { id: 1, name: 'Grace' }, { id: 2, name: 'Alan' }];
+const byId = {};
+for (const user of users) byId[user.id] = user.name;
+const ada = byId[1];
+const other = byId[2];
+const names = new Map();
+for (const user of users) names.set(user.id, user.name);
+const first = names.get(1);
+const counts = {};
+for (const user of users) counts[user.id] = (counts[user.id] ?? 0) + 1;
+const count = counts[1];
+const settings = {};
+for (const part of [{ port: 1 }, { port: 2 }]) for (const key in part) settings[key] = part[key];
+const { port } = settings;`,
+  [
+    ['main.js:4 ada', /:3 .*replaces "Ada" that was stored here before; .*becomes "Grace"/],
+    ['main.js:5 other', /becomes "Alan"/, /replaces/],
+    ['main.js:8 first', /:7 .*replaces "Ada" that was stored here before/],
+    ['main.js:11 count', /count is 2/, /replaces/],
+    ['main.js:14 port', /:13 .*replaces 1 that was stored here before/],
+  ],
 );
 
 told(
@@ -158,6 +183,6 @@ async function search(text) {
 Promise.all([search('ca'), search('cat')]).then(() => console.log(shown));`,
   [
     ['main.js:3 row', /board\[0\] is the same array as board\[1\]/],
-    ['--print ca', /shown = result; .*replaces "for cat" from line 9/],
+    ['--print ca', /shown = result; .*replaces "for cat" that was stored here before/],
   ],
 );

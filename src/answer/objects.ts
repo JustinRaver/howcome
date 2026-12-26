@@ -134,6 +134,18 @@ export class Objects {
     return this.timelineOf(objectId).propertyAt(name, moment);
   }
 
+  /** What the place that a `Write` or an `EntryWrite` event stored to had held until then. */
+  slotBefore(id: number): Slot | undefined {
+    const { trace } = this;
+    const at = trace.c(id);
+    const [object, key, moment] = [trace.list(at, 0), trace.list(at, 1), id - 1];
+    if (trace.kind(id) === EventKind.EntryWrite)
+      return this.timelineOf(object).entryAt(trace.value(trace.list(at, 2)), moment);
+    if (key < 0 && this.kindOf(object) === ObjectKind.Array)
+      return this.stateAt(object, moment).elements.at(-key - 1) ?? undefined;
+    return this.propertyAt(object, this.keyText(key), moment);
+  }
+
   /** Names of its properties in any order. */
   namesAt(objectId: number, moment: number): Iterable<string> {
     return this.timelineOf(objectId).namesAt(moment);
