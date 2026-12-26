@@ -1,10 +1,11 @@
 // Small programs that use only what Node and browsers have in common. Some end well, others with an error.
+// The shorter one of two timers has to start first. Otherwise a slow computer can end them in the other order.
 
 export const PROGRAMS = {
   'timers-in-order': `
 const log = [];
-setTimeout(() => log.push('late'), 5);
 setTimeout(() => log.push('soon'), 1);
+setTimeout(() => log.push('late'), 5);
 queueMicrotask(() => log.push('first'));
 setTimeout(() => {
   console.log(log.join());
@@ -44,9 +45,11 @@ for (const name of ['a', 'b', 'c']) {
 }`,
   'promise-all': `
 const wait = (time, value) => new Promise((resolve) => setTimeout(resolve, time, value));
-const [a, b, c] = await Promise.all([wait(3, 1), 2, wait(1, 3)]);
+const soon = wait(1, 3);
+const [a, b, c] = await Promise.all([wait(3, 1), 2, soon]);
 console.log(a, b, c, a + b + c);
-const first = await Promise.race([wait(9, 'slow'), wait(1, 'fast')]);
+const fast = wait(1, 'fast');
+const first = await Promise.race([wait(9, 'slow'), fast]);
 console.log(first);
 const all = await Promise.allSettled([wait(1, 'ok'), Promise.reject(new Error('bad'))]);
 console.log(all.map((one) => one.status));`,

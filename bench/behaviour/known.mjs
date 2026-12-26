@@ -1,4 +1,19 @@
-/** The expressions after which the engine throws an error without a place of its own; see docs/DESIGN.md. */
+/** What docs/DESIGN.md says about places and names in stack traces, for the comparison of random programs. */
+
+const FRAME = /^( *at (?:async )?)(\S.*) (\(.*\))$/;
+
+/**
+ * Whether two lines are the same frame, but the function has no name of its own and the engine calls it after the
+ * assignment of the source, such as `exports.run = () => {}`.
+ */
+export function isNamedAfterAssignment(source, plain, recorded) {
+  const [one, other] = [FRAME.exec(plain), FRAME.exec(recorded)];
+  if (!one || !other || one[1] !== other[1] || one[3] !== other[3]) return false;
+  const property = one[2].split('.').at(-1);
+  return source.includes(`${one[2]} = `) && [property, '<anonymous>'].includes(other[2].split('.').at(-1));
+}
+
+/** The expressions after which the engine throws an error without a place of its own. */
 const EXPRESSIONS = {
   ClassDeclaration: ({ superClass }) => superClass,
   ClassExpression: ({ superClass }) => superClass,

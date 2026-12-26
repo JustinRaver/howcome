@@ -6,11 +6,12 @@ from happening.
 
 ## Recording
 
-**Rewriting.** A preload script registers `module.registerHooks`, for `import` and `require`. Each file of the
-project is parsed with acorn and printed again with calls to the recorder. TypeScript goes through
-`module.stripTypeScriptTypes`, or through the project's own `typescript` when it uses syntax that has to be
-translated, such as enums. Tools that translate code themselves (tsx, Babel) work too: howcome keeps its hooks behind
-theirs, rewrites their output and maps positions back with their source map. Packages in `node_modules` are recorded only with `--include`.
+**Rewriting.** A preload script registers `module.registerHooks`, for `import` and `require`. Each file of the project
+is parsed with acorn and printed again with calls to the recorder. TypeScript goes through
+`module.stripTypeScriptTypes`, or through the project's own `typescript` when it uses syntax that has to be translated,
+such as enums. Tools that translate code themselves (tsx, Babel) work too: howcome keeps its hooks behind theirs,
+rewrites their output and maps positions back with their source map. Packages in `node_modules` are recorded only with
+`--include`.
 
 Every token stays on its line, so line numbers never change; columns are restored with an inline source map.
 `Function.prototype.toString` returns the original text, and functions keep the name they would have had.
@@ -126,7 +127,8 @@ The transitive closure of these edges is the _full slice_. It is large, so an an
 Some causes are not to be seen in the line that is shown: the write went through another place that holds the same
 object, a call that had started earlier overwrote the result of a later one, a second entry with the same key replaced
 the first one, an array got shorter while a loop went over it, an iterator had already given its elements, an inner
-variable has the same name, or a callback changed the value after it was used. `src/answer/overlooked.ts` finds these in the recording and adds a note to the step.
+variable has the same name, or a callback changed the value after it was used. `src/answer/overlooked.ts` finds these in
+the recording and adds a note to the step.
 
 Names play a part in two places, and only to choose among recorded events: an unrecorded function counts as a comparison
 when it is called something like `equal`, `same` or `is`, and a skipped method call counts as a change of its object when
@@ -136,9 +138,9 @@ also state that the object was not changed.
 **Sentences.** The text next to a step is made in two stages: `src/answer/notes.ts` collects a _fact_, a kind with its
 values, and `src/answer/facts.ts` turns it into words. This is what makes the sentences testable.
 `bench/truth/sentences` generates programs with builtins, unrecorded packages, rejected promises, missing properties,
-callbacks, classes, async tasks and skipped conditions. One copy runs under howcome. The other is rewritten by a small separate instrumenter
-that shares no code with the recorder and notes what happened at each place. Then every fact is compared with these
-notes. A second mode keeps so few events that the old ones are dropped.
+callbacks, classes, async tasks and skipped conditions. One copy runs under howcome. The other is rewritten by a small
+separate instrumenter that shares no code with the recorder and notes what happened at each place. Then every fact is
+compared with these notes. A second mode keeps so few events that the old ones are dropped.
 
 A sentence about code that did not run cannot be compared with a run. For each "…, so x was not changed here", the plain
 program runs once more, and only this one decision goes the other way (`turn.cjs`). Then the language itself shows
@@ -175,7 +177,6 @@ What an answer can miss:
   should have failed leads to that `throw` only.
 - **Implicit conversions.** `a == b` with objects calls `valueOf` or `toString`; that these were found on the object is
   not part of the answer, although what they did is.
-
 - **Very many texts.** After 4 million different texts, further ones are recorded without their characters, and answers
   say "not stored". Of a text longer than 4,000 characters, only the beginning is kept.
 - **Copies of `process.env`.** The object itself is never listed, but a copy (`{ ...process.env }`) is a value like any
@@ -192,8 +193,9 @@ Where a program can notice the recorder:
 - `process.env` has `NODE_OPTIONS` and `HOWCOME_SETTINGS`, so that child processes are recorded as well.
 - There are listeners for `SIGINT`, `SIGTERM` and `uncaughtExceptionMonitor`, `process.sourceMapsEnabled` is true, and
   `require.cache` has two more entries.
-- Frames of stack traces can have other names: `B.get g` for `get g`, `B.#p` for `#p`, and `Timeout.<anonymous>` for
-  `Timeout._onTimeout`. In code from `new Function` they name a file of howcome.
+- Frames of stack traces can have other names: `B.get g` for `get g`, `B.#p` for `#p`, `Timeout.<anonymous>` for
+  `Timeout._onTimeout`, and `Object.run` for `exports.run` when the function has no name of its own, as in
+  `exports.run = () => {}`. In code from `new Function` they name a file of howcome.
 - An `import` of a name that a CommonJS file does not have fails with the shorter message of the engine, without the
   advice that Node adds.
 - `Error.stackTraceLimit` starts at 60 instead of 10, because frames of the recorder are removed from stack traces

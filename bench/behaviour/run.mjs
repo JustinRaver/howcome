@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { parse } from 'acorn';
 import { batches, measurement } from '../parts.mjs';
 import { crash, program } from './generate.mjs';
-import { isInOneExpression } from './known.mjs';
+import { isInOneExpression, isNamedAfterAssignment } from './known.mjs';
 
 const CLI = fileURLToPath(new URL('../../dist/cli/main.js', import.meta.url));
 const { positionals, share, save } = measurement('behaviour');
@@ -36,6 +36,7 @@ let columns = 0;
 let words = 0;
 let places = 0;
 let otherLines = 0;
+let names = 0;
 /** Leaves the line of a place and drops its column, and the marks under a line of source, which show columns too. */
 const withoutColumns = (text) => text.replace(/(?<=:\d+|\b\d+):\d+\b/g, '').replace(/^ *\^+$/gm, '^');
 let lines = 0;
@@ -64,6 +65,12 @@ function isInKnownLine(source, plain, recorded, shown) {
   const tree = parse(source, { ecmaVersion: 'latest', sourceType, locations: true });
   return all[0].every((line, i) => line === all[1][i] || isInOneExpression(tree, line, all[1][i]));
 }
+function hasKnownNames(source, plain, recorded) {
+  const [x, y] = [plain, recorded].map((text) => withoutWords(text).split('\n'));
+  return (
+    x.length === y.length && x.every((line, i) => line === y[i] || isNamedAfterAssignment(source, line, y[i]))
+  );
+}
 /** Prints the first lines that are not the same. */
 function compare(name, plain, recorded, source = '', shown = CAUGHT) {
   const [x, y] = [plain.split('\n'), recorded.split('\n')];
@@ -77,6 +84,7 @@ function compare(name, plain, recorded, source = '', shown = CAUGHT) {
   }
   if (isShownInside(plain) && withoutHead(plain) === withoutHead(recorded)) return void places++;
   if (isInKnownLine(source, plain, recorded, shown)) return void otherLines++;
+  if (hasKnownNames(source, plain, recorded)) return void names++;
   if (++different > SHOWN) return;
   const at = x.findIndex((line, i) => withoutColumns(line) !== withoutColumns(y[i] ?? ''));
   console.log(`${name}, line ${at + 1} of the output\n  without: ${x[at]}\n  with:    ${y[at]}`);
@@ -111,11 +119,11 @@ for (const seed of dying) {
 }
 rmSync(folder, { recursive: true, force: true });
 const programs = own.flat().length + dying.length;
-save({ first, count, deaths }, { programs, lines, different, places, words, columns, otherLines });
+save({ first, count, deaths }, { programs, lines, different, places, words, columns, otherLines, names });
 console.log(
-  `${programs} programs from seed ${first}, ${lines} lines of output: ${different} with an unknown difference, ${places + words + columns + otherLines} with a known one`,
+  `${programs} programs from seed ${first}, ${lines} lines of output: ${different} with an unknown difference, ${places + words + columns + otherLines + names} with a known one`,
 );
 console.log(
-  `known: ${places} only in the place that is shown for an error from inside Node, ${words} only in the words of a TypeError, ${columns} only in the column of an error, ${otherLines} only in the line of an error in front of a class, a loop or a pattern`,
+  `known: ${places} only in the place that is shown for an error from inside Node, ${words} only in the words of a TypeError, ${columns} only in the column of an error, ${otherLines} only in the line of an error in front of a class, a loop or a pattern, ${names} only in the name of a function in a stack`,
 );
 process.exitCode = different ? 1 : 0;
