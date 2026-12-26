@@ -172,11 +172,11 @@ export function createEditor(root, { onChange, onPoint, onLine }) {
         for (const line of lines) list.children[line - 1]?.classList.add(name);
       }
     },
-    /** Every arrow has the number of its step, for `light`. */
+    /** Every arrow has the number of its step, for `light`. The text can be shorter than when the answer was made. */
     connect(list) {
       arrows.setAttribute('width', SPACE);
       arrows.setAttribute('height', numbers.offsetHeight);
-      arrows.replaceChildren(...list.map(arrow));
+      arrows.replaceChildren(...list.filter(({ from, to }) => lineAt(from) && lineAt(to)).map(arrow));
     },
     light(step) {
       arrows.classList.toggle('some', step !== null);

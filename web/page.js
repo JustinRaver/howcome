@@ -27,6 +27,7 @@ const answerBox = $('#answer');
 const editor = createEditor($('.editor'), {
   onChange() {
     leaveExample();
+    forget();
     runSoon();
   },
   onPoint: askAbout,
@@ -55,11 +56,16 @@ function runSoon() {
   timer = setTimeout(run, PAUSE);
 }
 
+/** The last run is about another text now. */
+function forget() {
+  worker?.terminate();
+  worker = session = null;
+  questions.clear();
+}
+
 function run() {
   clearTimeout(timer);
-  worker?.terminate();
-  questions.clear();
-  session = null;
+  forget();
   const own = (worker = spare);
   spare = prepare();
   $('.result').classList.add('busy');
@@ -96,6 +102,7 @@ let lastQuestion = 0;
 function ask(question, ...args) {
   const id = ++lastQuestion;
   const own = worker;
+  if (!own) return new Promise(() => {});
   own.postMessage({ id, ask: question, args });
   return new Promise((resolve) => {
     const patience = setTimeout(() => {
