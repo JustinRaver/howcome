@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { execFile, execFileSync } from 'node:child_process';
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { before, test } from 'node:test';
+import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { NoAnswer } from '../dist/answer/questions.js';
@@ -25,7 +25,7 @@ const programs = [
 /** The answers that a browser gives, by the name of the program. */
 const answers = new Map();
 before(function inWorker() {
-  const folder = temporaryFolder({ after: () => {} });
+  const folder = temporaryFolder({ after });
   const file = join(folder, 'programs.json');
   writeFileSync(file, JSON.stringify(programs));
   const flags = ['--no-warnings', '--experimental-vm-modules'];

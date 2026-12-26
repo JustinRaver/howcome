@@ -211,7 +211,7 @@ Where a program can notice the recorder:
 
 - It runs slower, so tests that measure time can fail.
 - Calls use more of the stack: a simple recursion gets about 3,000 levels deep instead of 10,000. Through the callback of
-  `map` it is 700 instead of 2,600, because the recorder is around the builtin and around each call of the callback. A
+  `map` it is about 650 instead of 2,400, because the recorder is around the builtin and around each call of the callback. A
   program that recurses deeper than that fails with "Maximum call stack size exceeded" only when it is recorded, and the
   answer then says so. howcome cannot raise the limit, because Node does not take `--stack-size` from `NODE_OPTIONS`;
   `howcome node --stack-size=3900 app.js` does, and gives the same depths as Node without howcome.
