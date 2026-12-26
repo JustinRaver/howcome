@@ -170,17 +170,19 @@ export function call(g: Generator, node: acorn.CallExpression): Code {
   if (node.callee.type === 'Super') {
     const s = g.site(SiteKind.New, node, { t: 'super' });
     const frame = g.fn.temporary();
-    if (node.arguments.some((a) => a.type === 'SpreadElement')) {
-      const args = argumentsArray(g, node);
-      const start = `${frame}=${h}.superCall(${s},${g.decision},${args})`;
-      return { c: `(${start},${h}.superDone(${frame},super(...${h}.a)))`, o };
-    }
+    const self = g.thisOrigin();
+    const child = g.thisOwner.site;
+    const start = (args: string) =>
+      `${frame}=${h}.superCall(${s},${g.decision},${self},${child},new.target,${args})`;
+    // From here on `this` exists, and unrecorded code that asked for the object has not told where it comes from.
+    const end = (args: string) => `${frame}=${h}.superDone(${frame},super(${args})),${self}=${o},${frame}`;
+    if (node.arguments.some((a) => a.type === 'SpreadElement'))
+      return { c: `(${start(argumentsArray(g, node))},${end(`...${h}.a`)})`, o };
     const parts = inPlace(g, node.arguments as Node[]);
     const values = parts.map(() => g.fn.temporary());
     const flat = parts.flatMap(({ origin }, i) => [values[i]!, origin]);
-    const start = `${frame}=${h}.superCall(${s},${g.decision},[${flat.join()}])`;
     const assignments = parts.map(({ code }, i) => `${values[i]!}=${code}`);
-    return { c: `(${[...assignments, start].join()},${h}.superDone(${frame},super(${values.join()})))`, o };
+    return { c: `(${[...assignments, start(`[${flat.join()}]`)].join()},${end(values.join())})`, o };
   }
   const s = g.site(SiteKind.Call, node, { t: printLikeV8(node.callee) });
   const callee = calleeCode(g, node.callee);

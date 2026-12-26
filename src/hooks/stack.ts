@@ -1,8 +1,8 @@
-import { fileURLToPath } from 'node:url';
 import { inspect } from 'node:util';
+import { FIELD_WRAPPER } from '../instrument/sites.js';
 import type { Builtins } from '../runtime/builtins.js';
 import { RECORDED_FRAMES, RECORDER_SCRIPT } from '../runtime/messages.js';
-import { define, isAtStart, List } from '../runtime/safe.js';
+import { define, isAtStart } from '../runtime/safe.js';
 
 // Taken before the program can replace them.
 const { getOwnPropertySymbols } = Object;
@@ -36,50 +36,63 @@ export function hideRecorderFrames(
     onRead(error, trace);
     const limit = Error.stackTraceLimit === RECORDED_FRAMES ? FRAMES : Error.stackTraceLimit;
     const shown: NodeJS.CallSite[] = [];
-    const names: string[] = new List();
+    let wrappers = 0;
     // By index and without methods, because the program can have replaced them.
-    for (let i = 0; i < trace.length; i++) {
+    for (let i = 0; i < trace.length && shown.length < limit + wrappers; i++) {
       const frame = trace[i]!;
       const name = frame.getScriptNameOrSourceURL();
       if (name === RECORDER_SCRIPT || (name === HOOKS_SCRIPT && !hasHooks())) continue;
       if (name && isAtStart(name, recorderFolder)) continue;
-      if (shown.length < limit) define(shown, shown.length, frame, true);
-      names[names.length] = name ?? '';
+      if (frame.getFunctionName() === FIELD_WRAPPER) wrappers++;
+      define(shown, shown.length, frame, true);
     }
-    if (names.length === 0) return standard(error, trace);
+    if (shown.length === 0) return standard(error, trace);
     // Node asks the error for its name and message here, so this can run code of the program.
     const text = standard(error, shown);
     if (typeof text !== 'string') return text;
-    return builtins.during(() =>
-      withoutMaps(text.replace(UNNAMED_COMPILE, '$1Module._compile ('), names, isTranslated),
-    );
+    return builtins.during(() => withoutMaps(text, shown, isTranslated));
   };
 }
 
 /**
- * With a source map Node writes paths for the URLs of modules, and `<anonymous>` for functions without a name. For
- * files that have a map only because howcome rewrote them, this restores what Node writes otherwise.
+ * With a source map Node writes paths for the URLs of modules, and names some functions in another way than the engine.
+ * For files that have a map only because howcome rewrote them, this restores what Node writes otherwise.
  */
-function withoutMaps(text: string, names: string[], isTranslated: (name: string) => boolean): string {
-  let result = text;
-  for (const name of new Set(names)) {
-    if (!name || !/^(file:|\/|[A-Za-z]:)/.test(name) || isTranslated(name)) continue;
-    const path = name.startsWith('file:') ? fileURLToPath(name) : name;
-    result = result
-      .split('\n')
-      .map((line) => {
-        if (!line.startsWith('    at ') || !line.includes(`(${path}:`)) return line;
-        return line.replace(`(${path}:`, () => `(${name}:`).replace(ANONYMOUS, '$1$2');
-      })
-      .join('\n');
+function withoutMaps(
+  text: string,
+  frames: NodeJS.CallSite[],
+  isTranslated: (name: string) => boolean,
+): string {
+  const lines = text.split('\n');
+  const shown: string[] = [];
+  let caller = '';
+  for (const frame of frames.toReversed()) {
+    const own = String(frame);
+    // The name of a method can have several lines.
+    const written = lines.splice(-own.split('\n').length).join('\n');
+    const file = frame.getScriptNameOrSourceURL();
+    const position = PLACE.exec(written)?.[1];
+    if (!file || !position || !/^(file:|\/|[A-Za-z]:)/.test(file) || isTranslated(file)) {
+      shown.unshift(written.replace(UNNAMED_COMPILE, '$1Module._compile ('));
+      continue;
+    }
+    const isWrapper = frame.getFunctionName() === FIELD_WRAPPER;
+    // It is a part of the function that called it, and has the exact place.
+    if (isWrapper) shown.shift();
+    else caller = own.slice(0, Math.max(own.lastIndexOf(` (${file}:`), 0));
+    const place = `${file}:${position}`;
+    shown.unshift(
+      caller ? `    at ${caller} (${place})` : `    at ${own.startsWith('async ') ? 'async ' : ''}${place}`,
+    );
   }
-  return result;
+  return [...lines, ...shown].join('\n');
 }
 
 /** The engine finds the name of a method on its object, and howcome has put another function there. */
-const UNNAMED_COMPILE = /^(\s+at )Module\.<anonymous> \((?=node:internal\/modules\/cjs\/loader:)/gm;
+const UNNAMED_COMPILE = /^(\s+at )Module\.<anonymous> \((?=node:internal\/modules\/cjs\/loader:)/;
 
-const ANONYMOUS = /^(\s+at (?:async )?)<anonymous> \((.*)\)$/;
+/** The line and the column at the end of a frame. */
+const PLACE = /:(\d+:\d+)\)?$/;
 
 const FIRST_FRAME = /^\s+at (?:.*\()?((?:file:\/\/)?\/.*|[A-Za-z]:\\.*):(\d+):(\d+)\)?$/m;
 

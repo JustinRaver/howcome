@@ -39,6 +39,12 @@ recognises its own functions by a mark in their text. It hands them the origins 
 "native call" event that depends on its receiver and arguments. When unrecorded code calls back into recorded code,
 that is an _entry_, and it belongs to the native call that is active.
 
+**Classes.** A field is an assignment to the new object, also when it has no value or is a function. A name such as
+`[key]` is calculated once, when the class is defined, and a static block in front of the other members keeps it for the
+fields of all objects to come. `this` is the object of the `new` or `super(…)` that runs. When the parent class is not
+recorded, nothing tells which object it makes: the recorder takes the first one of the right class that a field or a
+method shows, if nobody has seen it before.
+
 **Builtins that move values.** `slice`, `map`, `sort`, `Object.assign`, spread, destructuring, `Map`, `Promise.all`
 and so on do not calculate anything; they put existing values somewhere else. Each of them has a model that moves the
 origins the same way (`src/runtime/models`). The real builtin always does the work, with wrapped callbacks where it
@@ -201,9 +207,11 @@ Where a program can notice the recorder:
 - `process.env` has `NODE_OPTIONS` and `HOWCOME_SETTINGS`, so that child processes are recorded as well.
 - There are listeners for `SIGINT`, `SIGTERM` and `uncaughtExceptionMonitor`, `process.sourceMapsEnabled` is true, and
   `require.cache` has two more entries.
-- Frames of stack traces can have other names: `B.get g` for `get g`, `B.#p` for `#p`, `Timeout.<anonymous>` for
-  `Timeout._onTimeout`, and `Object.run` for `exports.run` when the function has no name of its own, as in
-  `exports.run = () => {}`. In code from `new Function` they name a file of howcome.
+- Frames of stack traces can have another name when the function has none of its own: `Object.run` for `exports.run`, as
+  in `exports.run = () => {}`, and `Timeout.<anonymous>` for `Timeout._onTimeout`. In code from `new Function` they name
+  a file of howcome.
+- When the same class expression ran several times with other names for its fields, `Reflect.construct(Made, [], Other)`
+  with a class `Other` that does not extend `Made` calls functions in these fields by the names of the last run.
 - An `import` of a name that a CommonJS file does not have fails with the shorter message of the engine, without the
   advice that Node adds.
 - `Error.stackTraceLimit` starts at 60 instead of 10, because frames of the recorder are removed from stack traces

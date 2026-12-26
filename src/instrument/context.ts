@@ -38,6 +38,12 @@ export class FunctionContext {
   private inUse = 0;
   private decisions = 0;
   usesThis = false;
+  /** The first `this` in it. */
+  thisNode: Node | null = null;
+  /** Code outside of all functions, such as that of a field: what gives the origin of `this` there. */
+  thisCode: string | null = null;
+  /** The site of the function. */
+  site = 0;
   /** Has a catch clause, which has to restore what the recorder knew about running calls. */
   usesCallState = false;
   /** Returns inside a `try` whose `finally` would overwrite the origin of the returned value. */
@@ -78,6 +84,9 @@ export class FunctionContext {
     return name;
   }
 }
+
+/** An origin that the source tells is written as a number. */
+export const isStaticOrigin = (code: string): boolean => /^-\d+$/.test(code);
 
 /** Everything that the generator functions share while they translate one file. */
 export class Generator {
@@ -279,11 +288,20 @@ export class Generator {
     return (binding.staticOrigin = origin);
   }
 
-  thisOrigin(): string {
-    let fn = this.fn;
+  /** The function that `this` belongs to. */
+  get thisOwner(): FunctionContext {
+    let { fn } = this;
     while (fn.thisOwner) fn = fn.thisOwner;
-    if (fn.kind !== 'function') return '0';
-    fn.usesThis = true;
+    return fn;
+  }
+
+  thisOrigin(node: Node | null = null): string {
+    const owner = this.thisOwner;
+    const { thisCode } = owner;
+    if (thisCode && (owner === this.fn || isStaticOrigin(thisCode))) return thisCode;
+    if (owner.kind === 'program') return '0';
+    owner.usesThis = true;
+    owner.thisNode ??= node;
     return `${this.prefix}this`;
   }
 

@@ -26,7 +26,7 @@ export interface Frame {
   args: unknown[];
   /** Null when the arguments come from code that is not recorded. */
   origins: number[] | null;
-  /** Site of the function that may take the arguments; 0 for unrecorded code, -1 for any constructor. */
+  /** Site of the function that may take the arguments; 0 for unrecorded code. */
   target: number;
   construct: boolean;
   /** State of the recorder to return to after the call. */

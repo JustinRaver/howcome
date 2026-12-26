@@ -8,6 +8,7 @@ import {
   quote,
   startingAt,
   staticKey,
+  withName,
 } from './expressions.js';
 import { asDeclarators, asPattern, patternSteps, type Step } from './patterns.js';
 import {
@@ -19,7 +20,7 @@ import {
   type Node,
   type Scope,
 } from './scope.js';
-import { FUNCTION_MARK, type FunctionFacts, MarkKind, SiteKind } from './sites.js';
+import { FIELD_WRAPPER, FUNCTION_MARK, type FunctionFacts, MarkKind, SiteKind } from './sites.js';
 import { statements } from './statements.js';
 
 interface MethodHead {
@@ -29,6 +30,8 @@ interface MethodHead {
   key: string;
   /** The whole method in the source, without `static`. */
   span: { start: number; end: number };
+  /** The constructor of a class that extends another one: it has no `this` before it has called `super`. */
+  isLate?: boolean;
 }
 
 export function functionExpression(g: Generator, node: FunctionNode, method?: MethodHead): Code {
@@ -114,6 +117,7 @@ function functionParts(
   if (ownStrict) g.strict = true;
   const isArrow = node.type === 'ArrowFunctionExpression';
   const fn = new FunctionContext('function', g.prefix, node.async, node.generator, isArrow ? g.fn : null);
+  fn.site = s;
   try {
     const isEarly = g.hoisted.has(node);
     return g.inFunction(fn, fn.decision(), () => {
@@ -134,7 +138,7 @@ function functionParts(
             bodyScope,
           )
         : arrowResult(g, node.body as acorn.Expression);
-      const thisSetup = fn.usesThis ? [`${g.prefix}this=${g.h}.receiver`] : [];
+      const thisSetup = fn.usesThis ? [`${g.prefix}this=${receiver(g, fn, method?.isLate)}`] : [];
       const own = ownStrict && !wasStrict ? '"use strict";' : '';
       const end = statementsOfBody && !endsWithJump(statementsOfBody) ? functionEnd(g, node) : '';
       const callState = fn.usesCallState
@@ -162,6 +166,12 @@ function functionParts(
   } finally {
     g.strict = wasStrict;
   }
+}
+
+/** Code that tells where the `this` of a function that has just started comes from. */
+function receiver(g: Generator, fn: FunctionContext, isLate = false): string {
+  if (isLate || !fn.thisNode) return `${g.h}.receiver`;
+  return `${g.h}.receiverOf(${g.site(SiteKind.This, fn.thisNode, { t: 'this' })},this)`;
 }
 
 /** A setter must not have a rest parameter. The arrow function inside shares `this` and `super` with it. */
@@ -310,8 +320,11 @@ export function classExpression(g: Generator, node: acorn.Class): Code & { state
     if (!hasConstructor) facts.defaultConstructor = true;
     const s = g.site(SiteKind.Class, node, { t: name, f: facts });
     const [before, heritage] = heritageOf(g, node.superClass, !!node.id);
-    const body = members.map((member) => classMember(g, member, facts)).join('');
-    const code = `class${FUNCTION_MARK}${s}*/${name && ` ${name}`}${heritage}{${body}}`;
+    const about = { facts, site: s, isChild: !!node.superClass, keys: [] as string[] };
+    const body = members.map((member) => classMember(g, member, about)).join('');
+    // It runs when all names are there, and before anything can make an object of the class.
+    const start = about.keys.length ? `static{${g.h}.fieldKeys.define(${s},this,[${about.keys}])}` : '';
+    const code = `class${FUNCTION_MARK}${s}*/${name && ` ${name}`}${heritage}{${start}${body}}`;
     return {
       c: before ? `(${before},${code})` : code,
       o: String(-s),
@@ -341,9 +354,23 @@ function heritageOf(
   return [`${kept}=${c}`, ` extends ${mapToLast(g, base)}${kept}`];
 }
 
-function classMember(g: Generator, member: acorn.ClassBody['body'][number], facts: FunctionFacts): string {
+type Member = acorn.ClassBody['body'][number];
+type Keyed = { computed: boolean; key: Node };
+
+interface ClassFacts {
+  facts: FunctionFacts;
+  site: number;
+  isChild: boolean;
+  /** Variables with the calculated names of fields. */
+  keys: string[];
+}
+
+function classMember(g: Generator, member: Member, about: ClassFacts): string {
+  const isOfClass = member.type === 'StaticBlock' || member.static;
+  const thisCode = isOfClass ? String(-about.site) : `${g.h}.made(this)`;
   if (member.type === 'StaticBlock') {
     const fn = new FunctionContext('initializer', g.prefix);
+    fn.thisCode = thisCode;
     const scope = g.analysis.scopes.get(member)!;
     return g.inFunction(fn, fn.decision(), () => {
       const body = statements(g, member.body, scope);
@@ -358,33 +385,27 @@ function classMember(g: Generator, member: acorn.ClassBody['body'][number], fact
   }
   const isStatic = member.static ? 'static ' : '';
   const name =
-    member.key.type === 'PrivateIdentifier'
-      ? g.privateKey(member.key)
-      : staticKey(member as { computed: boolean; key: Node });
-  const key =
-    name === null
-      ? `[${g.registered(expression(g, member.key as Node))}]`
-      : g.keyMark(member) + g.text(member.key);
+    member.key.type === 'PrivateIdentifier' ? g.privateKey(member.key) : staticKey(member as Keyed);
+  let key =
+    name === null ? g.registered(expression(g, member.key as Node)) : g.keyMark(member) + g.text(member.key);
   if (member.type === 'MethodDefinition') {
+    if (name === null) key = `[${key}]`;
     const kind = member.kind === 'get' || member.kind === 'set' ? `${member.kind} ` : '';
     const start = member.static ? afterWord(g, member.start) : member.start;
     const span = { start, end: member.end };
-    const { c, o } = functionExpression(g, member.value, { head: isStatic + kind, key, span });
-    if (member.kind === 'constructor') facts.constructorSite = -Number(o);
+    const isConstructor = member.kind === 'constructor';
+    const isLate = isConstructor && about.isChild;
+    const { c, o } = functionExpression(g, member.value, { head: isStatic + kind, key, span, isLate });
+    if (isConstructor) about.facts.constructorSite = -Number(o);
     return c;
   }
-  const value = member.value;
-  if (!value) return `${isStatic}${key};`;
-  // An anonymous function takes its name from the field, so it has to stay directly behind the `=`.
-  const initial = isAnonymousFunction(value)
-    ? initializer(g, value, null, isStatic !== '')
-    : initializer(
-        g,
-        value,
-        name === null ? null : { name, site: g.site(SiteKind.MemberWrite, member, { t: name }) },
-        isStatic !== '',
-      );
-  return `${isStatic}${key}=${initial};`;
+  let nameCode = '';
+  if (name === null) {
+    const variable = g.fn.temporary();
+    key = `[${variable}=${g.h}.key(${key})]`;
+    nameCode = `${g.h}.fieldKeys.find(${about.site},this,${about.keys.push(variable) - 1})`;
+  } else nameCode = quote(name);
+  return `${isStatic}${key}=${initializer(g, { member, name, nameCode, thisCode })};`;
 }
 
 /** Position of the first token behind the word at `start`. */
@@ -397,20 +418,39 @@ const afterWord = (g: Generator, start: number): number => {
 const callStateFor = (g: Generator, fn: FunctionContext): string =>
   fn.usesCallState ? `var ${g.prefix}native=${g.h}.native,${g.prefix}entry=${g.prefix}d0;` : '';
 
-function initializer(
-  g: Generator,
-  value: Node,
-  field: { name: string; site: number } | null,
-  isStatic: boolean,
-): string {
+interface Field {
+  member: acorn.PropertyDefinition;
+  /** Null when it is calculated. */
+  name: string | null;
+  nameCode: string;
+  thisCode: string;
+}
+
+/** Code for the value of a field. */
+function initializer(g: Generator, { member, name, nameCode, thisCode }: Field): string {
+  const s = g.site(SiteKind.MemberWrite, member, name === null ? {} : { t: name });
+  const { value } = member;
+  const stored = (key: string, { c, o }: Code): string =>
+    `${g.h}.field(${s},${member.static ? g.decision : `${g.h}.maker(this)`},this,${key},${c},${o})`;
+  if (!value) {
+    const none = -g.site(SiteKind.Declaration, member.key, { t: g.text(member.key), v: { u: 1 } });
+    return stored(nameCode, { c: 'void 0', o: String(none) });
+  }
   const fn = new FunctionContext('initializer', g.prefix);
-  return g.inFunction(fn, isStatic ? g.decision : `${g.h}.maker`, () => {
+  fn.thisCode = thisCode;
+  return g.inFunction(fn, member.static ? g.decision : `${g.h}.maker(this)`, () => {
     const [count, code] = g.arm(value, undefined, () => expression(g, value));
-    const result = field
-      ? `${g.h}.field(${field.site},${g.decision},this,${quote(field.name)},${g.operands(code)})`
-      : code.c;
-    if (isAnonymousFunction(value)) return result;
-    if (fn.names.length === 0) return `(${count},${result})`;
-    return `(()=>{${declareLocals(fn.names)}return ${count},${result}})()`;
+    let result = stored(nameCode, code);
+    if (isAnonymousFunction(value)) {
+      const key = name === null ? fn.temporary() : '';
+      result = key
+        ? stored(`${key}=${nameCode}`, { ...code, c: `{[${key}]:${code.c}}[${key}]` })
+        : stored(nameCode, { ...code, c: withName(staticKey(member as Keyed)!, value, code.c) });
+    }
+    // Functions that run later cannot ask for it any more.
+    const names = fn.usesThis ? [`${g.prefix}this=${thisCode}`, ...fn.names] : fn.names;
+    if (names.length === 0) return `(${count},${result})`;
+    const wrapper = quote(FIELD_WRAPPER);
+    return `({${wrapper}:()=>{${declareLocals(names)}return ${count},${result}}})[${wrapper}]()`;
   });
 }

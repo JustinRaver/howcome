@@ -83,7 +83,8 @@ export function instrument(source, name) {
    */
   const written = (nodes) => {
     const all = nodes.map((node) => {
-      const isCode = isAnonymous(node) || (node.type === 'Identifier' && /^[A-Z]|^parse/.test(node.name));
+      const isCode =
+        isAnonymous(node) || (node.type === 'Identifier' && /^(?!C\d)[A-Z]|^parse/.test(node.name));
       const code = text(node).replace(/\s+/g, ' ');
       const name = node.type === 'MemberExpression' && !node.computed ? node.property.name : node.name;
       return { name, code: isCode ? (code.length > 24 ? `${code.slice(0, 23)}…` : code) : undefined };
@@ -145,8 +146,11 @@ export function instrument(source, name) {
 
   function call(node) {
     const { callee } = node;
-    if (callee.type === 'Super' || node.arguments.some((one) => one.type === 'SpreadElement'))
-      return around(node);
+    if (callee.type === 'Super') {
+      const given = `__o.before(${quoted(text(node))}, ${list(node.arguments)})`;
+      return `(super(...${given}), __o.after(), this)`;
+    }
+    if (node.arguments.some((one) => one.type === 'SpreadElement')) return around(node);
     const where = `${at(node)}, ${quoted(text(callee))}, ${quoted(text(node))}, ${written(node.arguments)}`;
     if (callee.type !== 'MemberExpression')
       return `__o.call(${where}, ${go(callee)}, ${list(node.arguments)})`;
@@ -232,7 +236,7 @@ export function instrument(source, name) {
       case 'AssignmentExpression':
         return assignment(node);
       case 'MemberExpression':
-        if (node.object.type === 'Super') return around(node);
+        if (node.object.type === 'Super' || node.property.type === 'PrivateIdentifier') return around(node);
         if (isShared(text(node))) {
           const { name: own } = node.object;
           return `__o.seen(__f, __v_${own}, __o.get(${at(node)}, ${own}, 'n', ${quoted(text(node))}))`;

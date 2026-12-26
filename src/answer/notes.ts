@@ -366,7 +366,8 @@ export class Notes {
     if (isCollection || /^Weak(Map|Set)$/.test(state.className)) {
       const hasEntry = state.entries.some((entry) => trace.stringOf(entry.key) === key);
       const className = state.className || (state.kind === ObjectKind.Set ? 'Set' : 'Map');
-      return { of: 'collection', className, hasEntry };
+      const isSet = state.kind === ObjectKind.Set || className === 'WeakSet';
+      return { of: 'collection', className, isSet, hasEntry };
     }
     if (!state.isKnown) return { of: 'unknown' };
     const similar = nearest(key, names);
@@ -508,6 +509,11 @@ export class Notes {
     return `${callee}(${shorten(parts.join(', '), most)})`;
   }
 
+  private isNew(call: number): boolean {
+    const { trace } = this.graph;
+    return (trace.list(trace.c(call), 0) & CallFlag.Construct) !== 0;
+  }
+
   /** For a function that ran: where and with what it was called. */
   startFact(id: number): Fact {
     const callee = this.calleeOf(id);
@@ -515,7 +521,7 @@ export class Notes {
       return { kind: 'started by', name: shorten(callee, 36), args: this.givenTo(id) };
     // A function that is called where it is written has no name.
     const isInPlace = callee.startsWith('(intermediate value)') && !callee.includes(').');
-    return { kind: 'started here', text: isInPlace ? '' : this.callText(id) };
+    return { kind: 'started here', text: isInPlace ? '' : this.callText(id), isNew: this.isNew(id) };
   }
 
   /** What the call of a function by `filter` or `sort` has decided; null for other calls. */
@@ -552,9 +558,8 @@ export class Notes {
     const isOpen = trace.value(id)?.tag === Tag.Open;
     if (this.graph.isCallback(id) && !isOpen)
       return { kind: 'gave', name: 'the function', value, args: this.givenTo(id) };
-    const isNew = (trace.list(trace.c(id), 0) & CallFlag.Construct) !== 0;
     const outcome = !isOpen ? 'returned' : this.isLeftByError(id) ? 'threw' : 'open';
-    return { kind: 'called', text: this.callText(id), value, isNew, outcome };
+    return { kind: 'called', text: this.callText(id), value, isNew: this.isNew(id), outcome };
   }
 
   private leftByError: Set<number> | null = null;
@@ -616,7 +621,7 @@ export class Notes {
     const { trace } = this.graph;
     const callee = this.calleeOf(id);
     const flags = trace.list(trace.c(id), 0);
-    const isNew = (flags & CallFlag.Construct) !== 0;
+    const isNew = this.isNew(id);
     const isOpen = trace.value(id)?.tag === Tag.Open;
     const outcome = !isOpen ? 'returned' : this.graph.throwFrom(id) ? 'threw' : 'open';
     if (this.graph.isCallback(id)) {

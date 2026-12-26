@@ -11,7 +11,7 @@ const { positionals, share, save } = measurement('sentences');
 const [first = 1, count = 500, events = null] = positionals.map(Number);
 // When old events are dropped, only the last programs of a batch are left.
 const BATCH = events ? 2 : 25;
-const SHOWN = 20;
+const SHOWN = Number(process.env.SHOWN ?? 20);
 
 const folder = join(tmpdir(), `howcome-sentences-${process.pid}`);
 const total = { sentences: {}, unchecked: {}, turned: {}, steps: 0, updates: 0, wrong: [] };

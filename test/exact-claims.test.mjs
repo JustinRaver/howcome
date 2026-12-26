@@ -303,6 +303,115 @@ const none = list.splice(2, 0, {});`,
     [4, 'x', /x is undefined/],
   ],
 
+  'an element that is asked for behind the end of a list': [
+    `const first = [];
+let list = first.toReversed();
+for (const [name, value] of new Map([['a', 1], ['b', 2]])) {
+  if (list.length < 50) list.push(value);
+}
+const taken = list.splice(0, 2);
+const missing = list[1];`,
+    [7, 'missing', /list\[1\] is undefined/],
+    [7, 'list', /list is \[\]/],
+  ],
+
+  '`this` in the fields of a class': [
+    `class Base { size = [this.kind].length; }
+class Part extends Base {
+  static made = [this.name];
+  static { this.count = 6; }
+  n = 1;
+  next = this.n + 1;
+  ask = () => this.n;
+}
+const part = new Part();
+const got = part.ask();
+const { count } = Part;`,
+    [1, 'this', /this is Part \{\}.*new Part\(\)/],
+    [3, 'this', /this is class Part/, /not recorded/],
+    [4, 'this', /this is class Part/, /not recorded/],
+    [6, 'this', /this is Part \{ size: 1, n: 1 \}/, /not recorded/],
+    [7, 'this', /this is Part \{ size: 1, n: 1, next: 2, ask: function ask \}/, /not recorded/],
+    [11, 'count', /count is 6/],
+  ],
+
+  '`this` in the fields of a class that extends unrecorded code': [
+    `const { Holder } = require('other');
+class Part { a = 1; same = this; }
+class Child extends Holder { constructor() { super(Part); } mark = this.part.a; }
+class Bare extends Holder { mark = this.part.a; }
+class Failure extends Error { status = 5; again = this.status; }
+new Child(); new Bare(Part); new Failure('text');`,
+    [3, 'this', /this is Child \{ part: Part \{ a: 1, same: Part \{…\} \} \}/],
+    [4, 'this', /this is Bare \{ part: Part \{ a: 1, same: Part \{…\} \} \}/],
+    [5, 'this', /this is Failure: text/],
+  ],
+
+  'every field of a class is there': [
+    `let n = 0;
+class Part {
+  none;
+  ask = () => 1;
+  ['a' + ++n] = 0;
+  ['b' + ++n] = () => n;
+  static ['own' + ++n] = n;
+  static { this.last = 1; }
+}
+const part = new Part();
+const all = part;
+const one = part.a1;
+const own = Part.own3;
+const lost = part.size;`,
+    [11, 'all', /all is Part \{ none: undefined, ask: function ask, a1: 0, b2: function b2 \}/],
+    [12, 'one', /a1 becomes 0/, /not recorded/],
+    [13, 'own', /own is 3/, /not recorded/],
+    [14, 'lost', /the object has no "size", it has "none", "ask", "a1", "b2"/],
+  ],
+
+  'the constructor of a class whose fields change something': [
+    `const box = { n: 0, set value(x) { this.last = x; } };
+class Counts { id = (box.n = box.n + 1); constructor(p) { this.p = p; } }
+class Sets { id = (box.value = 4); constructor(p) { this.p = p; } }
+class Tries {
+  id = String({ toString() { try { null.x; } catch {} return 'text'; } });
+  constructor(p) { this.p = p; }
+}
+new Counts(5); new Sets(6); new Tries(7);`,
+    [2, 'p', /p is 5; called here: new Counts\(5\)/, /not recorded/],
+    [3, 'p', /p is 6; called here: new Sets\(6\)/, /not recorded/],
+    [6, 'p', /p is 7; called here: new Tries\(7\)/, /not recorded/],
+  ],
+
+  'what an unrecorded parent class calls': [
+    `const { Parent, attempt } = require('other');
+class Child extends Parent {
+  begin(a, b) { try { this.sum = a + b; } catch {} }
+  finish(a) { this.end = a; }
+  constructor(p, q) { super(p, q); this.done = this.end; }
+}
+new Child(1, (x) => x);
+class Plain extends Parent { finish(c) { this.end = c; } }
+new Plain(2);
+attempt((x) => new Child(x), 9);
+attempt(function (y) { return this; }, 8);`,
+    [3, 'a', /a is 1, passed in by super\(p, q\)/, /not recorded/],
+    [4, 'a', /a is 1, passed in by super\(p, q\)/, /not recorded/],
+    [4, 'this', /this is Child \{ n: 1, sum: 2 \}/],
+    [8, 'c', /c is 2, passed in by new Plain\(2\)/],
+    [10, 'x', /x is 9, passed in by attempt\(/],
+    [11, 'y', /y is 8, passed in by attempt\(/, /super/],
+  ],
+
+  'the next callback after a failed `super(…)`': [
+    `const { Parent, later } = require('other');
+class Child extends Parent {
+  constructor(p) { super(p); this.done = true; }
+}
+later((n) => new Child(n));
+later(function (n) { return this; });`,
+    [6, 'n', /n is 9, passed in by code that is not recorded/, /super/],
+  ],
+
   'an object that is seen deep inside before it is asked for': [
     `const inner = { a: 1 }, list = [1, inner], outer = { list };
 const proxy = new Proxy(inner, {});
@@ -319,6 +428,21 @@ exports.request = { part: { name: '/' }, [state]: { n: 1 } };
 exports.renew = () => { exports.request[state] = { n: 2 }; };
 exports.rename = (name) => { exports.request.part.name = name; };
 exports.Page = class Page { isOpen = false; [state] = { size: 1 }; open() { this.isOpen = true; this[state].size++; } };
+exports.Parent = class Parent {
+  constructor(n, visit) {
+    if (n > 6) throw new Error('too large');
+    this.n = n;
+    this.begin?.(n, 1);
+    visit?.(n);
+    this.finish(n);
+  }
+};
+exports.Holder = class Holder { constructor(Part) { this.part = new Part(); } };
+exports.attempt = (fn, value) => { try { return fn(value); } catch { return null; } };
+const waiting = [];
+exports.later = (fn) => {
+  if (waiting.push(fn) === 2) setTimeout(() => waiting.forEach((one) => exports.attempt(one, 9)));
+};
 exports.load = async (page) => { await null; page.items = [1, 2]; };`;
 
 const names = Object.keys(programs);

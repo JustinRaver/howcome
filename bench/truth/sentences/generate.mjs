@@ -5,6 +5,7 @@ const KEYS = ['a', 'b', 'c', 'id', 'name', 'port'];
 const WORDS = ['x', 'eu', 'host', '', '12', '7up'];
 
 /** A package that is not recorded. It says what it changes when the plain run asks for it. */
+export const CAUGHT_BY_OTHER = 'too large';
 export const OTHER = `
 const changed = globalThis.__changed ?? (() => {});
 const put = (object, key, value) => { object[key] = value; changed(object, key, value); };
@@ -30,6 +31,17 @@ const other = {
   each: (list, visit) => { list.forEach((x) => visit(x)); },
   likes: (mine, yours) => mine.length + yours.length,
   mergeDeep: (mine, yours) => [...mine, ...yours],
+  attempt: (run, ...args) => { try { return run(...args); } catch { return 'failed'; } },
+  callOn: (self, run, ...args) => run.apply(self, args),
+};
+exports.Parent = class Parent {
+  constructor(n, visit) {
+    if (n > 6) throw new Error('${CAUGHT_BY_OTHER}');
+    this.n = n;
+    this.begin?.(n, 2);
+    if (typeof visit === 'function') visit(n + 1);
+    this.begin?.(2, n);
+  }
 };
 for (const name of Object.keys(other)) {
   exports[name] = (...args) => other[name](...args);
@@ -1242,6 +1254,101 @@ export function sentences(seed) {
     },
   };
 
+  /** What `this` is in places where no call of the program tells it. */
+  const selves = {
+    fields: () => {
+      // The reference cannot see private fields, and knows that objects with such names have some.
+      const [name, made] = [fresh('C'), fresh('part')];
+      const isChild = chance(0.5);
+      if (isChild) line(`class ${name}Base { base = [${int(9)}]; first = this.base.length; }`);
+      line(`class ${name}${isChild ? ` extends ${name}Base` : ''} {`);
+      const fields = [
+        `  a = ${value()};`,
+        `  ask = () => this.${pick(['a', 'n'])};`,
+        `  n = [this].length + ${int(9)};`,
+        `  text = \`\${this.a} of \${this.n}\`;`,
+        `  list = [1, 2].map((x) => x + this.n);`,
+        `  #n = this.a;`,
+        `  ['key' + ${int(3)}] = ${pick(['() => this.n', 'this.n', '[this.a]'])};`,
+        `  none;`,
+        `  static named = this.name;`,
+        `  static { this.count = ${int(9)}; }`,
+        `  own() { return this.#n; }`,
+      ];
+      const kept = fields.filter(() => chance(0.7));
+      for (const field of kept) line(field);
+      if (!kept.some((field) => field.includes(' #n'))) line('  #n = 0;');
+      if (chance(0.6)) {
+        line('  constructor(p) {');
+        if (isChild) line(`    ${pick(['super();', 'super(p);', '(() => super(p))();'])}`);
+        line(`    this.${pick(['a', 'n', 'p'])} = p;`);
+        line('  }');
+      }
+      line('}');
+      line(
+        `const ${made} = ${pick([`new ${name}(${value()})`, `new ${name}(${value()})`, `Reflect.construct(${name}, [${value()}])`])};`,
+      );
+      for (const one of ['a', 'n', 'text', 'list', 'ask?.()', 'own?.()']) define('any', `${made}.${one}`);
+      define('any', `${name}.${pick(['named', 'count'])}`);
+    },
+    parent: () => {
+      const [name, seen, made] = [fresh('Child'), fresh('seen'), fresh('child')];
+      line(`const ${seen} = [];`);
+      line(`class ${name} extends other.Parent {`);
+      if (chance(0.5)) line(`  mark = ${pick(['this.n', '[this.n, this.a]', '() => this.n'])};`);
+      if (chance(0.7)) {
+        line('  begin(a, b) {');
+        line(`    ${pick(['this.a = a + b;', `${seen}.push(a, b);`, 'this.a = [a, b];'])}`);
+        line('  }');
+      }
+      if (chance(0.6)) {
+        line('  constructor(p, q) {');
+        line(
+          `    super(p, ${pick(['q', `(x) => ${seen}.push(x)`, `function visit(x) { ${seen}.push(x); }`])});`,
+        );
+        line('    this.done = p;');
+        line('  }');
+      }
+      line('}');
+      line(`const ${made} = new ${name}(${int(7)}, ${int(9)});`);
+      for (const key of ['n', 'a', 'done']) define('any', `${made}.${key}`);
+      // The parent class can throw, and only the package catches the error.
+      const tried = fresh('tried');
+      line(`function ${tried}(p) {`);
+      line(`  if (p > ${int(9)}) ${seen}.push(p);`);
+      line(`  const one = new ${name}(p, ${int(9)});`);
+      line('  return one.n;');
+      line('}');
+      for (let i = 0; i < 3; i++) define('any', `other.attempt(${tried}, ${int(10)})`);
+      define('any', `${seen}.length`);
+    },
+    ofLanguage: () => {
+      const [name, made] = [fresh('Own'), fresh('own')];
+      const parent = pick(['Error', 'Array', 'Map', 'Set', 'Object', 'null']);
+      line(`class ${name} extends ${parent === 'null' ? '(class {})' : parent} {`);
+      line(`  a = ${value()};`);
+      const own = { Error: 'this.message', Array: 'this.length', Map: 'this.size', Set: 'this.size' };
+      line(`  n = ${pick(['this.a', '[this.a].length', own[parent] ?? 'this.a'])};`);
+      if (chance(0.5)) line(`  ask = () => ${pick(['this.a', '[this.n]', 'this'])};`);
+      const hasConstructor = chance(0.5);
+      if (hasConstructor) line(`  constructor(p) { super(); this.p = ${pick(['p', '[this.a, p]'])}; }`);
+      line('}');
+      line(`const ${made} = new ${name}(${parent === 'Error' && !hasConstructor ? text() : ''});`);
+      for (const one of ['a', 'n', 'p', 'ask?.()']) define('any', `${made}.${one}`);
+      define('any', made);
+    },
+    called: () => {
+      const [self, result] = [fresh('self'), fresh('called')];
+      line(`const ${self} = { n: ${int(9)} };`);
+      line(`const ${result} = other.callOn(${self}, function (x) {`);
+      line(`  this.n ${pick(['+=', '='])} x;`);
+      line(`  return ${pick(['this', 'this.n', '[1].map(() => this.n)'])};`);
+      line(`}, ${int(9)});`);
+      define('any', result);
+      define('any', `${self}.n`);
+    },
+  };
+
   /** Comparisons of two lists that come from the same elements in different ways. */
   const comparison = () => {
     const isObjects = chance(0.3);
@@ -1324,5 +1431,7 @@ export function sentences(seed) {
   ownedByOther();
   random = randomFrom(seed ^ 0xc67178f2);
   for (let i = 0; i < 5; i++) pick(Object.values(passing))();
+  random = randomFrom(seed ^ 0xca273ece);
+  for (let i = 0; i < 4; i++) pick(Object.values(selves))();
   return lines.join('\n');
 }

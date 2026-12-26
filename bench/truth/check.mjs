@@ -34,11 +34,17 @@ function assignedOn({ code }) {
 export function showsPrivate(said, truth) {
   if (said.includes('#n: ')) return true;
   return [...said.matchAll(/, … (\d+) more/g)].some(({ 0: text, 1: count, index }) => {
-    const shown = said.slice(0, index);
-    if (truth.startsWith(`${shown}, `) && /\bC\d+ \{/.test(itemAt(truth, index + 2))) return true;
-    const less = count === '1' ? '' : `, … ${count - 1} more`;
-    const corrected = shown + less + said.slice(index + text.length);
-    return /\bC\d+ $/.test(said.slice(0, openingBrace(said, index))) && corrected === truth;
+    if (!truth.startsWith(said.slice(0, index))) return false;
+    if (truth.startsWith(', ', index) && /\bC\d+ \{/.test(itemAt(truth, index + 2))) return true;
+    if (!/\bC\d+ $/.test(said.slice(0, openingBrace(said, index)))) return false;
+    // The list can also end earlier, because there is one more to count.
+    let [end, more] = [index, 0];
+    while (truth.startsWith(', ', end)) {
+      const item = itemAt(truth, end + 2);
+      more += Number(/^… (\d+) more ?$/.exec(item)?.[1] ?? 1);
+      end += 2 + item.trimEnd().length;
+    }
+    return more === count - 1 && said.slice(index + text.length) === truth.slice(end);
   });
 }
 

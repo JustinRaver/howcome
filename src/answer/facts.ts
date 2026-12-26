@@ -89,7 +89,7 @@ export type Fact =
   /** `clear()` of a Map or a Set. */
   | { kind: 'cleared'; type: string }
   | { kind: 'prints'; value: string }
-  | { kind: 'started here'; text: string }
+  | { kind: 'started here'; text: string; isNew: boolean }
   | { kind: 'started by'; name: string; args: string[] }
   /** What two lists or Sets differ in that a test has compared. `path`: where they are inside of the compared values. */
   | {
@@ -136,7 +136,7 @@ export type MissingReason =
   | { of: 'hole'; index: number }
   | { of: 'environment' }
   /** A Map or something like it: `hasEntry` tells that the key is there as an entry. */
-  | { of: 'collection'; className: string; hasEntry: boolean }
+  | { of: 'collection'; className: string; isSet: boolean; hasEntry: boolean }
   | { of: 'key object'; given: string; names: string[] }
   | { of: 'object'; names: string[]; similar?: string }
   /** The contents of the object are not completely known. */
@@ -288,7 +288,7 @@ export function say(fact: Fact): string {
       if (fact.key === '') return '';
       return `${isPosition(fact.key) ? named(fact.key) : quote(fact.key)} is ${fact.value}`;
     case 'called':
-      if (fact.isNew) return `${/^super/.test(fact.text) ? '' : 'new '}${fact.text}`;
+      if (fact.isNew) return sayNew(fact.text);
       return fact.outcome === 'returned' ? `${fact.text} returned ${fact.value}` : ended(fact);
     case 'gave':
       return `${fact.name} gave ${fact.value}${fact.args.length ? ` for ${fact.args.join(', ')}` : ''}`;
@@ -379,7 +379,8 @@ export function say(fact: Fact): string {
     case 'prints':
       return `prints ${fact.value}`;
     case 'started here':
-      return fact.text === '' ? 'called here' : `called here: ${fact.text}`;
+      if (fact.text === '') return 'called here';
+      return `called here: ${fact.isNew ? sayNew(fact.text) : fact.text}`;
     case 'started by':
       return `called by ${fact.name}${fact.args.length ? ` for ${fact.args.join(', ')}` : ''}`;
     case 'other elements': {
@@ -414,6 +415,8 @@ function sayOnly(which: 'first' | 'second', type: string, only: OnlyIn | null): 
   return only.isRepeated ? `${text} more often than the other one` : `only ${text}`;
 }
 
+const sayNew = (call: string): string => (/^super\b/.test(call) ? call : `new ${call}`);
+
 const ended = ({ text, outcome }: { text: string; outcome: Outcome }): string =>
   outcome === 'threw' ? `${text} threw` : `${text} did not return`;
 
@@ -427,12 +430,13 @@ function sayMissing(key: string, why: MissingReason): string {
       return `: the array has a hole at ${why.index}`;
     case 'environment':
       return `: process.env has no ${quote(key)}`;
-    case 'collection':
-      if (/Set$/.test(why.className))
-        return `: this is a ${why.className}, whose members are found with .has()`;
+    case 'collection': {
+      const start = `: this is ${/^[AEIOU]/.test(why.className) ? 'an' : 'a'} ${why.className}`;
+      if (why.isSet) return `${start}, whose members are found with .has()`;
       return why.hasEntry
-        ? `: this is a ${why.className}, and the entry ${quote(key)} is read with .get(${quote(key)})`
-        : `: this is a ${why.className}, whose entries are read with .get()`;
+        ? `${start}, and the entry ${quote(key)} is read with .get(${quote(key)})`
+        : `${start}, whose entries are read with .get()`;
+    }
     case 'key object':
       return `: the key is ${why.given}, not a text${why.names.length ? `; the object has ${quoted(why.names)}` : ''}`;
     case 'object': {

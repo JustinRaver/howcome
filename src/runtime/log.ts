@@ -219,6 +219,14 @@ export class Log {
     if (chunk) chunk.decision[id & CHUNK_MASK] = decision;
   }
 
+  /** Adds which call has started the function of an entry. */
+  startedBy(entry: number, call: number): void {
+    const chunk = this.chunkOf(entry);
+    if (!chunk) return;
+    chunk.decision[entry & CHUNK_MASK] = call;
+    chunk.a[entry & CHUNK_MASK] = call;
+  }
+
   kindOf(id: number): EventKind | undefined {
     return this.chunkOf(id)?.kind[id & CHUNK_MASK] as EventKind | undefined;
   }

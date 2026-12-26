@@ -115,3 +115,5 @@ export const plainKey = (key: string): string =>
 
 /** Marks the text of an instrumented function, so that the recorder can recognise it later. */
 export const FUNCTION_MARK = '/*howcome#';
+/** The name of a function around the value of a class field that needs variables. Stack traces leave it out. */
+export const FIELD_WRAPPER = 'howcome field';

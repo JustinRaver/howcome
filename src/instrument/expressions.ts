@@ -206,8 +206,10 @@ function translate(g: Generator, node: Node): Code {
     case 'Identifier':
       return identifier(g, node);
     case 'ThisExpression': {
-      const origin = g.thisOrigin();
-      return { c: 'this', o: origin === '0' ? String(-g.site(SiteKind.This, node)) : origin };
+      const origin = g.thisOrigin(node);
+      if (g.thisOwner.kind !== 'program') return { c: 'this', o: origin };
+      const extra = g.goal === 'module' ? { v: { u: 1 } as const } : {};
+      return { c: 'this', o: String(-g.site(SiteKind.This, node, extra)) };
     }
     case 'TemplateLiteral':
       return template(g, node);

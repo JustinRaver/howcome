@@ -1,6 +1,7 @@
 import { types } from 'node:util';
 import { AssignmentEffect, ChangeReason, EventKind, ObjectKind } from '../trace/kinds.js';
 import { isObject, NO_TRIGGER } from './core.js';
+import { FieldKeys } from './field-keys.js';
 import { nameKey, RECORDER_CODE, withRoom } from './messages.js';
 import { env, NEVER_MOVED, newSlots, type Shadow, shadowOf } from './heap.js';
 import { positionIn } from './log.js';
@@ -376,7 +377,6 @@ export class Properties extends Operations {
     // Describe the object before it changes.
     if (isObject(object)) this.look(object, oo);
     // A setter takes the origin of its argument from here.
-    this.pending = null;
     this.setterOrigin = vo;
     this.setterValue = value;
     try {
@@ -532,7 +532,6 @@ export class Properties extends Operations {
   superValue(d: number, value: unknown, vo: number): unknown {
     this.superEntered = this.entered;
     this.trigger = d;
-    this.pending = null;
     this.setterOrigin = vo;
     this.setterValue = value;
     return value;
@@ -554,8 +553,10 @@ export class Properties extends Operations {
     return this.stored(s, d, self, so, key, 0, value, vo, this.entered !== this.superEntered);
   }
 
+  readonly fieldKeys = new FieldKeys();
+
   /** The initial value of a class field. */
-  field(s: number, d: number, self: object, key: string, value: unknown, vo: number): unknown {
+  field(s: number, d: number, self: object, key: PropertyKey, value: unknown, vo: number): unknown {
     this.heap.see(self);
     const shadow = this.heap.shadow(self);
     const list = this.list([shadow.id, this.log.key(key), 0]);

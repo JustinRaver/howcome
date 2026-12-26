@@ -197,8 +197,10 @@ export class Lineage {
   /** How an element came to its place; null when that is not certain. */
   arrival(spot: Spot): Arrival | null {
     const { objects } = this.graph;
-    const value = this.at(spot)?.value;
     const isArray = objects.kindOf(spot.object) === ObjectKind.Array;
+    // `list[5]` can also ask for an element behind the end.
+    if (isArray && spot.position >= objects.stateAt(spot.object, spot.moment).size) return null;
+    const value = this.at(spot)?.value;
     const arrival = isArray ? this.arrivalInArray(spot, value) : this.arrivalInCollection(spot);
     if (!arrival) return null;
     const { trace } = this.graph;

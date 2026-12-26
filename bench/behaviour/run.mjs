@@ -60,7 +60,8 @@ const DIED = /(?<=^    at .*\bprogram0\.js:)\d+:\d+/gm;
  */
 function isInKnownLine(source, plain, recorded, shown) {
   const all = [plain, recorded].map((text) => text.match(shown)?.map((place) => parseInt(place)) ?? []);
-  if (withoutHead(plain.replace(shown, '')) !== withoutHead(recorded.replace(shown, ''))) return false;
+  const [x, y] = [plain, recorded].map((text) => withoutHead(text.replace(shown, '')));
+  if (x !== y && !hasKnownNames(source, x, y)) return false;
   const sourceType = shown === DIED ? 'script' : 'module';
   const tree = parse(source, { ecmaVersion: 'latest', sourceType, locations: true });
   return all[0].every((line, i) => line === all[1][i] || isInOneExpression(tree, line, all[1][i]));

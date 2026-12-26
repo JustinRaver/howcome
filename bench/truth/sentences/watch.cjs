@@ -235,7 +235,7 @@ exports.watch = (turn = null) => {
     const got = args.concat(self === undefined ? [] : [self]);
     if (isOther)
       calls.push({ code: record.code, got, changed: (...change) => madeByOther(frame, place, ...change) });
-    running.push(record);
+    const depth = running.push(record) - 1;
     try {
       const act = () => (isNew ? Reflect.construct(fn, given) : Reflect.apply(fn, self, given));
       const result = within(frame, place, act, args, written);
@@ -250,7 +250,7 @@ exports.watch = (turn = null) => {
       record.outcome = 'threw';
       throw error;
     } finally {
-      running.pop();
+      running.length = depth;
     }
   }
 
@@ -287,7 +287,13 @@ exports.watch = (turn = null) => {
           : /^(Weak)?(Map|Set)$/.test(Object.prototype.toString.call(object).slice(8, -1))
             ? Object.prototype.toString.call(object).slice(8, -1)
             : 'other',
-      hasEntry: isPlain && !types.isWeakMap(object) && typeof object.has === 'function' && object.has(name),
+      className: isPlain ? object.constructor?.name : null,
+      hasEntry:
+        isPlain &&
+        object !== Reflect &&
+        !types.isWeakMap(object) &&
+        typeof object.has === 'function' &&
+        object.has(name),
       names:
         isPlain && object !== process.env
           ? [
@@ -413,6 +419,14 @@ exports.watch = (turn = null) => {
       if (base !== null && base !== undefined) return rest(base);
       note(this, place, 'optional', { value: show(base, 60), truth: false });
       return undefined;
+    },
+    /** Around `super(…)`, which only its constructor can call. */
+    before(code, args) {
+      running.push({ code: shorten(code.replace(/\s+/g, ' '), 40) });
+      return args;
+    },
+    after() {
+      running.pop();
     },
     make(place, callee, code, written, fn, args) {
       return run(this, place, callee, code, written, undefined, fn, args, true);

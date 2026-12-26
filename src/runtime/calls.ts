@@ -25,6 +25,7 @@ const { is: objectIs } = Object;
 
 const { apply, construct } = Reflect;
 const { getPrototypeOf, hasOwn } = Object;
+const { max } = Math;
 
 /**
  * Does the work of a builtin function so that origins move along with the values. It returns what the builtin
@@ -40,6 +41,8 @@ export class Calls extends Literals {
   a: unknown[] = [];
   /** Origin of `this` for the function that starts. */
   receiver = 0;
+  /** Unrecorded code has called the function that starts. */
+  private isCalledOutside = false;
   /** Origin of a result that a model moved rather than made. */
   moved = 0;
   readonly apply = apply;
@@ -139,7 +142,8 @@ export class Calls extends Literals {
       this.a = args;
     } else {
       this.outside = frame;
-      this.pending = null;
+      // The fields of a recorded class run also when it has no constructor.
+      this.pending = isConstruct && this.isRecorded(fn) ? frame : null;
       const isAsking = this.asksForCaller(fn, self);
       if (isAsking) {
         this.native = id;
@@ -487,22 +491,27 @@ export class Calls extends Literals {
 
   // `super(...)`
 
-  superCall(s: number, d: number, flat: unknown[]): Frame {
+  /**
+   * `so` is the origin of `this` for the constructor that calls `super`, which is 0 when unrecorded code asked for the
+   * object, and `child` is the site of this constructor.
+   */
+  superCall(s: number, d: number, so: number, child: number, newTarget: object, flat: unknown[]): Frame {
     const args: unknown[] = new List();
     const origins: number[] = new List();
     this.flatten(flat, args, origins);
     const list = this.list([CallFlag.Construct, 0, origins.length], origins);
     const id = this.log.write(EventKind.Call, s, d, 0, 0, list, undefined);
+    this.log.open(id);
     const frame: Frame = {
       id,
       site: s,
       decision: d,
-      fn: undefined,
+      fn: newTarget,
       self: undefined,
-      selfOrigin: this.current,
+      selfOrigin: so || id,
       args,
       origins,
-      target: -1,
+      target: this.parentSite(child, newTarget),
       construct: true,
       native: this.native,
       current: this.current,
@@ -516,13 +525,23 @@ export class Calls extends Literals {
     return frame;
   }
 
+  /** The site of the constructor that `super(…)` runs first; 0 when it is not recorded, or not known. */
+  private parentSite(child: number, newTarget: object): number {
+    for (let at: object | null = newTarget; typeof at === 'function' && !types.isProxy(at);) {
+      const parent = getPrototypeOf(at) as object | null;
+      if (this.extraOf(this.siteOf(at)).f?.constructorSite !== child) at = parent;
+      else return typeof parent === 'function' ? max(this.constructorSite(parent), 0) : 0;
+    }
+    return 0;
+  }
+
   superDone(frame: Frame, value: object): object {
     if (this.pending === frame) this.madeOutside(frame, value);
     this.pending = frame.waiting;
     this.native = frame.native;
     this.current = frame.current;
     this.log.finish(frame.id, 0, value);
-    this.o = frame.current;
+    this.o = frame.selfOrigin;
     return value;
   }
 
@@ -548,10 +567,11 @@ export class Calls extends Literals {
     const frame = this.pending;
     // The fields of a class get their values before its constructor starts, and other functions may run for that.
     this.pending = null;
-    if (frame && (frame.target === s || (frame.target === -1 && !this.extraOf(s).f?.arrow))) {
+    if (frame?.target === s) {
       this.frame = frame;
       this.entry = frame.id;
       this.receiver = frame.selfOrigin;
+      this.isCalledOutside = false;
       return (this.current = frame.id);
     }
     if (frame?.construct) this.pending = frame;
@@ -559,6 +579,7 @@ export class Calls extends Literals {
     this.receiver = 0;
     // Getters and conversions are started by the language, not by unrecorded code, even if such code loads this module.
     const isTriggered = this.trigger !== NO_TRIGGER;
+    this.isCalledOutside = !isTriggered;
     const by = isTriggered ? 0 : this.native;
     if (!isTriggered) {
       this.heap.epoch++;
@@ -574,15 +595,42 @@ export class Calls extends Literals {
       undefined,
     );
     this.trigger = NO_TRIGGER;
+    this.waiting[this.depth >> 1] = this.pending;
     this.interrupted[this.depth++] = this.entry;
     this.interrupted[this.depth++] = this.current;
     return (this.current = this.entry);
+  }
+
+  /** The origin of `this` for the function that has just started. */
+  receiverOf(s: number, self: unknown): number {
+    if (!this.isCalledOutside || !isObject(self) || self === globalThis) return this.receiver;
+    const { entry, pending } = this;
+    if (pending && this.isMaking(pending, self)) this.log.startedBy(entry, pending.id);
+    if (!shadowOf(self)?.description) this.receive(self);
+    return this.log.write(EventKind.ForeignParam, s, entry, entry, 0, 0, self);
+  }
+
+  /**
+   * Whether an unrecorded parent class, called by `super(…)` or by `new` of a class without a constructor, is making
+   * `object`. Nothing tells the recorder when this call fails and unrecorded code goes on, so the object has to be one
+   * that nobody has seen before.
+   */
+  private isMaking(frame: Frame, object: object): boolean {
+    if (frame.target !== 0 || !frame.construct || types.isProxy(object)) return false;
+    if (frame.self !== object) {
+      if (shadowOf(object)) return false;
+      if (getPrototypeOf(object) !== valueIn(frame.fn as object, 'prototype')) return false;
+    }
+    frame.self = object;
+    return true;
   }
 
   /** Entries without a call in recorded code, and what ran before: nobody else can go back to it. */
   private readonly interrupted: number[] = new List();
   /** How much of that list is in use. */
   private depth = 0;
+  /** The `new` or `super(…)` whose constructor had not started yet when such an entry began. */
+  private readonly waiting: (Frame | null)[] = new List();
 
   /** The function that began with `entry` ends, or an error left everything that began after `entry`. */
   private leave(entry: number, isEnd: boolean): void {
@@ -590,12 +638,48 @@ export class Calls extends Literals {
     while (this.depth > 0 && interrupted[this.depth - 2]! >= entry + (isEnd ? 0 : 1)) {
       this.current = interrupted[this.depth - 1]!;
       this.depth -= 2;
+      this.waiting[this.depth >> 1] = null;
     }
   }
 
-  /** The decision under which the fields of a class get their values. */
-  get maker(): number {
-    return this.pending?.id ?? (this.native || this.current);
+  /** The place in these lists of the entry that began last, if it is `entry`. */
+  private placeOf(entry: number): number {
+    const { depth } = this;
+    return depth > 0 && this.interrupted[depth - 2] === entry ? (depth >> 1) - 1 : -1;
+  }
+
+  /** The decision under which the fields of a new object get their values. */
+  maker(self: object): number {
+    const { pending } = this;
+    if (!pending) return this.native || this.current;
+    this.isMaking(pending, self);
+    return pending.id;
+  }
+
+  /** The origin of `this` for the fields of a class; 0 when unrecorded code asked for the object. */
+  made(self: object): number {
+    const { pending } = this;
+    if (pending) return pending.target !== 0 || this.isMaking(pending, self) ? pending.selfOrigin : 0;
+    if (this.native) return 0;
+    const { log } = this;
+    let made = 0;
+    // A parent class has run its constructor, so the running call is the `new` or the `super(…)` that called it.
+    for (let id = this.current; log.kindOf(id) === EventKind.Call; id = this.callAround(log.decisionOf(id))) {
+      made = id;
+      if (this.extraOf(log.siteOf(id)).t !== 'super') break;
+    }
+    return made;
+  }
+
+  /** The call of the function in which a decision was made. */
+  private callAround(decision: number): number {
+    const { log } = this;
+    let id = decision;
+    for (;;) {
+      const kind = log.kindOf(id);
+      if (id === 0 || kind === undefined || kind === EventKind.Call || kind === EventKind.Entry) return id;
+      id = log.decisionOf(id);
+    }
   }
 
   param(s: number, position: number, value: unknown): number {
@@ -649,8 +733,11 @@ export class Calls extends Literals {
 
   /** For async functions and generators: the place where their results are announced. */
   cell(): Cell {
-    const cell = newCell(this.entry);
+    const { entry } = this;
+    const cell = newCell(entry);
     if (this.frame) this.frame.cell = cell;
+    // It can go on when nothing waits any more.
+    else if (this.placeOf(entry) >= 0) this.waiting[this.placeOf(entry)] = null;
     return cell;
   }
 
@@ -684,7 +771,7 @@ export class Calls extends Literals {
     this.native = native;
     this.leave(entry, false);
     this.current = entry;
-    this.pending = null;
+    this.pending = this.waiting[this.placeOf(entry)] ?? null;
     this.setterOrigin = 0;
     const thrown = this.thrownAt(error, true);
     this.settleError(error);

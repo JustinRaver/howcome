@@ -66,7 +66,41 @@ function mistakes(random) {
       '[{ a }]',
       '{ a: [b] }',
     ]);
+  const made = () =>
+    pick([
+      () => value(1),
+      () => access(),
+      () => `(() => ${access()})()`,
+      () => `[1].map(() => ${pick(['this.none.a', access()])})`,
+      () => `[1, 2].map((x) => ${access()} + x).concat(${value(1)})`,
+      () => `() => ${access()}`,
+      () => `this.${pick(KEYS)}.${pick(KEYS)}`,
+      () => `new (class Inner { b = ${access()}; })()`,
+    ])();
+  const member = () =>
+    pick([
+      () => `a = ${made()};`,
+      () => `b = ${made()};`,
+      () => `#p = ${made()};`,
+      () => `static a = ${made()};`,
+      () => `static { ${access()}; }`,
+      () => `[${pick(["'i' + 'd'", 'five', value(1)])}] = ${made()};`,
+      () => `id;`,
+      () => `get id() { return ${made()}; }`,
+      () => `set id(x) { ${access()}; }`,
+      () => `[Symbol.toPrimitive]() { return ${made()}; }`,
+      () => `static 'quoted name'() { return ${made()}; }`,
+      () => `static #q = 1; static ask() { return this.#r(); } static #r() { return ${made()}; }`,
+    ])();
+  const someClass = () => {
+    const members = Array.from({ length: 1 + int(4) }, member).join('\n    ');
+    const parent = pick(['', '', ' extends Thing', ' extends Error']);
+    return `class ${pick(['', 'Own'])}${parent} {\n    ${members}\n  }`;
+  };
   const statement = pick([
+    () =>
+      `const Made = ${someClass()};\n  const made = new Made(${args()});\n  return ${pick(['made.a', 'made.id', 'made.b?.()', '(made.id = 1)', '`${made}`', "Made['quoted name']()", 'Made.ask?.()', 'Object.keys(made)'])};`,
+    () => `const made = new (${someClass()})(five); return [made.a?.(), made.id];`,
     () => `return ${value()};`,
     () => `return ${value()};`,
     () => `return ${value()};`,
@@ -97,7 +131,7 @@ function mistakes(random) {
     () => `return ${name()}.toString().length > 0 && String(${name()});`,
     () => `return ${name()}\`a\${${value(1)}}b\`;`,
     () => `try { ${access()}(); } finally { seen.push('finally'); }`,
-    () => `try { throw ${value(1)}; } catch ({ message }) { return message; }`,
+    () => `try { throw ${value(1)}; } catch ({ message }) { return typeof message; }`,
   ]);
   return statement();
 }
@@ -159,10 +193,14 @@ const frozen = Object.freeze({ a: 1, b: [1] });
 const proxy = new Proxy({ a: 1 }, { get: (of, key) => (seen.push(String(key)), of[key]) });
 const later = (x) => new Promise((done) => setImmediate(done, x));
 async function* numbers(n) { try { for (let i = 0; i < n; i++) yield i === 1 ? later(i) : i; } finally { log('closed'); } }
+/** The names in the stack trace, without the functions that all programs have. */
+const names = (e) => (typeof e.stack === 'string' ? e.stack : '').split('\\n')
+  .map((line) => /^ {4}at (.*?) ?\\(?(?:file:|\\/)\\S*program\\d+\\.m?js:/.exec(line)?.[1]).filter((name) => name !== undefined)
+  .join().replace(/,?(attempt|values|(async )?(exports\\.run|Module\\.<anonymous>|Object\\.run)).*/, '');
 const place = (e) => /program\\d+\\.m?js:(\\d+:\\d+)/.exec(e?.stack ?? '')?.[1];
 const log = (text) => console.log(text);
 const show = (x) => x instanceof Error
-  ? console.log(x.name, '|', x.message, '|', x.constructor.name, place(x), Object.keys(x))
+  ? console.log(x.name, '|', x.message, '|', x.constructor.name, place(x), Object.keys(x), names(x))
   : console.log(x);
 const attempt = (run) => {
   let result;

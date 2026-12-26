@@ -10,7 +10,8 @@ import { Run } from '../../../dist/answer/run.js';
 import { plainKey } from '../../../dist/instrument/sites.js';
 import { lastRun, readRecording } from '../../../dist/trace/folder.js';
 import { EventKind, ThrowWay } from '../../../dist/trace/kinds.js';
-import { CAUSE, OTHER, sentences } from './generate.mjs';
+import { showsPrivate } from '../check.mjs';
+import { CAUGHT_BY_OTHER, CAUSE, OTHER, sentences } from './generate.mjs';
 import { instrument, skippedPlaces } from './instrument.mjs';
 
 const CLI = fileURLToPath(new URL('../../../dist/cli/main.js', import.meta.url));
@@ -194,7 +195,7 @@ function claims(fact, id, matcher, stated) {
       if (!isThere) return null;
       return [
         [fact.value, record.value],
-        [fact.by, record.by ?? (/language itself|not recorded/.test(fact.by) ? fact.by : 'no call')],
+        [fact.by, callerOf(fact.by, record.by)],
       ];
     case 'not passed':
       if (!isThere || record.passed === null) return null;
@@ -415,7 +416,12 @@ function claims(fact, id, matcher, stated) {
       return [
         textOfCall(fact.text, record, 60),
         // It did not return, but the recording does not tell which of several calls an error of the language ended.
-        [fact.outcome === 'open' && isUncertain(id, matcher) ? 'threw' : fact.outcome, record.outcome],
+        [
+          fact.outcome === 'open' && (isUncertain(id, matcher) || isOfOther(record.code))
+            ? 'threw'
+            : fact.outcome,
+          record.outcome,
+        ],
         [fact.outcome === 'returned' && fact.value, fact.outcome === 'returned' && record.value],
         ...hintClaims(fact.hint, record, trace),
       ];
@@ -459,7 +465,9 @@ function claims(fact, id, matcher, stated) {
     case 'array':
       return callFor(trace.decision(id))?.after ? [[fact.value, callFor(trace.decision(id)).after]] : null;
     case 'started here':
-      return isThere && fact.text ? [textOfCall(fact.text, record, 60)] : null;
+      return isThere && fact.text
+        ? [textOfCall(fact.text, record, 60), [fact.isNew, record.code.startsWith('new ')]]
+        : null;
     case 'started by':
       return isThere ? fact.args.map((arg, i) => [arg, record.args[i]]) : null;
     case 'changed': {
@@ -635,14 +643,16 @@ function reasons({ key, why }, record) {
       ];
     case 'collection':
       return [
-        [why.className, record.kind],
-        [why.hasEntry && !/Set/.test(why.className), record.hasEntry && !/Set/.test(why.className)],
+        [why.className, record.className],
+        [why.isSet, /Set$/.test(record.kind)],
+        [why.hasEntry && !why.isSet, record.hasEntry && !why.isSet],
       ];
     case 'key object':
       return [[why.given, record.shownKey]];
     case 'object': {
+      // The reference cannot see private names.
       const wrong = [...why.names, ...(why.similar === undefined ? [] : [why.similar])].filter(
-        (name) => !record.names.includes(plainKey(name)),
+        (name) => !record.names.includes(plainKey(name)) && !name.startsWith('#'),
       );
       return [
         [wrong.join(), ''],
@@ -652,6 +662,15 @@ function reasons({ key, why }, record) {
     default:
       return [];
   }
+}
+
+/** Whether a call makes an object whose parent class belongs to the package. */
+const isOfOther = (call) => /^new Child\d/.test(call);
+
+/** An answer can leave open who has called a function, but not when that was an ordinary call of the program. */
+function callerOf(said, running) {
+  if (!running) return /language itself|not recorded/.test(said) ? said : 'no call';
+  return running.startsWith('super(') && /not recorded/.test(said) ? said : running;
 }
 
 function hintClaims(hint, { isArray, callee, other, clock }) {
@@ -710,9 +729,10 @@ export function checkSentences(folder, seeds, events = null) {
     wrong: [],
     hasDropped: investigation.trace.first > 1,
   };
-  // Every program deals with all of its errors.
+  // Every program deals with all of its errors, except for those that only the package has caught.
   for (const failure of investigation.trace.header.failures)
-    found.wrong.push({ seed: seeds.join(), note: 'a failure', said: failure.message, truth: 'no failure' });
+    if (failure.message !== CAUGHT_BY_OTHER)
+      found.wrong.push({ seed: seeds.join(), note: 'a failure', said: failure.message, truth: 'no failure' });
   const turns = programs.flatMap((program) =>
     checkProgram(investigation, program, reports[program.name], found),
   );
@@ -861,7 +881,11 @@ function checkCalls({ trace, investigation, file, records }, seed, source, found
     const times = calls.length > 1 ? ` (the last of ${calls.length} values)` : '';
     const isPrint = /^console\./.test(code.trim());
     found.sentences['headline of a call'] = (found.sentences['headline of a call'] ?? 0) + 1;
-    if (isPrint ? !/ prints "/.test(said) : !said.endsWith(` is ${value}${times}`))
+    const isRight = isPrint
+      ? / prints "/.test(said)
+      : said.endsWith(` is ${value}${times}`) ||
+        showsPrivate(said, said.replace(/ is .*/s, ` is ${value}${times}`));
+    if (!isRight)
       found.wrong.push({ seed, line, code, note: 'the headline', said, truth: `is ${value}${times}` });
   }
 }
@@ -950,7 +974,10 @@ function checkProgram(investigation, { seed, name, source }, records, found) {
     count[fact.kind] = (count[fact.kind] ?? 0) + 1;
     if (list === null) found.samples.push(`${fact.kind}: ${note} | ${id} ${trace.kind(id)}`);
     const false_ = list?.find(
-      ([said, truth]) => said !== truth && !(found.hasDropped && leavesOpen(said, truth)),
+      ([said, truth]) =>
+        said !== truth &&
+        !(typeof said === 'string' && typeof truth === 'string' && showsPrivate(said, truth)) &&
+        !(found.hasDropped && leavesOpen(said, truth)),
     );
     if (false_) {
       const { line } = trace.placeAt(file, trace.site(trace.siteId(id))[1]);
