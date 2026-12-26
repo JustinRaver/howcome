@@ -117,7 +117,7 @@ export function writeVariable(
   const { h, register: o } = g;
   const { name } = id;
   const binding = g.binding(id);
-  const tail = used ? `,${o}=${g.shadow(name)},${name}` : '';
+  const tail = used ? `,${o}=${g.shadowOf(id)},${name}` : '';
   const place = site.type === 'AssignmentExpression' ? g.mapToOperator(id, site.operator) : '';
   if (!binding) {
     const s = g.site(SiteKind.Assign, site, { t: name });
@@ -131,7 +131,7 @@ export function writeVariable(
   }
   const s = g.site(SiteKind.Assign, site, { t: name });
   return {
-    c: `(${name}${place}=${value.c},${g.shadow(name)}=${h}.assign(${s},${g.decision},${name},${value.o})${tail})`,
+    c: `(${name}${place}=${value.c},${g.shadowOf(id)}=${h}.assign(${s},${g.decision},${name},${value.o})${tail})`,
     o,
   };
 }
@@ -223,7 +223,7 @@ function storeResult(g: Generator, id: acorn.Identifier, result: string, used: b
   if (binding.kind === 'import' || g.staticOrigin(binding)) {
     return { c: `(${id.name}=${result})`, o };
   }
-  return { c: `(${id.name}=${result},${g.shadow(id.name)}=${o}${tail})`, o };
+  return { c: `(${id.name}=${result},${g.shadowOf(id)}=${o}${tail})`, o };
 }
 
 export function update(g: Generator, node: acorn.UpdateExpression, used: boolean): Code {

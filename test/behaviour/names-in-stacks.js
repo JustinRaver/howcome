@@ -107,6 +107,24 @@ function deep(n) {
   return n ? deep(n - 1) : new Mapped();
 }
 show(() => deep(20));
+const boundary = (() => {
+  try {
+    return new (class {
+      static failing = null.x;
+      ['na' + 'me'] = 1;
+    })();
+  } catch (error) {
+    return error;
+  }
+})();
+console.log(boundary.stack);
+// The limit counts when an error is made, not when somebody reads the text.
+const early = [1, 2].map(() => new Error('early'));
+Error.stackTraceLimit = 0;
+console.log(early[0].stack);
+delete Error.stackTraceLimit;
+console.log(early[1].stack);
+Error.stackTraceLimit = 10;
 
 part.load().catch((error) => console.log(error.stack));
 Promise.all([

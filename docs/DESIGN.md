@@ -40,10 +40,15 @@ recognises its own functions by a mark in their text. It hands them the origins 
 that is an _entry_, and it belongs to the native call that is active.
 
 **Classes.** A field is an assignment to the new object, also when it has no value or is a function. A name such as
-`[key]` is calculated once, when the class is defined, and a static block in front of the other members keeps it for the
-fields of all objects to come. `this` is the object of the `new` or `super(…)` that runs. When the parent class is not
+`[key]` is calculated once, when the class is defined, and kept in a variable next to the class, so that every round of
+a loop has its own. `this` is the object of the `new` or `super(…)` that runs. Which class a `super(…)` belongs to is
+asked from the class itself, because a mixin gives many classes with the same source. When the parent class is not
 recorded, nothing tells which object it makes: the recorder takes the first one of the right class that a field or a
 method shows, if nobody has seen it before.
+
+**Parameters.** In a function that is not strict, `a` and `arguments[0]` can be one variable. When a function uses
+`arguments` in a way that can change it, the origins of its parameters are kept with the elements of `arguments`, so
+that a change through either name is seen through the other.
 
 **Builtins that move values.** `slice`, `map`, `sort`, `Object.assign`, spread, destructuring, `Map`, `Promise.all`
 and so on do not calculate anything; they put existing values somewhere else. Each of them has a model that moves the
@@ -76,6 +81,12 @@ Looking for such changes is what makes a program slow that calls packages with l
 its requests: after each call, the objects that it got are compared with what is recorded, two levels deep. Leaving out
 the second level, or the objects in the properties of functions, makes this 10 to 20 % cheaper, but then a change is
 noticed after a later call and blamed on that one.
+
+Node changes the object that `setTimeout` gives with every other timer. The recorder does not follow that, because it
+would make 100,000 timers five times as slow: such an object is shown as it was when it was made.
+
+Several values of one expression are listed in the order in which the operations around them ended. In
+`n * fact(n - 1)` the outermost call ends last, so its `n` is "the last value".
 
 ## Answering
 
@@ -210,8 +221,6 @@ Where a program can notice the recorder:
 - Frames of stack traces can have another name when the function has none of its own: `Object.run` for `exports.run`, as
   in `exports.run = () => {}`, and `Timeout.<anonymous>` for `Timeout._onTimeout`. In code from `new Function` they name
   a file of howcome.
-- When the same class expression ran several times with other names for its fields, `Reflect.construct(Made, [], Other)`
-  with a class `Other` that does not extend `Made` calls functions in these fields by the names of the last run.
 - An `import` of a name that a CommonJS file does not have fails with the shorter message of the engine, without the
   advice that Node adds.
 - `Error.stackTraceLimit` starts at 60 instead of 10, because frames of the recorder are removed from stack traces

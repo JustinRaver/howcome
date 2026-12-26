@@ -122,6 +122,31 @@ list[1].x;`,
   assert.match(stderr, /The run had \d+ events; the first \d+ were dropped/);
 });
 
+test('when the call that failed was dropped, no other one is named instead', (t) => {
+  const folder = temporaryFolder(t, {
+    'late.js': `class Item {}
+const wait = async () => { await null; };
+const failing = async (turns) => {
+  for (let i = 0; i < turns; i++) await null;
+  return Item();
+};
+class Kept extends require('events') {
+  constructor(n) { super(n); this.n = n; }
+}
+const promise = failing(1);
+for (let i = 0; i < 90000; i++) wait.n = i;
+class Fails extends (class { constructor() { missing(); } }) { constructor() { super(); } }
+try { new Fails(); } catch {}
+promise.catch((error) => { const text = error.message; });`,
+  });
+  assert.equal(howcome(folder, '--events', '0.1', 'node', 'late.js').status, 0);
+  const { stdout } = howcome(folder, 'why', 'late.js:14', 'error.message');
+  assert.match(stdout, /return Item\(\);\s+throws TypeError/);
+  assert.match(stdout, /first \d+ were dropped/);
+  assert.doesNotMatch(stdout, /Fails|super/);
+  assert.match(howcome(folder, 'why', 'late.js:5', 'Item()').stderr, /which failed/);
+});
+
 test('an assertion that a test runner caught is explained when the run failed', (t) => {
   // The runner is not recorded, because it is in node_modules. It sets the exit code at the very end.
   const runner = `const tests = [];

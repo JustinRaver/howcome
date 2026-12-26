@@ -126,6 +126,8 @@ export const CallFlag = {
   Unwrapped: 16,
   /** A search for a number or a text had no result, but it would have had one for the other type. */
   OtherType: 32,
+  /** A class was called without `new`, which the engine always refuses. */
+  Refused: 64,
 } as const;
 
 /** How an error came up in a call. */

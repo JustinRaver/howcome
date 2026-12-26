@@ -1,5 +1,5 @@
 import type * as acorn from 'acorn';
-import { type Code, FunctionContext, type Generator } from './context.js';
+import { type Code, FunctionContext, type Generator, nameOf, type OwnClass } from './context.js';
 import {
   errorPosition,
   expression,
@@ -14,13 +14,21 @@ import { asDeclarators, asPattern, patternSteps, type Step } from './patterns.js
 import {
   type Binding,
   children,
+  isFunction,
   type FunctionNode,
   hasSimpleParams,
   hasUseStrict,
   type Node,
   type Scope,
 } from './scope.js';
-import { FIELD_WRAPPER, FUNCTION_MARK, type FunctionFacts, MarkKind, SiteKind } from './sites.js';
+import {
+  FIELD_WRAPPER,
+  FUNCTION_MARK,
+  type FunctionFacts,
+  MarkKind,
+  MOST_SHARED,
+  SiteKind,
+} from './sites.js';
 import { statements } from './statements.js';
 
 interface MethodHead {
@@ -31,7 +39,8 @@ interface MethodHead {
   /** The whole method in the source, without `static`. */
   span: { start: number; end: number };
   /** The constructor of a class that extends another one: it has no `this` before it has called `super`. */
-  isLate?: boolean;
+  /** For a constructor that has no `this` before it calls `super`. */
+  ownClass?: OwnClass | null;
 }
 
 export function functionExpression(g: Generator, node: FunctionNode, method?: MethodHead): Code {
@@ -96,6 +105,9 @@ function parameterMode(
   return 'body';
 }
 
+const hasCatch = (node: Node): boolean =>
+  node.type === 'CatchClause' || (!isFunction(node) && [...children(node)].some(hasCatch));
+
 function* identifiers(nodes: Iterable<Node>): Generator_<string> {
   for (const node of nodes) {
     if (node.type === 'Identifier') yield node.name;
@@ -117,7 +129,8 @@ function functionParts(
   if (ownStrict) g.strict = true;
   const isArrow = node.type === 'ArrowFunctionExpression';
   const fn = new FunctionContext('function', g.prefix, node.async, node.generator, isArrow ? g.fn : null);
-  fn.site = s;
+  fn.ownClass = method?.ownClass ?? null;
+  fn.refreshesCallState = node.generator && hasCatch(node.body);
   try {
     const isEarly = g.hoisted.has(node);
     return g.inFunction(fn, fn.decision(), () => {
@@ -138,12 +151,13 @@ function functionParts(
             bodyScope,
           )
         : arrowResult(g, node.body as acorn.Expression);
-      const thisSetup = fn.usesThis ? [`${g.prefix}this=${receiver(g, fn, method?.isLate)}`] : [];
+      const thisSetup = fn.usesThis ? [`${g.prefix}this=${receiver(g, fn)}`] : [];
       const own = ownStrict && !wasStrict ? '"use strict";' : '';
       const end = statementsOfBody && !endsWithJump(statementsOfBody) ? functionEnd(g, node) : '';
       const callState = fn.usesCallState
         ? [`${g.prefix}native=${g.h}.native`, `${g.prefix}entry=${g.prefix}d0`]
         : [];
+      if (fn.refreshesCallState) callState.push(`${g.prefix}running=${g.h}.running()`);
       const locals = [...shadowDeclarations(g, bodyScope), ...callState];
       if (fn.usesReturnOrigin) locals.push(`${g.prefix}ret`);
       const first = `${g.prefix}d0`;
@@ -169,8 +183,8 @@ function functionParts(
 }
 
 /** Code that tells where the `this` of a function that has just started comes from. */
-function receiver(g: Generator, fn: FunctionContext, isLate = false): string {
-  if (isLate || !fn.thisNode) return `${g.h}.receiver`;
+function receiver(g: Generator, fn: FunctionContext): string {
+  if (fn.ownClass || !fn.thisNode) return `${g.h}.receiver`;
   return `${g.h}.receiverOf(${g.site(SiteKind.This, fn.thisNode, { t: 'this' })},this)`;
 }
 
@@ -212,6 +226,23 @@ export function returned(g: Generator, s: number, value: Code): string {
   return `${g.h}.returned(${s},${g.decision},${g.prefix}d0,${g.operands(value)}${cell})`;
 }
 
+/** The name for the origins of parameters that change together with `arguments`. */
+function sharedParameters(g: Generator, node: FunctionNode): string | null {
+  const { params } = node;
+  if (g.strict || node.type === 'ArrowFunctionExpression' || !g.analysis.usesArguments.has(node)) return null;
+  if (params.length === 0 || params.length > MOST_SHARED || params.some((p) => p.type !== 'Identifier'))
+    return null;
+  const { names } = g.analysis.scopes.get(node)!;
+  const own = params.map((param) => names.get((param as acorn.Identifier).name)!);
+  // With two parameters of the same name, or a function instead of one, nothing is known about the first.
+  if (new Set(own).size < own.length || own.some((b) => b.kind !== 'param' || b.isUntracked)) return null;
+  if (!g.analysis.changesArguments.has(node) && !own.some((b) => b.assigned || b.declarations > 1))
+    return null;
+  const name = g.unique();
+  own.forEach((binding, i) => g.shared.set(binding, `${name}.o${i}`));
+  return name;
+}
+
 interface Parameters {
   placeholders: string[];
   /** Mode `body`: declarators that read the raw arguments. Mode `head`: pattern elements that do so. */
@@ -224,13 +255,18 @@ function bindParameters(g: Generator, node: FunctionNode, mode: ParameterMode): 
   const noted = (param: Node, name: string, method: string, value: string): string =>
     g.part(param, `${h}.${method}(${g.site(SiteKind.Param, param, { t: name })},${value})`);
   if (mode === 'simple') {
+    const shared = sharedParameters(g, node);
+    const origins: string[] = [];
     const raw = node.params.map((param, i) => {
       if (param.type === 'Identifier') {
-        return `${g.shadow(param.name)}=${noted(param, param.name, 'param', `${i},${param.name}`)}`;
+        const origin = noted(param, param.name, 'param', `${i},${param.name}`);
+        origins.push(shared ? g.shadow(param.name) : '');
+        return `${g.shadow(param.name)}=${origin}`;
       }
       const { name } = (param as acorn.RestElement).argument as acorn.Identifier;
       return `${g.shadow(name)}=${noted(param, name, 'restParam', `${i},${name}`)}`;
     });
+    if (shared) raw.push(`${shared}=${h}.parameters(arguments,[${origins}])`);
     return { placeholders: node.params.map((p) => g.at(p) + g.text(p)), raw, code: '' };
   }
   const { params } = node;
@@ -320,10 +356,12 @@ export function classExpression(g: Generator, node: acorn.Class): Code & { state
     if (!hasConstructor) facts.defaultConstructor = true;
     const s = g.site(SiteKind.Class, node, { t: name, f: facts });
     const [before, heritage] = heritageOf(g, node.superClass, !!node.id);
-    const about = { facts, site: s, isChild: !!node.superClass, keys: [] as string[] };
+    const own = { name: g.unique(), isUsed: false };
+    const about = { facts, site: s, isChild: !!node.superClass, own };
     const body = members.map((member) => classMember(g, member, about)).join('');
-    // It runs when all names are there, and before anything can make an object of the class.
-    const start = about.keys.length ? `static{${g.h}.fieldKeys.define(${s},this,[${about.keys}])}` : '';
+    if (own.isUsed) g.fn.keep(own.name);
+    // It runs before anything can make an object of the class.
+    const start = own.isUsed ? `static{${own.name}=this}` : '';
     const code = `class${FUNCTION_MARK}${s}*/${name && ` ${name}`}${heritage}{${start}${body}}`;
     return {
       c: before ? `(${before},${code})` : code,
@@ -361,16 +399,13 @@ interface ClassFacts {
   facts: FunctionFacts;
   site: number;
   isChild: boolean;
-  /** Variables with the calculated names of fields. */
-  keys: string[];
+  own: OwnClass;
 }
 
 function classMember(g: Generator, member: Member, about: ClassFacts): string {
-  const isOfClass = member.type === 'StaticBlock' || member.static;
-  const thisCode = isOfClass ? String(-about.site) : `${g.h}.made(this)`;
   if (member.type === 'StaticBlock') {
     const fn = new FunctionContext('initializer', g.prefix);
-    fn.thisCode = thisCode;
+    fn.thisCode = String(-about.site);
     const scope = g.analysis.scopes.get(member)!;
     return g.inFunction(fn, fn.decision(), () => {
       const body = statements(g, member.body, scope);
@@ -394,18 +429,21 @@ function classMember(g: Generator, member: Member, about: ClassFacts): string {
     const start = member.static ? afterWord(g, member.start) : member.start;
     const span = { start, end: member.end };
     const isConstructor = member.kind === 'constructor';
-    const isLate = isConstructor && about.isChild;
-    const { c, o } = functionExpression(g, member.value, { head: isStatic + kind, key, span, isLate });
+    const ownClass = isConstructor && about.isChild ? about.own : null;
+    const { c, o } = functionExpression(g, member.value, { head: isStatic + kind, key, span, ownClass });
     if (isConstructor) about.facts.constructorSite = -Number(o);
     return c;
   }
   let nameCode = '';
   if (name === null) {
-    const variable = g.fn.temporary();
-    key = `[${variable}=${g.h}.key(${key})]`;
-    nameCode = `${g.h}.fieldKeys.find(${about.site},this,${about.keys.push(variable) - 1})`;
+    nameCode = g.unique();
+    g.fn.keep(nameCode);
+    // The engine takes this place for static fields, whose values are calculated after all names.
+    key = `[${g.at(member.key)}${nameCode}=${g.h}.key(${key})]`;
   } else nameCode = quote(name);
-  return `${isStatic}${key}=${initializer(g, { member, name, nameCode, thisCode })};`;
+  const decision = member.static ? g.decision : `${g.h}.maker(this,${nameOf(about.own)})`;
+  const thisCode = member.static ? String(-about.site) : `${g.h}.made(this,${nameOf(about.own)})`;
+  return `${isStatic}${key}=${initializer(g, { member, name, nameCode, thisCode, decision })};`;
 }
 
 /** Position of the first token behind the word at `start`. */
@@ -424,29 +462,28 @@ interface Field {
   name: string | null;
   nameCode: string;
   thisCode: string;
+  decision: string;
 }
 
 /** Code for the value of a field. */
-function initializer(g: Generator, { member, name, nameCode, thisCode }: Field): string {
+function initializer(g: Generator, { member, name, nameCode, thisCode, decision }: Field): string {
   const s = g.site(SiteKind.MemberWrite, member, name === null ? {} : { t: name });
   const { value } = member;
   const stored = (key: string, { c, o }: Code): string =>
-    `${g.h}.field(${s},${member.static ? g.decision : `${g.h}.maker(this)`},this,${key},${c},${o})`;
+    `${g.h}.field(${s},${decision},this,${key},${c},${o})`;
   if (!value) {
     const none = -g.site(SiteKind.Declaration, member.key, { t: g.text(member.key), v: { u: 1 } });
     return stored(nameCode, { c: 'void 0', o: String(none) });
   }
   const fn = new FunctionContext('initializer', g.prefix);
   fn.thisCode = thisCode;
-  return g.inFunction(fn, member.static ? g.decision : `${g.h}.maker(this)`, () => {
+  return g.inFunction(fn, decision, () => {
     const [count, code] = g.arm(value, undefined, () => expression(g, value));
-    let result = stored(nameCode, code);
-    if (isAnonymousFunction(value)) {
-      const key = name === null ? fn.temporary() : '';
-      result = key
-        ? stored(`${key}=${nameCode}`, { ...code, c: `{[${key}]:${code.c}}[${key}]` })
-        : stored(nameCode, { ...code, c: withName(staticKey(member as Keyed)!, value, code.c) });
-    }
+    let { c } = code;
+    if (isAnonymousFunction(value))
+      c =
+        name === null ? `{[${nameCode}]:${c}}[${nameCode}]` : withName(staticKey(member as Keyed)!, value, c);
+    const result = stored(nameCode, { ...code, c });
     // Functions that run later cannot ask for it any more.
     const names = fn.usesThis ? [`${g.prefix}this=${thisCode}`, ...fn.names] : fn.names;
     if (names.length === 0) return `(${count},${result})`;

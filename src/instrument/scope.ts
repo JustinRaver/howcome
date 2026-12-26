@@ -55,6 +55,8 @@ export interface Analysis {
   leftAlone: Map<Node, 'a direct eval' | 'a with statement'>;
   /** Functions and programs that read their own `arguments` object. */
   usesArguments: Set<Node>;
+  /** Those of them where a parameter or an element of `arguments` can change. */
+  changesArguments: Set<Node>;
 }
 
 const isNode = (value: unknown): value is Node =>
@@ -155,6 +157,9 @@ export function hasUseStrict(body: Node[]): boolean {
 
 const CHANGEABLE = new Set<BindingKind>(['var', 'let', 'param', 'function']);
 
+const isArguments = (node: Node, scope: Scope): boolean =>
+  node.type === 'Identifier' && node.name === 'arguments' && !scope.lookup('arguments');
+
 class Analyzer {
   readonly result: Analysis = {
     scopes: new Map(),
@@ -162,6 +167,7 @@ class Analyzer {
     privateNames: new Map(),
     leftAlone: new Map(),
     usesArguments: new Set(),
+    changesArguments: new Set(),
   };
   private readonly pending: { node: acorn.Identifier; scope: Scope; write: boolean }[] = [];
   private readonly declared: { id: acorn.Identifier; binding: Binding }[] = [];
@@ -315,9 +321,19 @@ class Analyzer {
       case 'RestElement':
         this.visitPattern(pattern.argument, scope, write);
         break;
+      case 'MemberExpression':
+        if (isArguments(pattern.object, scope)) this.noteArguments(true);
+        this.visit(pattern, scope);
+        break;
       default:
         this.visit(pattern, scope);
     }
+  }
+
+  private noteArguments(canChange: boolean): void {
+    const owner = this.functions[this.functions.length - 1]!;
+    this.result.usesArguments.add(owner);
+    if (canChange) this.result.changesArguments.add(owner);
   }
 
   private visitFunction(node: FunctionNode, scope: Scope): void {
@@ -373,8 +389,7 @@ class Analyzer {
   private visit(node: Node, scope: Scope): void {
     switch (node.type) {
       case 'Identifier':
-        if (node.name === 'arguments' && !scope.lookup('arguments'))
-          this.result.usesArguments.add(this.functions[this.functions.length - 1]!);
+        if (isArguments(node, scope)) this.noteArguments(true);
         this.pending.push({ node, scope, write: false });
         return;
       case 'FunctionDeclaration':
@@ -420,7 +435,8 @@ class Analyzer {
       case 'UpdateExpression':
         return this.visitPattern(node.argument, scope, true);
       case 'MemberExpression':
-        this.visit(node.object, scope);
+        if (isArguments(node.object, scope)) this.noteArguments(false);
+        else this.visit(node.object, scope);
         if (node.computed || node.property.type === 'PrivateIdentifier') this.visit(node.property, scope);
         return;
       case 'PrivateIdentifier': {
@@ -448,10 +464,13 @@ class Analyzer {
       case 'WithStatement':
         this.leaveAlone('a with statement');
         break;
-      case 'CallExpression':
-        if (node.callee.type === 'Identifier' && node.callee.name === 'eval')
-          this.leaveAlone('a direct eval');
+      case 'CallExpression': {
+        const { callee } = node;
+        if (callee.type === 'Identifier' && callee.name === 'eval') this.leaveAlone('a direct eval');
+        // The called function has `arguments` as its `this`.
+        if (callee.type === 'MemberExpression' && isArguments(callee.object, scope)) this.noteArguments(true);
         break;
+      }
     }
     this.visitAll(children(node), scope);
   }

@@ -89,6 +89,46 @@ const twice = (Base, name) =>
 const Twice = twice(twice(Object, 'a'), 'b');
 for (const made of [new Twice(), new Twice()]) console.log(made, made.a.name, made.b(), Twice.ofa.name);
 
+const inLoops = [];
+for (const name of ['a', 'b']) inLoops.push(class { [name] = () => name; static [name + 's'] = () => name; });
+let round = 0;
+while (round < 2) {
+  const name = 'w' + round++;
+  class Sized extends (round === 1 ? Map : inLoops[0]) {
+    [name] = () => name;
+    constructor() {
+      super();
+      this.own = name;
+    }
+  }
+  inLoops.push(Sized);
+}
+do {
+  class Again extends inLoops[1] {
+    ['d' + round] = () => round;
+  }
+  inLoops.push(Again);
+} while (round++ < 3);
+for (const Made of inLoops) {
+  const made = new Made();
+  for (const key of Object.keys(made)) console.log(key, made[key].name, Object.keys(Made));
+}
+
+// The names belong to the class, also when the parent gives another object.
+class Gives {
+  constructor(object) {
+    return object;
+  }
+}
+const [First, Second] = ['first', 'second'].map((name) => twice(Gives, name));
+const given = new First({});
+console.log(given.first.name, given, Second.ofsecond.name);
+try {
+  new First(Object.freeze({}));
+} catch (error) {
+  console.log(error.message);
+}
+
 // A class whose names fail leaves nothing behind.
 try {
   class Fails {

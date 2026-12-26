@@ -37,9 +37,11 @@ export function patternSteps(
     case 'Identifier': {
       if (mode === 'assign') return [[null, writeVariable(g, pattern, value, pattern, false).c]];
       const s = g.site(SiteKind.Assign, pattern, { t: pattern.name });
+      const place = g.shadowOf(pattern);
+      const origin = `${h}.assign(${s},${g.decision},${pattern.name},${value.o})`;
       return [
         [g.at(pattern) + pattern.name, value.c],
-        [g.shadow(pattern.name), `${h}.assign(${s},${g.decision},${pattern.name},${value.o})`],
+        place === g.shadow(pattern.name) ? [place, origin] : [null, `(${place}=${origin})`],
       ];
     }
     case 'MemberExpression': {

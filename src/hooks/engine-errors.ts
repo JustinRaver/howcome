@@ -262,6 +262,8 @@ export class EngineErrors {
     const { log } = this.recorder;
     // An error of an asynchronous function is always seen late.
     const isCertain = this.isFresh && !frames.some(({ fn, isAsync }) => isAsync || fn?.async);
+    // The right one can be among the events that were dropped.
+    if (!isCertain && log.firstId > 1) return 0;
     const isFn = this.functionTest(frames[0]!);
     const ended = new Set<number>();
     /** Calls of which an event was seen, and whether that was one of the function. */
@@ -273,8 +275,8 @@ export class EngineErrors {
       const kind = log.kindOf(id);
       if (kind === EventKind.Return) ended.add(this.column('b', id));
       else if (isEntry(kind) && !ended.has(id) && !this.failed.has(id)) {
-        const callee = this.calleeOf(id);
-        const isIt = callee > 0 ? isFn.callee(callee) : (seen.get(id) ?? true);
+        const callee = log.openCallee(id) ?? this.calleeOf(id);
+        const isIt = callee > 0 ? isFn.callee(callee) : (seen.get(id) ?? log.openCallee(id) === null);
         if (isIt && this.fits(id, frames)) {
           if (isCertain) return id;
           if (found) return 0;

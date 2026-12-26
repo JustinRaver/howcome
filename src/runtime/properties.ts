@@ -1,18 +1,19 @@
 import { types } from 'node:util';
+import { NO_TEXT } from '../instrument/sites.js';
 import { AssignmentEffect, ChangeReason, EventKind, ObjectKind } from '../trace/kinds.js';
 import { isObject, NO_TRIGGER } from './core.js';
-import { FieldKeys } from './field-keys.js';
 import { nameKey, RECORDER_CODE, withRoom } from './messages.js';
 import { env, NEVER_MOVED, newSlots, type Shadow, shadowOf } from './heap.js';
 import { positionIn } from './log.js';
 import { Operations } from './operations.js';
+import { hasText, isAtStart, List } from './safe.js';
 import { Origins } from './shadow.js';
 
 const { floor } = Math;
 const { is: objectIs } = Object;
 const { ownKeys } = Reflect;
 
-const { getPrototypeOf, getOwnPropertyDescriptor, hasOwn } = Object;
+const { getPrototypeOf, getOwnPropertyDescriptor, hasOwn, isExtensible } = Object;
 const { isArray } = Array;
 
 export type Loose = Record<PropertyKey, unknown>;
@@ -36,6 +37,14 @@ function effectOf(object: object, key: PropertyKey, value: unknown): AssignmentE
       return !hasOwn(found, 'value') && found.set ? AssignmentEffect.Setter : AssignmentEffect.Ignored;
   }
   return AssignmentEffect.Ignored;
+}
+
+/** Whether an object can get a field. That of a private name does not depend on this. */
+function canDefine(object: object, key: PropertyKey): boolean {
+  if (types.isProxy(object) || (typeof key === 'string' && isAtStart(key, '#') && hasText(key, NO_TEXT)))
+    return true;
+  const descriptor = getOwnPropertyDescriptor(object, key);
+  return descriptor ? descriptor.configurable === true : isExtensible(object);
 }
 
 /** Assignments of code without "use strict" fail silently, so they have to run in such code. */
@@ -87,13 +96,46 @@ export class Properties extends Operations {
         this.resized(object, shadow);
       }
     }
-    (shadow.named ??= newSlots())[key] = origin;
+    this.replaceSlot(shadow, shadow.elements === null ? key : normal(key), origin);
   }
 
   /** Another origin for a property that stays the same. */
   private replaceSlot(shadow: Shadow, key: PropertyKey, origin: number): void {
     if (shadow.elements !== null && isIndex(key)) shadow.elements.set(key, origin);
     else (shadow.named ??= newSlots())[key] = origin;
+  }
+
+  /** Origins of the first elements of an `arguments` object. */
+  elementOrigins(list: IArguments, count: number): number[] {
+    const shadow = this.heap.shadow(list);
+    const origins = new List<number>();
+    for (let i = 0; i < count; i++) origins[i] = this.slot(shadow, i);
+    return origins;
+  }
+
+  /** Whether a parameter still is the same variable as its element of `arguments`. */
+  private isShared(list: IArguments, position: number): boolean {
+    const descriptor = getOwnPropertyDescriptor(list, position);
+    return !!descriptor && descriptor.writable === true;
+  }
+
+  /** The origin of a parameter that got its value through `arguments`, or 0 when it did not. */
+  sharedOrigin(list: IArguments, position: number, own: number, known: number): number {
+    const shadow = this.heap.shadow(list);
+    const origin = this.slot(shadow, position);
+    if (origin === known && this.fits(own, list[position])) return 0;
+    if (!this.isShared(list, position)) return 0;
+    if (origin === known || !this.fits(origin, list[position])) this.changedOutside(list, shadow, position);
+    return this.slot(shadow, position);
+  }
+
+  /** Notes that a parameter was assigned. Returns whether `arguments` has the new value, too. */
+  setShared(list: IArguments, position: number, origin: number): boolean {
+    if (!this.isShared(list, position)) return false;
+    const shadow = this.heap.shadow(list);
+    this.setSlot(list, shadow, position, origin);
+    this.heap.describeAgain(list, shadow);
+    return true;
   }
 
   /** Origins of array elements, for a change. Elements without one come from `base`. */
@@ -553,10 +595,10 @@ export class Properties extends Operations {
     return this.stored(s, d, self, so, key, 0, value, vo, this.entered !== this.superEntered);
   }
 
-  readonly fieldKeys = new FieldKeys();
-
   /** The initial value of a class field. */
   field(s: number, d: number, self: object, key: PropertyKey, value: unknown, vo: number): unknown {
+    // The engine throws right after this.
+    if (!canDefine(self, key)) return value;
     this.heap.see(self);
     const shadow = this.heap.shadow(self);
     const list = this.list([shadow.id, this.log.key(key), 0]);

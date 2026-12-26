@@ -1,6 +1,6 @@
 /** Messages of errors that the engine would throw itself if the recorder did not do its work. */
 
-import { isAtStart, partOfText } from './safe.js';
+import { isAtStart, isObject, partOfText, SafeWeakMap } from './safe.js';
 
 const { apply, construct } = Reflect;
 type Callable = (...args: unknown[]) => unknown;
@@ -13,13 +13,22 @@ export const RECORDER_CODE = `\n//# sourceURL=${RECORDER_SCRIPT}`;
 /** Frames of the recorder that can be on top of the ones of the program. */
 const RECORDER_FRAMES = 8;
 
-/** Lets `make` create an error with room for the frames of the recorder, which are left out when it is printed. */
+/** Error with more frames than the limit of the program → that limit. */
+const limits = new SafeWeakMap<object, number>();
+export const limitOf = (error: object): number | undefined => limits.get(error);
+
+/** Lets `make` give or throw an error with room for the frames of the recorder, which are left out when it is printed. */
 export function withRoom<T>(make: () => T): T {
   const { stackTraceLimit } = Error;
   if (typeof stackTraceLimit !== 'number' || stackTraceLimit >= RECORDED_FRAMES) return make();
   try {
     Error.stackTraceLimit = stackTraceLimit + RECORDER_FRAMES;
-    return make();
+    const made = make();
+    if (isObject(made)) limits.set(made, stackTraceLimit);
+    return made;
+  } catch (error) {
+    if (isObject(error)) limits.set(error, stackTraceLimit);
+    throw error;
   } finally {
     Error.stackTraceLimit = stackTraceLimit;
   }

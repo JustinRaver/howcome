@@ -170,6 +170,11 @@ export class Heap {
     return event;
   }
 
+  /** For a change that has no event of its own. */
+  describeAgain(object: object, shadow: Shadow): void {
+    if (shadow.description !== 0) this.describe(object, shadow, 0);
+  }
+
   /** Whether the event of a change after the description was dropped, so that it has to be made again. */
   private isOutdated(shadow: Shadow): boolean {
     const event = this.changes.data[shadow.description]!;

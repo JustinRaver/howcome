@@ -177,8 +177,8 @@ function variables(g: Generator, node: acorn.VariableDeclaration, terminated = t
       continue;
     }
     const s = g.site(SiteKind.Assign, id, { t: id.name });
-    const shadow = `${g.shadow(id.name)}=${g.h}.assign(${s},${g.decision},${id.name},${code.o})`;
-    parts.push(`${name}=${code.c},${shadow}`);
+    const origin = `${g.h}.assign(${s},${g.decision},${id.name},${code.o})`;
+    parts.push(`${name}=${code.c},${g.declarator(id, origin)}`);
   }
   return `${node.kind} ${parts.join()}${end}`;
 }
@@ -223,13 +223,15 @@ function loop(
   const alive = isEndless ? `${h}.alive();` : '';
   const code = g.under(d, () => {
     if (node.type === 'DoWhileStatement') {
-      const body = alive + statement(g, node.body);
+      const body = alive + g.fn.round(() => statement(g, node.body));
       return `do{${body}}while(${condition(node.test)});`;
     }
     const test = node.test ? condition(node.test) : '';
-    if (node.type === 'WhileStatement') return `while(${test}){${alive}${statement(g, node.body)}}`;
+    if (node.type === 'WhileStatement') {
+      return `while(${test}){${alive}${g.fn.round(() => statement(g, node.body))}}`;
+    }
     const update = node.update ? counted(g, node.update, () => discard(g, node.update!)) : '';
-    return `for(${init};${test};${update}){${alive}${statement(g, node.body)}}`;
+    return `for(${init};${test};${update}){${alive}${g.fn.round(() => statement(g, node.body))}}`;
   });
   return `{${usingShadows(g, node.type === 'ForStatement' ? node.init : null)}${d}=${g.decision};${labels}${code}${rejoin(g, node, d)}}`;
 }
@@ -279,7 +281,7 @@ function iteration(g: Generator, node: acorn.ForInStatement | acorn.ForOfStateme
     }
     const id = left.declarations[0]!.id;
     if (id.type === 'Identifier') {
-      const shadow = `${g.shadow(id.name)}=${value.o}`;
+      const shadow = g.declarator(id, value.o);
       if (left.kind === 'using' || left.kind === 'await using') {
         return `${left.kind} ${g.at(id)}${id.name}=${value.c};const ${shadow};`;
       }
@@ -289,7 +291,7 @@ function iteration(g: Generator, node: acorn.ForInStatement | acorn.ForOfStateme
   });
   // The next round only starts because this one did not end the loop.
   const start = `${d}=${g.canEndLoop(node.body) ? `${h}.roundAfter(${round},${d})` : round};`;
-  const body = g.under(d, () => statement(g, node.body));
+  const body = g.under(d, () => g.fn.round(() => statement(g, node.body)));
   const loopCode = `${labels}for${isAwait ? ' await' : ''}(${head}){${start}${bind}{${body}}}`;
   return `{${d}=${g.decision};${loopCode}${rejoin(g, node, d)}}`;
 }
@@ -334,7 +336,8 @@ function tryStatement(g: Generator, node: acorn.TryStatement): string {
     const clause = node.handler;
     const s = g.site(SiteKind.Catch, clause);
     const d = g.fn.decision();
-    const state = g.fn.kind === 'program' ? '0,0' : `${g.prefix}native,${g.prefix}entry`;
+    const running = g.fn.refreshesCallState ? `,${g.prefix}running` : '';
+    const state = g.fn.kind === 'program' ? '0,0' : `${g.prefix}native,${g.prefix}entry${running}`;
     const error = clause.param?.type === 'Identifier' ? clause.param.name : g.unique();
     const caught = `${d}=${h}.caught(${s},${g.decision},${error},${state})`;
     handler = g.under(d, () => {

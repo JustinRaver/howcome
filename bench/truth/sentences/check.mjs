@@ -320,6 +320,8 @@ function claims(fact, id, matcher, stated) {
       return [[fact.value, /this\.size = (\d+);/.exec(code)?.[1]]];
     }
     case 'same object': {
+      // The reference cannot see private names.
+      if (/\.#/.test(fact.name + fact.other)) return null;
       const named = Object.entries(matcher.records.at).flatMap(([place, all]) =>
         / [gs]et$/.test(place) ? all : [],
       );

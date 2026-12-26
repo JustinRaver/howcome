@@ -36,6 +36,7 @@ const NO_VALUE = {
   FunctionExpression: ['id', 'params'],
   ArrowFunctionExpression: ['params'],
   LabeledStatement: ['label'],
+  MetaProperty: ['meta', 'property'],
   NewExpression: ['callee'],
   TaggedTemplateExpression: ['tag', 'quasi'],
   UpdateExpression: ['argument'],
@@ -113,15 +114,15 @@ export function watched(source) {
   return go(acorn.parse(source, { ecmaVersion: 'latest', sourceType: 'script' }));
 }
 
-const programsOf = (seed) => [
+/** The two programs that a seed makes. */
+export const programsOf = (seed) => [
   { seed, name: `s${seed}.js`, source: sentences(seed) },
   { seed, name: `t${seed}.js`, source: programText(generate(seed)) },
 ];
 
-/** Runs the programs of some seeds, plain and recorded. */
-export function checkPlaces(folder, seeds) {
+/** Runs programs, plain and recorded. */
+export function checkPlaces(folder, programs) {
   rmSync(folder, { recursive: true, force: true });
-  const programs = seeds.flatMap(programsOf);
   // Some messages quote the source, which is another one in the watched program.
   const start = programs
     .map(
@@ -166,8 +167,10 @@ const isSame = (said, truth) =>
   said === truth ||
   showsPrivate(said, truth) ||
   leavesOut(said, truth) ||
+  // The contents of a timer depend on the clock.
+  /^(?:.* is )?(?:Timeout|Immediate) \{/.test(truth) ||
   // An answer can show the source of a function that has no name.
-  (truth.endsWith('a function') && said.includes('=>')) ||
+  (/\ba function\b/.test(truth) && /=>|\bfunction \(/.test(said)) ||
   truth.includes('__p.') ||
   /\bclass \w+( extends \w+)? \{/.test(truth) ||
   truth.includes('=>');
@@ -234,7 +237,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const total = { places: 0, lists: 0, missing: [], wrong: [] };
   const own = share(batches(first, count, BATCH));
   for (const seeds of own) {
-    const { places, lists, missing, wrong } = checkPlaces(folder, seeds);
+    const { places, lists, missing, wrong } = checkPlaces(folder, seeds.flatMap(programsOf));
     total.places += places;
     total.lists += lists;
     total.missing.push(...missing);

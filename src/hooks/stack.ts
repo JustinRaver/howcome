@@ -1,7 +1,7 @@
 import { inspect } from 'node:util';
 import { FIELD_WRAPPER } from '../instrument/sites.js';
 import type { Builtins } from '../runtime/builtins.js';
-import { RECORDED_FRAMES, RECORDER_SCRIPT } from '../runtime/messages.js';
+import { limitOf, RECORDED_FRAMES, RECORDER_SCRIPT } from '../runtime/messages.js';
 import { define, isAtStart } from '../runtime/safe.js';
 
 // Taken before the program can replace them.
@@ -34,7 +34,10 @@ export function hideRecorderFrames(
   if (Error.stackTraceLimit === FRAMES) Error.stackTraceLimit = RECORDED_FRAMES;
   holder.prepareStackTrace = function ErrorPrepareStackTrace(error, trace) {
     onRead(error, trace);
-    const limit = Error.stackTraceLimit === RECORDED_FRAMES ? FRAMES : Error.stackTraceLimit;
+    const { stackTraceLimit } = Error;
+    // A shorter limit than the trace is one that the program has set later.
+    const isOwn = stackTraceLimit !== RECORDED_FRAMES && trace.length <= stackTraceLimit;
+    const limit = limitOf(error) ?? (isOwn ? stackTraceLimit : FRAMES);
     const shown: NodeJS.CallSite[] = [];
     let wrappers = 0;
     // By index and without methods, because the program can have replaced them.
@@ -46,7 +49,6 @@ export function hideRecorderFrames(
       if (frame.getFunctionName() === FIELD_WRAPPER) wrappers++;
       define(shown, shown.length, frame, true);
     }
-    if (shown.length === 0) return standard(error, trace);
     // Node asks the error for its name and message here, so this can run code of the program.
     const text = standard(error, shown);
     if (typeof text !== 'string') return text;
@@ -66,20 +68,22 @@ function withoutMaps(
   const lines = text.split('\n');
   const shown: string[] = [];
   let caller = '';
+  let outer = '';
   for (const frame of frames.toReversed()) {
     const own = String(frame);
     // The name of a method can have several lines.
     const written = lines.splice(-own.split('\n').length).join('\n');
     const file = frame.getScriptNameOrSourceURL();
     const position = PLACE.exec(written)?.[1];
-    if (!file || !position || !/^(file:|\/|[A-Za-z]:)/.test(file) || isTranslated(file)) {
-      shown.unshift(written.replace(UNNAMED_COMPILE, '$1Module._compile ('));
-      continue;
-    }
     const isWrapper = frame.getFunctionName() === FIELD_WRAPPER;
     // It is a part of the function that called it, and has the exact place.
     if (isWrapper) shown.shift();
-    else caller = own.slice(0, Math.max(own.lastIndexOf(` (${file}:`), 0));
+    if (!file || !position || !/^(file:|\/|[A-Za-z]:)/.test(file) || isTranslated(file)) {
+      if (!isWrapper) outer = written.replace(UNNAMED_COMPILE, '$1Module._compile (');
+      shown.unshift(isWrapper ? outer.replace(PLACE, PLACE.exec(written)?.[0] ?? '') : outer);
+      continue;
+    }
+    if (!isWrapper) caller = own.slice(0, Math.max(own.lastIndexOf(` (${file}:`), 0));
     const place = `${file}:${position}`;
     shown.unshift(
       caller ? `    at ${caller} (${place})` : `    at ${own.startsWith('async ') ? 'async ' : ''}${place}`,

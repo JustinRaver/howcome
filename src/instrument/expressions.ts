@@ -295,7 +295,10 @@ function translate(g: Generator, node: Node): Code {
         return { c: `(yield* ${target})`, o };
       }
       const out = `${h}.yielding(${s},${g.decision},${g.operands(value)},${g.prefix}cell)`;
-      return { c: `${h}.resumed(${s},${g.decision},yield ${out},${g.prefix}cell)`, o };
+      const c = `${h}.resumed(${s},${g.decision},yield ${out},${g.prefix}cell)`;
+      if (!g.fn.refreshesCallState) return { c, o };
+      const t = g.fn.temporary();
+      return { c: `(${t}=${c},${g.prefix}running=${h}.running(),${t})`, o };
     }
     case 'AwaitExpression': {
       const s = g.site(SiteKind.Await, node);

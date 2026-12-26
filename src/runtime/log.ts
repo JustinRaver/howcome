@@ -231,9 +231,16 @@ export class Log {
     return this.chunkOf(id)?.kind[id & CHUNK_MASK] as EventKind | undefined;
   }
 
-  /** Marks an event whose result is not known yet. */
-  open(id: number): void {
+  /** Marks an event whose result is not known yet. `callee` is the site of the recorded function that runs. */
+  open(id: number, callee = 0): void {
     this.chunk.tag[id & CHUNK_MASK] = Tag.Open;
+    this.chunk.value[id & CHUNK_MASK] = callee;
+  }
+
+  /** The function that an open call runs; null for other events, and 0 when it is not recorded. */
+  openCallee(id: number): number | null {
+    const chunk = this.chunkOf(id);
+    return chunk?.tag[id & CHUNK_MASK] === Tag.Open ? chunk.value[id & CHUNK_MASK]! : null;
   }
 
   /** Fills in the result of an event that was written before the result was known. */

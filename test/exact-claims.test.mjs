@@ -15,6 +15,78 @@ const sum = x++ + x;`,
     [4, 'sum', /2 \+ 3 = 5/, /"2" \+/],
   ],
 
+  'a parameter and its element of `arguments` are one variable': [
+    `function both(a, b) {
+  arguments[0] = 7;
+  a = a + 1;
+  const again = arguments[0];
+  return [again, b];
+}
+both(1, 2);
+function moved(a) {
+  const first = [].shift.call(arguments);
+  return [first, a];
+}
+moved('x', 'y');
+function strict(a) {
+  'use strict';
+  arguments[0] = 7;
+  return a + 1;
+}
+strict(1);
+function apart(a) {
+  Object.freeze(arguments);
+  a = 5;
+  return [arguments[0], a + 1];
+}
+apart(1);`,
+    [3, 'a + 1', /7 \+ 1 = 8.*arguments\[0\] \(key "0"\) becomes 7/, /1 \+ 1/],
+    [4, 'again', /again is 8.*7 \+ 1 = 8/, /element 0 is/],
+    [10, 'a', /a is "y".*shift\(\) gave "x"/, /a is "x"/],
+    [16, 'a + 1', /1 \+ 1 = 2/, /7/],
+    [22, 'arguments[0]', /arguments\[0\] is 1/, /5/],
+    [22, 'a + 1', /5 \+ 1 = 6/, /1 \+ 1/],
+  ],
+
+  'a mixin that is applied twice hands its arguments on through both classes': [
+    `class Base { constructor(v) { const d = v * 2; this.d = d; } }
+const mix = (Parent) => class extends Parent {
+  constructor(v) { super(v); }
+};
+new (mix(mix(Base)))(7);`,
+    [1, 'd', /7 \* 2 = 14; v is 7.*called here: super\(7\)/, /not recorded/],
+  ],
+
+  '`this` of an object that a getter made does not come from the call around it': [
+    `class Item { self = this; }
+const make = (count) => {
+  const item = require('other').lazy(Item).item;
+  const self = item.self;
+  return count + 1;
+};
+make(1);`,
+    [4, 'self', /self is Item/, /returned 2|1 \+ 1/],
+  ],
+
+  'a field that the engine refuses is not said to be there': [
+    `class Gives { constructor(object) { return object; } }
+class Adds extends Gives { extra = 1; }
+const frozen = Object.freeze({});
+try { new Adds(frozen); } catch {}
+const seen = frozen;`,
+    [5, 'seen', /seen is \{\}/, /extra/],
+  ],
+
+  'a generator that catches an error while fields get their values does not hide who called': [
+    `function* parts() { try { throw 1; } catch (e) { yield e; } }
+class Whole {
+  all = [...parts()];
+  constructor(v) { this.v = v; }
+}
+new Whole(5);`,
+    [4, 'v', /v is 5.*called here: new Whole\(5\)/, /not recorded/],
+  ],
+
   'symbols with the same description are different keys': [
     `const box = {}, map = new Map(), names = [Symbol('id'), Symbol('id'), Symbol()];
 const put = (key, value) => { box[key] = value; map.set(key, value); };
@@ -438,6 +510,7 @@ exports.Parent = class Parent {
   }
 };
 exports.Holder = class Holder { constructor(Part) { this.part = new Part(); } };
+exports.lazy = (Item) => ({ get item() { return new Item(); } });
 exports.attempt = (fn, value) => { try { return fn(value); } catch { return null; } };
 const waiting = [];
 exports.later = (fn) => {

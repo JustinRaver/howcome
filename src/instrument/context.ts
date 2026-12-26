@@ -31,6 +31,17 @@ export interface Code {
   o: string;
 }
 
+/** The variable that holds a class for the code inside of it. */
+export interface OwnClass {
+  readonly name: string;
+  isUsed: boolean;
+}
+
+export function nameOf(own: OwnClass): string {
+  own.isUsed = true;
+  return own.name;
+}
+
 /** Local helper variables of one function in the generated code. */
 export class FunctionContext {
   readonly names: string[] = [];
@@ -42,10 +53,12 @@ export class FunctionContext {
   thisNode: Node | null = null;
   /** Code outside of all functions, such as that of a field: what gives the origin of `this` there. */
   thisCode: string | null = null;
-  /** The site of the function. */
-  site = 0;
+  /** For constructors that call `super`. */
+  ownClass: OwnClass | null = null;
   /** Has a catch clause, which has to restore what the recorder knew about running calls. */
   usesCallState = false;
+  /** A generator with a catch clause: other calls are running each time that it goes on. */
+  refreshesCallState = false;
   /** Returns inside a `try` whose `finally` would overwrite the origin of the returned value. */
   finalizers = 0;
   usesReturnOrigin = false;
@@ -66,6 +79,23 @@ export class FunctionContext {
       this.names.push(name);
     }
     return name;
+  }
+
+  /** Names that the bodies of the loops around the current code declare anew for each round. */
+  private readonly rounds: string[][] = [];
+
+  /** Declares a variable that functions made here keep using, also when the same code runs once more in a loop. */
+  keep(name: string): void {
+    (this.rounds.at(-1) ?? this.names).push(name);
+  }
+
+  /** The body of a loop. */
+  round(generate: () => string): string {
+    const names: string[] = [];
+    this.rounds.push(names);
+    const body = generate();
+    this.rounds.pop();
+    return names.length ? `let ${names.join()};${body}` : body;
   }
 
   /** Runs `generate` and gives its temporaries free afterwards. */
@@ -218,9 +248,26 @@ export class Generator {
     return `${name}${this.prefix}`;
   }
 
+  /** Where the origins of parameters are that share their values with `arguments`. */
+  readonly shared = new Map<Binding, string>();
+
+  /** The place for the origin of the variable that an identifier names. */
+  shadowOf(id: acorn.Identifier): string {
+    const binding = this.binding(id);
+    return (binding && this.shared.get(binding)) ?? this.shadow(id.name);
+  }
+
+  /** Declares a variable, or gives it a value once more. */
+  declarator(id: acorn.Identifier, origin: string): string {
+    const place = this.shadowOf(id);
+    return place === this.shadow(id.name) ? `${place}=${origin}` : `${this.unique()}=${place}=${origin}`;
+  }
+
   /** Code for the origin of a variable's current value. */
   originOf(binding: Binding): string {
-    return binding.isUntracked ? '0' : String(this.staticOrigin(binding) || this.shadow(binding.name));
+    return binding.isUntracked
+      ? '0'
+      : String(this.staticOrigin(binding) || (this.shared.get(binding) ?? this.shadow(binding.name)));
   }
 
   get register(): string {

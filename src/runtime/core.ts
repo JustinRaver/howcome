@@ -34,6 +34,9 @@ export interface Frame {
   current: number;
   /** The construction whose fields were getting their values when this call began. */
   waiting: Frame | null;
+  /** The `new` or `super(…)` that was running when this one began, and how many there were. */
+  outer: Frame | null;
+  level: number;
   cell: import('./heap.js').Cell | null;
   /** What the called code may do to the objects that it got. */
   trust: Trust;

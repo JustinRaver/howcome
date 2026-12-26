@@ -10,7 +10,6 @@ import {
   Tag,
   ThrowWay,
 } from '../trace/kinds.js';
-import { engineOffset } from './engine.js';
 import {
   type BranchKind,
   type ChangeCause,
@@ -565,6 +564,8 @@ export class Notes {
   private leftByError: Set<number> | null = null;
   /** Whether an error came out of a call of a recorded function, instead of a result. */
   private isLeftByError(id: number): boolean {
+    const { trace } = this.graph;
+    if ((trace.list(trace.c(id), 0) & CallFlag.Refused) !== 0) return true;
     this.leftByError ??= this.callsLeftByErrors();
     return this.leftByError.has(id);
   }
@@ -583,9 +584,6 @@ export class Notes {
       if (way === ThrowWay.Rejected || way === ThrowWay.Rejects) continue;
       const end = catching.get(id) ?? 0;
       const from = trace.b(id) || trace.decision(id);
-      // A class without `new`: its call was recorded before the engine refused it.
-      const refused = engineOffset(trace, id) === null ? 0 : this.openCallBefore(id);
-      if (refused && !left.has(refused)) left.add(refused);
       // A call ends only once, so what is around one that is known already is known, too.
       for (let at = from; at !== end && trace.has(at) && !left.has(at); at = trace.decision(at)) {
         const kind = trace.kind(at);
@@ -596,16 +594,6 @@ export class Notes {
       }
     }
     return left;
-  }
-
-  /** The last call at the place of an event in the same function, when it did not return. */
-  private openCallBefore(id: number): number {
-    const { trace } = this.graph;
-    const around = this.functionOf(id);
-    const call = this.graph
-      .eventsAt(trace.siteId(id))
-      .findLast((at) => at < id && trace.kind(at) === EventKind.Call && this.functionOf(at) === around);
-    return call !== undefined && trace.value(call)?.tag === Tag.Open ? call : 0;
   }
 
   /** The call or entry of the function in which an event happened; 0 at the top of a file. */

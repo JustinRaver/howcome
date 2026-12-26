@@ -1,5 +1,5 @@
 import type * as acorn from 'acorn';
-import type { Code, Generator } from './context.js';
+import { type Code, type Generator, nameOf } from './context.js';
 import { errorPosition, expression, inPlace, mapToSpread, quote } from './expressions.js';
 import type { Node } from './scope.js';
 import { MarkKind, SiteKind } from './sites.js';
@@ -171,9 +171,9 @@ export function call(g: Generator, node: acorn.CallExpression): Code {
     const s = g.site(SiteKind.New, node, { t: 'super' });
     const frame = g.fn.temporary();
     const self = g.thisOrigin();
-    const child = g.thisOwner.site;
+    const own = nameOf(g.thisOwner.ownClass!);
     const start = (args: string) =>
-      `${frame}=${h}.superCall(${s},${g.decision},${self},${child},new.target,${args})`;
+      `${frame}=${h}.superCall(${s},${g.decision},${self},${own},new.target,${args})`;
     // From here on `this` exists, and unrecorded code that asked for the object has not told where it comes from.
     const end = (args: string) => `${frame}=${h}.superDone(${frame},super(${args})),${self}=${o},${frame}`;
     if (node.arguments.some((a) => a.type === 'SpreadElement'))
