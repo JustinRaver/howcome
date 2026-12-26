@@ -169,7 +169,7 @@ const isSame = (said, truth) =>
   // An answer can show the source of a function that has no name.
   (truth.endsWith('a function') && said.includes('=>')) ||
   truth.includes('__p.') ||
-  truth.includes('"class ') ||
+  /\bclass \w+( extends \w+)? \{/.test(truth) ||
   truth.includes('=>');
 
 function compare(investigation, { seed, name, source }, reports, found) {

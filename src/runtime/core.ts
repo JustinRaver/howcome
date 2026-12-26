@@ -10,7 +10,7 @@ import { EventKind, ThrowWay } from '../trace/kinds.js';
 import { Heap, shadowOf, siteOfFunction } from './heap.js';
 import type { Log } from './log.js';
 import { OVERFLOW_MESSAGE } from './messages.js';
-import { define, hasText, List, valueIn, withPart } from './safe.js';
+import { define, hasText, isObject, List, valueIn, withPart } from './safe.js';
 import type { Trust } from './trust.js';
 
 const { create, hasOwn, is: objectIs, setPrototypeOf } = Object;
@@ -54,9 +54,6 @@ const ROUNDS = 1 << 16;
 
 /** Nested calls that prove a recursion without end. */
 const FEWEST_CALLS = 200;
-
-const isObject = (value: unknown): value is object =>
-  (typeof value === 'object' && value !== null) || typeof value === 'function';
 
 /**
  * State that all parts of the recorder share. Generated code calls the methods of the subclasses. Two registers

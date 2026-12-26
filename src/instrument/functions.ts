@@ -357,7 +357,10 @@ function classMember(g: Generator, member: acorn.ClassBody['body'][number], fact
     });
   }
   const isStatic = member.static ? 'static ' : '';
-  const name = staticKey(member as { computed: boolean; key: Node });
+  const name =
+    member.key.type === 'PrivateIdentifier'
+      ? g.privateKey(member.key)
+      : staticKey(member as { computed: boolean; key: Node });
   const key =
     name === null
       ? `[${g.registered(expression(g, member.key as Node))}]`

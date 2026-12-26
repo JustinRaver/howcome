@@ -1,10 +1,11 @@
-import { List, partOfText, SafeMap } from './safe.js';
+import { codeInText, List, partOfText, SafeMap } from './safe.js';
+import { NO_TEXT } from '../instrument/sites.js';
 import { type EventKind, Tag } from '../trace/kinds.js';
 import type { StoredString } from '../trace/format.js';
 import type { Heap } from './heap.js';
 
 const { from: arrayFrom } = Array;
-const { max } = Math;
+const { imul, max } = Math;
 const { is: objectIs } = Object;
 
 const CHUNK_BITS = 16;
@@ -27,6 +28,8 @@ const MOST_STRING_CHARACTERS = 80_000_000;
 /** A `Map` holds at most 2 ** 24 entries, and an error of the recorder must never reach the program. */
 const MOST_STRINGS = 4_000_000;
 const NOT_STORED = 0;
+/** So many symbols are told apart when they have the same description. */
+const MOST_SYMBOLS = 100_000;
 /** Long texts that are recognised without reading them, for programs that build several in turns. */
 const RECENT_TEXTS = 8;
 
@@ -36,6 +39,23 @@ export function positionIn(text: string): number {
   if (text < '0' || text >= ':' || text.length > 10) return -1;
   const number = +text;
   return number >= 0 && number % 1 === 0 && `${number}` === text ? number : -1;
+}
+
+/** 1st, 2nd, 3rd, 4th … 11th … 21st */
+function ordinal(count: number): string {
+  const last = (count / 10) % 10 >= 1 && (count / 10) % 10 < 2 ? 0 : count % 10;
+  return `${count}${last === 1 ? 'st' : last === 2 ? 'nd' : last === 3 ? 'rd' : 'th'}`;
+}
+
+/** 53 bits that depend on every character. */
+export function hashOf(text: string): number {
+  let [one, two] = [0x811c9dc5, 0x9e3779b9];
+  for (let i = 0; i < text.length; i++) {
+    const code = codeInText(text, i);
+    one = imul(one ^ code, 0x01000193);
+    two = imul(two ^ code, 0x85ebca6b) ^ (two >>> 13);
+  }
+  return (two >>> 11) * 2 ** 32 + (one >>> 0);
 }
 
 export class Chunk {
@@ -242,7 +262,7 @@ export class Log {
     const i = id & CHUNK_MASK;
     switch (chunk.tag[i]) {
       case Tag.Symbol:
-        return typeof value === 'symbol' && this.string(value.description ?? '') === chunk.value[i];
+        return typeof value === 'symbol' && this.symbol(value) === chunk.value[i];
       case Tag.BigInt:
         return typeof value === 'bigint' && this.string(bigIntText(value)) === chunk.value[i];
       case Tag.Number:
@@ -277,6 +297,8 @@ export class Log {
         if (typeof stored === 'string') return stored === value;
         return payload === NOT_STORED || stored[1] === value.length;
       }
+      case Tag.Symbol:
+        return typeof value === 'symbol' && this.symbol(value) === payload;
       case Tag.Object:
         return (typeof value === 'object' && value !== null) || typeof value === 'function'
           ? this.heap.idOf(value) === payload
@@ -318,7 +340,7 @@ export class Log {
         this.tag = Tag.Object;
         return;
       case 'symbol':
-        this.payload = this.string(value.description ?? '');
+        this.payload = this.symbol(value);
         this.tag = Tag.Symbol;
         return;
       case 'bigint':
@@ -396,14 +418,63 @@ export class Log {
     this.keepLong(text, start);
   }
 
+  private readonly symbolIds = new SafeMap<symbol, number>();
+  private readonly symbolsNamed = new SafeMap<string, number>();
+
+  /**
+   * Different symbols can have the same description, and a text can look like one. All of them are different keys, so
+   * the second one with a description is numbered, and every symbol has a mark at its end.
+   */
+  private symbol(symbol: symbol): number {
+    const known = this.symbolIds.get(symbol);
+    if (known !== undefined) return known;
+    const name = `Symbol(${symbol.description ?? ''})${NO_TEXT}`;
+    if (this.symbolIds.size >= MOST_SYMBOLS) return this.string(name);
+    const count = (this.symbolsNamed.get(name) ?? 0) + 1;
+    this.symbolsNamed.set(name, count);
+    const id = this.string(count > 1 ? `${ordinal(count)} ${name}` : name);
+    this.symbolIds.set(symbol, id);
+    return id;
+  }
+
+  private readonly exactIds = new SafeMap<number, number>();
+  private lastLongKey = '';
+  private lastLongId = NOT_STORED;
+
+  /**
+   * Long texts with the same start and the same length share an id, but they are different keys. All of a text has to
+   * be read for that, as the engine does for a key.
+   */
+  private longKey(text: string): number {
+    if (text === this.lastLongKey) return this.lastLongId;
+    const hash = hashOf(text);
+    let id = this.exactIds.get(hash);
+    if (id === undefined) {
+      const start = this.string(partOfText(text, 0, this.mostKept));
+      if (this.strings.length >= this.mostStrings) return NOT_STORED;
+      id = this.strings.length;
+      this.strings[id] = [start, text.length, hash];
+      this.exactIds.set(hash, id);
+    }
+    this.lastLongKey = text;
+    this.lastLongId = id;
+    return id;
+  }
+
+  /** What tells the key of an entry apart when its value cannot; 0 when the value is enough. */
+  entryKey(key: unknown): number {
+    return typeof key === 'string' && key.length > LONGEST_STRING ? this.longKey(key) : 0;
+  }
+
   /** Array positions are stored as negative numbers, other keys as string ids. */
   key(key: PropertyKey): number {
     if (typeof key === 'number') {
       if (key >= 0 && key < 0x7ffffffe && key === (key | 0)) return -(key + 1);
       return this.string(String(key));
     }
-    if (typeof key === 'symbol') return this.string(`[${key.description ?? ''}]`);
+    if (typeof key === 'symbol') return this.symbol(key);
     if (typeof key !== 'string') return this.string(String(key));
+    if (key.length > LONGEST_STRING) return this.longKey(key);
     const position = key.length < 10 ? positionIn(key) : -1;
     return position >= 0 ? -(position + 1) : this.string(key);
   }

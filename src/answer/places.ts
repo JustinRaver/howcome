@@ -2,7 +2,7 @@ import type { Node } from '../instrument/scope.js';
 import { engineOffset } from './engine.js';
 import { SiteKind } from '../instrument/sites.js';
 import type { TraceFile } from '../trace/format.js';
-import { AssignmentEffect, EventKind, Tag } from '../trace/kinds.js';
+import { AssignmentEffect, EventKind, momentBefore, momentBeforeChange, Tag } from '../trace/kinds.js';
 import { oneLine } from './format.js';
 import type { Investigation } from './questions.js';
 
@@ -158,7 +158,7 @@ export class Places {
       const kind = trace.kind(id);
       if (kind === EventKind.Print || this.investigation.isCallbackOf(id)) continue;
       // The event itself can change the value.
-      const before = this.startOf(id) - 1;
+      const before = this.momentBeforeStart(id);
       for (const [part, origin] of this.parts(id, node, siteId)) {
         const isReceiver = node.type === 'CallExpression' && this.isObjectOf(node.callee, part);
         // The access of the method has used it already, unless it was found without one.
@@ -202,7 +202,8 @@ export class Places {
     const isPart = !!chain && (chain.start !== node.start || chain.end !== node.end);
     for (const id of events) {
       const kind = trace.kind(id);
-      if (kind === EventKind.Branch && base) this.addUse(base, { id: id - 1, origin: trace.a(id) }, null);
+      if (kind === EventKind.Branch && base)
+        this.addUse(base, { id: momentBefore(id), origin: trace.a(id) }, null);
       // The chain as a whole is undefined, too.
       if (kind === EventKind.Pick && isPart) this.knownAt(chain!).own.push({ id, origin: id });
     }
@@ -212,7 +213,7 @@ export class Places {
   private addFailed(id: number, node: Node): void {
     const { graph, trace } = this.investigation;
     const culprit = this.culprit(node);
-    if (culprit) this.addUse(culprit, { id: id - 1, origin: trace.a(id) }, null);
+    if (culprit) this.addUse(culprit, { id: momentBefore(id), origin: trace.a(id) }, null);
     const target = node.type === 'AssignmentExpression' ? node.left : node;
     const others: Node[] = target.type === 'MemberExpression' && target.computed ? [target.property] : [];
     if (node.type === 'AssignmentExpression') others.push(node.right);
@@ -221,8 +222,24 @@ export class Places {
     for (const other of others) {
       const binding = source.bindings.get(other);
       const origin = binding && graph.variables.storeBefore(id, binding, source);
-      if (origin) this.addUse(other, { id: id - 1, origin }, null);
+      if (origin && !this.canBeLater(origin, id, node, other))
+        this.addUse(other, { id: momentBefore(id), origin }, null);
     }
+  }
+
+  /** Whether a variable can have got its value after `part` of an expression, which then has read another one. */
+  private canBeLater(store: number, failed: number, node: Node, part: Node): boolean {
+    const { trace } = this.investigation;
+    const source = this.investigation.graph.source(this.file);
+    if (source.bindings.get(part)?.assigned && source.changes(node).waits) return true;
+    const start = trace.decision(failed);
+    for (let at = store; trace.has(at) && at > start; at = trace.decision(at)) {
+      if (trace.decision(at) !== start) continue;
+      const siteId = trace.siteId(at);
+      const [, from, to] = trace.site(siteId) ?? [0, -1, -1];
+      return trace.fileOfSite(siteId) === this.file && from >= part.end && to <= node.end;
+    }
+    return false;
   }
 
   /** The part of an expression that an error is about when the expression itself has failed. */
@@ -326,26 +343,26 @@ export class Places {
       : this.investigation.operands(id);
   }
 
-  /** The first event of an access: a getter, a setter or the trap of a proxy runs before the event of the access. */
-  private startOf(id: number): number {
+  /** Before an access has done anything. A getter, a setter or the trap of a proxy runs before the event of the access. */
+  private momentBeforeStart(id: number): number {
     const { trace } = this.investigation;
     const kind = trace.kind(id);
     if (kind === EventKind.Read || kind === EventKind.ReadComputed) {
       const from = trace.b(id);
       const entry = trace.has(from) && trace.kind(from) === EventKind.Return ? trace.b(from) : 0;
       const isGetter = trace.has(entry) && trace.kind(entry) === EventKind.Entry && trace.b(entry) === 1;
-      return isGetter && trace.decision(entry) === trace.decision(id) ? entry : id;
+      return momentBefore(isGetter && trace.decision(entry) === trace.decision(id) ? entry : id);
     }
-    if (kind !== EventKind.Attempt) return id;
-    const effect = trace.list(trace.c(id), 3);
-    if (effect !== AssignmentEffect.Setter && effect !== AssignmentEffect.Proxy) return id;
+    const effect = kind === EventKind.Attempt ? trace.list(trace.c(id), 3) : AssignmentEffect.Stored;
+    if (effect !== AssignmentEffect.Setter && effect !== AssignmentEffect.Proxy) return momentBefore(id);
     for (let at = id - 1; at > 0 && trace.has(at); at--)
-      if (trace.decision(at) === trace.decision(id) && trace.kind(at) === EventKind.Entry) return at;
+      if (trace.decision(at) === trace.decision(id) && trace.kind(at) === EventKind.Entry)
+        return momentBefore(at);
       else if (trace.decision(at) === trace.decision(id)) break;
     // Without a trap, the target gets the value, which the recorder notices afterwards.
     let start = id;
     while (trace.has(start - 1) && trace.kind(start - 1) === EventKind.Foreign) start--;
-    return start;
+    return start < id ? momentBeforeChange(start) : momentBefore(id);
   }
 
   /** Whether an event gives the value of an expression, and not only that of a part or a side effect. */

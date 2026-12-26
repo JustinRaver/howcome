@@ -11,7 +11,12 @@ const put = (object, key, value) => { object[key] = value; changed(object, key, 
 const inner = (object) => Object.values(object).find((x) => typeof x === 'object' && x !== null && !Array.isArray(x));
 let kept = null;
 let count = 0;
+globalThis.__loads = (globalThis.__loads ?? 0) + 1;
+const own = { a: 1, part: { b: 2 }, [Symbol('own' + globalThis.__loads)]: 3 };
+exports.own = own;
 const other = {
+  advance: (key, value) => put(own, key, value),
+  advancePart: (key, value) => put(own.part, key, value),
   read: (object) => JSON.stringify(object)?.length,
   touch: (object, key, value) => put(object, key, value),
   deep: (object, key, value) => { const part = inner(object); if (part) put(part, key, value); },
@@ -1135,6 +1140,26 @@ export function sentences(seed) {
     },
   };
 
+  /** An object that the package has made, and changes without being given it. */
+  const ownedByOther = () => {
+    const isInside = chance(0.4);
+    const name = fresh('own');
+    const part = key();
+    const advance = () =>
+      line(`other.advance${isInside ? 'Part' : ''}('${pick([part, part, key()])}', ${value()});`);
+    const steps = [
+      advance,
+      advance,
+      () => line(`other.read(${name});`),
+      () => line(`${name}.${part} = ${value()};`),
+      () => define('any', `${name}.${part}`),
+      () => define('any', name),
+    ];
+    line(`const ${name} = other.own${isInside ? '.part' : ''};`);
+    for (let i = 0; i < 5; i++) pick(steps)();
+    define('any', `${name}.${part}`);
+  };
+
   /** Comparisons of two lists that come from the same elements in different ways. */
   const comparison = () => {
     const isObjects = chance(0.3);
@@ -1213,5 +1238,7 @@ export function sentences(seed) {
   specialComparisons(seed, line);
   random = randomFrom(seed ^ 0x5be0cd19);
   for (let i = 0; i < 4; i++) pick(Object.values(state))();
+  random = randomFrom(seed ^ 0x9b05688c);
+  ownedByOther();
   return lines.join('\n');
 }

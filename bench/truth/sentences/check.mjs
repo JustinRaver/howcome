@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import * as acorn from 'acorn';
 import { say } from '../../../dist/answer/facts.js';
 import { Run } from '../../../dist/answer/run.js';
+import { plainKey } from '../../../dist/instrument/sites.js';
 import { lastRun, readRecording } from '../../../dist/trace/folder.js';
 import { EventKind, ThrowWay } from '../../../dist/trace/kinds.js';
 import { CAUSE, OTHER, sentences } from './generate.mjs';
@@ -468,9 +469,10 @@ function claims(fact, id, matcher, stated) {
       );
       // The call can be among the events that were dropped.
       if (!fact.call && trace.first > 1) return [[same.length > 0, true]];
-      const isTrue = same.some(({ maker, ways }) =>
-        maker.startsWith('other.late(') ? ways.includes(fact.call) : maker === fact.call,
-      );
+      const isTrue = same.some(({ maker, ways }) => {
+        if (maker.startsWith('other.advance')) return [...ways, "require('other')"].includes(fact.call);
+        return maker.startsWith('other.late(') ? ways.includes(fact.call) : maker === fact.call;
+      });
       return [[isTrue ? 'made there' : `${fact.what} is ${fact.value} through ${fact.call}`, 'made there']];
     }
     case 'skipped': {
@@ -640,7 +642,7 @@ function reasons({ key, why }, record) {
       return [[why.given, record.shownKey]];
     case 'object': {
       const wrong = [...why.names, ...(why.similar === undefined ? [] : [why.similar])].filter(
-        (name) => !record.names.includes(name),
+        (name) => !record.names.includes(plainKey(name)),
       );
       return [
         [wrong.join(), ''],

@@ -354,7 +354,10 @@ export class Investigation {
     const names = new Set(this.fixedNames(file, location.line).map(({ name }) => name));
     for (const { id, node } of this.eventsOn(file, location)) {
       const texts = [this.targetOf(id, node), ...this.operands(id).map(([part]) => source.text(part))];
-      if (node) texts.push(source.text(node));
+      const text = node && oneLine(source.text(node));
+      if (this.trace.kind(id) !== EventKind.Throw) texts.push(text ?? null);
+      else if (text?.includes(expression))
+        return `No value was recorded for ${expression} on line ${location.line}, which failed.`;
       for (const text of texts) if (text && /^[\w$#]+(\.[\w$#]+)*$/.test(text)) names.add(text);
     }
     for (const word of KEYWORDS) names.delete(word);

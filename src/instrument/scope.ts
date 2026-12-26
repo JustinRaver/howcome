@@ -49,6 +49,8 @@ export interface Analysis {
   scopes: Map<Node, Scope>;
   /** What each identifier refers to; null for a global. */
   references: Map<Node, Binding | null>;
+  /** The class that has the private name of a node. */
+  privateNames: Map<Node, Node>;
   /** Functions, and statements outside of functions, that stay as they are, with the reason. */
   leftAlone: Map<Node, 'a direct eval' | 'a with statement'>;
   /** Functions and programs that read their own `arguments` object. */
@@ -157,6 +159,7 @@ class Analyzer {
   readonly result: Analysis = {
     scopes: new Map(),
     references: new Map(),
+    privateNames: new Map(),
     leftAlone: new Map(),
     usesArguments: new Set(),
   };
@@ -166,6 +169,8 @@ class Analyzer {
   /** All functions around the current node, also arrow functions. */
   private readonly around: Node[] = [];
   private readonly methods = new Set<Node>();
+  /** The classes around the current node with their private names. */
+  private readonly classes: { node: Node; names: Set<string> }[] = [];
   /** The statement of the program that is being visited. */
   private topLevel: Node | null = null;
 
@@ -342,6 +347,15 @@ class Analyzer {
     const inner = this.open(scope, false, node as Node);
     if (node.id) this.declare(inner, node.id, 'self', node as Node);
     if (node.superClass) this.visit(node.superClass, inner);
+    const names = new Set<string>();
+    for (const member of node.body.body)
+      if ('key' in member && member.key.type === 'PrivateIdentifier') names.add(member.key.name);
+    this.classes.push({ node: node as Node, names });
+    this.visitMembers(node, inner);
+    this.classes.pop();
+  }
+
+  private visitMembers(node: acorn.Class, inner: Scope): void {
     for (const member of node.body.body) {
       if (member.type === 'StaticBlock') {
         const block = this.open(inner, true, member);
@@ -350,7 +364,7 @@ class Analyzer {
         this.visitAll(member.body, block);
         continue;
       }
-      if (member.computed) this.visit(member.key as Node, inner);
+      if (member.computed || member.key.type === 'PrivateIdentifier') this.visit(member.key as Node, inner);
       if (member.type === 'MethodDefinition') this.methods.add(member.value as Node);
       if (member.value) this.visit(member.value, inner);
     }
@@ -407,8 +421,13 @@ class Analyzer {
         return this.visitPattern(node.argument, scope, true);
       case 'MemberExpression':
         this.visit(node.object, scope);
-        if (node.computed) this.visit(node.property, scope);
+        if (node.computed || node.property.type === 'PrivateIdentifier') this.visit(node.property, scope);
         return;
+      case 'PrivateIdentifier': {
+        const owner = this.classes.findLast(({ names }) => names.has(node.name));
+        if (owner) this.result.privateNames.set(node, owner.node);
+        return;
+      }
       case 'Property':
         if (node.computed) this.visit(node.key, scope);
         if (node.method || node.kind !== 'init') this.methods.add(node.value);

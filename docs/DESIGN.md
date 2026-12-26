@@ -57,9 +57,14 @@ When several do, as for tests that a runner started in a loop and reported later
 operands, strings and object ids live in pools next to them. When the limit (`--events`, 16 million by default) is
 reached, the oldest events are overwritten, and answers say so.
 
+**Contents of objects.** The recorder describes an object before its first change, and from then on the events tell what
+it holds. A description lists what `console.log` lists: the enumerable properties, then those with a symbol as their
+key. Two different keys never become one. The second symbol with the same description is numbered (`2nd Symbol(id)`),
+symbols and private names have a mark that no text has, and of a very long key a hash of the whole text is kept.
+
 **Unrecorded changes.** When a property has another value than the recorder knows, unrecorded code changed it. The
 read then says "changed by code that is not recorded" and names the last known call that gave such code the object, or
-something that holds it.
+something that holds it. An object that a package exports belongs to that package, which can change it at any time.
 
 Looking for such changes is what makes a program slow that calls packages with large objects, such as a web server with
 its requests: after each call, the objects that it got are compared with what is recorded, two levels deep. Leaving out
@@ -181,6 +186,9 @@ What an answer can miss:
   say "not stored". Of a text longer than 4,000 characters, only the beginning is kept.
 - **Copies of `process.env`.** The object itself is never listed, but a copy (`{ ...process.env }`) is a value like any
   other.
+- **What other classes keep behind symbols.** Streams and requests of Node have their whole state there, and looking
+  through it after every call made the recording of a web server 40 % slower. So of an object from such a class, only
+  the symbols are listed that the program itself has stored.
 
 Where a program can notice the recorder:
 

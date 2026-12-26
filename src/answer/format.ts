@@ -1,7 +1,7 @@
 import { SiteKind } from '../instrument/sites.js';
 import { ASYNC_GENERATOR, GENERATOR, ObjectKind, Tag } from '../trace/kinds.js';
 import type { EncodedValue } from '../trace/read.js';
-import { MOST_OF_NAME, shorten } from './facts.js';
+import { keyName, shorten, symbolText } from './facts.js';
 import type { Graph } from './graph.js';
 import type { ObjectState, Slot } from './objects.js';
 
@@ -31,7 +31,7 @@ export class Formatter {
       case Tag.String:
         return shorten(JSON.stringify(trace.strings[value.payload]!), most);
       case Tag.Symbol:
-        return `Symbol(${shorten(trace.strings[value.payload]!, most)})`;
+        return symbolText(trace.strings[value.payload]!, most);
       case Tag.BigInt:
         return `${shorten(trace.strings[value.payload]!, most)}n`;
       case Tag.Open:
@@ -69,7 +69,6 @@ export class Formatter {
       if (!one?.value) return one && one.origin < 0 ? this.origin(one.origin, moment, inner) : '?';
       return this.value(one.value, moment, inner, depth + 1);
     };
-    const visible = this.graph.objects.visible(id, state.named, moment);
     switch (state.kind) {
       case ObjectKind.Function:
         return state.className || 'a function';
@@ -96,7 +95,7 @@ export class Formatter {
       case ObjectKind.Array:
         return this.array(state, slot, most, depth);
       default:
-        return this.stepper(state) ?? this.namedObject(state, visible, slot, most, depth);
+        return this.stepper(state) ?? this.namedObject(state, id, moment, slot, most, depth);
     }
   }
 
@@ -127,7 +126,8 @@ export class Formatter {
 
   private namedObject(
     state: ObjectState,
-    visible: Map<string, Slot>,
+    id: number,
+    moment: number,
     slot: (one: Slot) => string,
     most: number,
     depth: number,
@@ -142,11 +142,11 @@ export class Formatter {
       };
       return prefix + this.list('{', '}', state.entries.length, entry, state.size, most);
     }
-    const entries = [...visible];
-    const size = Math.max(state.size - (state.named.size - visible.size), entries.length);
+    const entries = [...this.graph.objects.visible(id, state.named, moment)];
+    const size = Math.max(state.size - (state.named.size - entries.length), entries.length);
     const entry = (i: number): string => {
       const [key, one] = entries[i]!;
-      return `${/^[\w$#]+$/.test(key) ? shorten(key, MOST_OF_NAME) : shorten(JSON.stringify(key), MOST_OF_NAME)}: ${slot(one)}`;
+      return `${keyName(key)}: ${slot(one)}`;
     };
     return prefix + this.list('{', '}', entries.length, entry, size, most);
   }

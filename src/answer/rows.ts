@@ -1,8 +1,8 @@
 import { relative } from 'node:path';
 import type { Node } from '../instrument/scope.js';
-import { SiteKind } from '../instrument/sites.js';
+import { plainKey, SiteKind } from '../instrument/sites.js';
 import type { TraceFile } from '../trace/format.js';
-import { EventKind, Tag, ThrowWay } from '../trace/kinds.js';
+import { EventKind, momentBefore, Tag, ThrowWay } from '../trace/kinds.js';
 import { engineOffset, type EngineReasons } from './engine.js';
 import { type Cause, type Explainer, inOrder, lineOf } from './explain.js';
 import { type Fact, say, shorten, SKIPPED_THROW } from './facts.js';
@@ -284,8 +284,9 @@ export class RowBuilder {
     const stale = this.updates.stale(id);
     if (!stale) return null;
     const { trace } = this.graph;
-    const replaced = this.notes.valueAt(stale.replaced, id - 1);
-    const older = this.notes.valueAt(stale.older, id - 1);
+    const moment = momentBefore(id);
+    const replaced = this.notes.valueAt(stale.replaced, moment);
+    const older = this.notes.valueAt(stale.older, moment);
     const place = this.where(stale.replaced, trace.fileOfSite(trace.siteId(id))!);
     return replaced === older || !place ? null : { kind: 'stale', replaced, older, place };
   }
@@ -400,7 +401,7 @@ export class RowBuilder {
     const name =
       culprit && file
         ? shorten(oneLine(file.source.slice(culprit.start, culprit.end)), 50)
-        : trace.extra(id).t;
+        : plainKey(trace.extra(id).t ?? '');
     const value = this.notes.format.origin(operand, id);
     return name && name !== value ? { kind: 'value', name, value, isNullKept: false } : NOTHING;
   }

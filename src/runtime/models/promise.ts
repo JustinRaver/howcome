@@ -1,24 +1,23 @@
 import { types } from 'node:util';
 import { EventKind, ThrowWay } from '../../trace/kinds.js';
 import { type Frame, isObject } from '../core.js';
-import { type Cell, CellState, close, newCell, newSlots, shadowOf } from '../heap.js';
+import { type Cell, CellState, close, newCell, newSlots, promiseCellOf } from '../heap.js';
 import type { Modules } from '../modules.js';
-import { isArray, joined, List, listOf } from '../safe.js';
+import { joined, List, listOf, valueIn } from '../safe.js';
 import { elementOrigins, setElements } from './array.js';
 
+const { hasOwn } = Object;
 const { any } = Promise;
 const { apply, construct } = Reflect;
 
 type Callback = (value: unknown) => unknown;
 const promiseThen = Promise.prototype.then;
 
-const cellOf = (value: unknown): Cell | null => (isObject(value) ? (shadowOf(value)?.cell ?? null) : null);
-
 /** Announces that a promise got its result from `origin`, or from another promise. */
 function resolveCell(cell: Cell, value: unknown, origin: number): void {
   close(cell, CellState.Resolved, value);
   cell.origin = origin;
-  cell.link = cellOf(value);
+  cell.link = promiseCellOf(value);
 }
 
 /** Runs a callback of a promise. No recorded code is running at that moment. */
@@ -34,7 +33,7 @@ function attach(r: Modules, frame: Frame, onValue: number, onError: number): unk
   const run = (args: unknown[]): unknown => apply(promiseThen, source, args);
   if (!types.isPromise(source)) return apply(frame.fn as Callback, source, frame.args as [unknown]);
   const result = newCell(frame.id);
-  const from = cellOf(source);
+  const from = promiseCellOf(source);
   const goOn = (position: number, value: unknown, origin: number): unknown => {
     try {
       const next = runLater(r, frame, position, value, origin);
@@ -46,9 +45,8 @@ function attach(r: Modules, frame: Frame, onValue: number, onError: number): unk
     }
   };
   const fulfilled = (value: unknown): unknown => {
-    from?.settle?.(value);
+    const origin = from ? r.promiseOrigin(from, value) : frame.selfOrigin;
     if (from) close(from, CellState.Resolved, value);
-    const origin = from ? r.cellOrigin(from) : frame.selfOrigin;
     if (typeof frame.args[onValue] === 'function') return goOn(onValue, value, origin);
     close(result, CellState.Resolved, value);
     result.origin = origin;
@@ -80,7 +78,7 @@ function attachFinally(r: Modules, frame: Frame): unknown {
     return r.invoke(frame, callback, frame.origins![0]!, undefined, [], []);
   };
   const made = apply(native, frame.self, [run]) as object;
-  r.heap.shadow(made).cell = cellOf(frame.self);
+  r.heap.shadow(made).cell = promiseCellOf(frame.self);
   return made;
 }
 
@@ -130,12 +128,12 @@ function construction(r: Modules, frame: Frame): unknown {
 type Combine = (r: Modules, value: unknown, inputs: unknown[], origins: number[], call: number) => void;
 
 const originOfInput = (r: Modules, input: unknown, origin: number): number => {
-  const cell = cellOf(input);
+  const cell = promiseCellOf(input);
   return cell ? r.cellOrigin(cell) : origin;
 };
 
 const combineAll: Combine = (r, value, inputs, origins, call) => {
-  if (!isArray(value)) return;
+  if (!r.isPlainArray(value)) return;
   const known: number[] = new List();
   for (let i = 0; i < inputs.length; i++) {
     const origin = originOfInput(r, inputs[i], origins[i]!);
@@ -145,16 +143,19 @@ const combineAll: Combine = (r, value, inputs, origins, call) => {
 };
 
 const combineSettled: Combine = (r, value, inputs, origins, call) => {
-  if (!isArray(value)) return;
+  if (!r.isPlainArray(value)) return;
   r.heap.shadow(value).base = call;
   for (let i = 0; i < value.length; i++) {
-    const outcome = value[i] as { status: string };
-    const named = newSlots();
-    const origin = originOfInput(r, inputs[i], origins[i]!);
-    named.value = r.recalls(origin, (outcome as { value?: unknown }).value) ? origin : 0;
+    const outcome = value[i];
+    // Code that is not recorded can have changed the list before.
+    if (!isObject(outcome) || r.isProxy(outcome)) continue;
     r.heap.shadow(outcome).base = call;
-    if (outcome.status === 'fulfilled') r.heap.shadow(outcome).named = named;
-    else r.settleError((outcome as unknown as { reason: unknown }).reason);
+    if (hasOwn(outcome, 'value')) {
+      const named = newSlots();
+      const origin = originOfInput(r, inputs[i], origins[i]!);
+      named.value = r.recalls(origin, valueIn(outcome, 'value')) ? origin : 0;
+      r.heap.shadow(outcome).named = named;
+    } else r.settleError(valueIn(outcome, 'reason'));
   }
 };
 

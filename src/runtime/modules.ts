@@ -1,4 +1,4 @@
-import { List, Numbers, SafeMap } from './safe.js';
+import { List, Numbers, SafeMap, SafeWeakMap } from './safe.js';
 import type { ImportRecord, ModuleLinks } from '../instrument/index.js';
 import type { Slots } from './heap.js';
 import { shadowOf } from './heap.js';
@@ -59,14 +59,19 @@ export class Modules extends Iteration {
     this.modules[index]!.exports = exports;
   }
 
+  private readonly recorded = new SafeWeakMap<CommonJsModule, true>();
+
   commonjs(index: number, module: CommonJsModule, require: NodeJS.Require): void {
     const own = this.modules[index]!;
     own.commonjs = module;
+    this.recorded.set(module, true);
     this.models.set(require, (recorder, frame) => {
       const value = apply(require, frame.self, frame.args) as unknown;
       const target = require.cache[resolveQuietly(require, frame.args[0])] as CommonJsModule | undefined;
       const shadow = target ? shadowOf(target) : undefined;
       if (shadow) recorder.moved = this.slot(shadow, 'exports');
+      // A module that is not recorded keeps what it exports, and can change it at any time.
+      if (isObject(value) && !(target && this.recorded.has(target))) this.heap.release(value, frame.id, true);
       return value;
     });
   }

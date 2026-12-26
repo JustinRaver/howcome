@@ -1,4 +1,5 @@
-import { List, sparsePositions } from './safe.js';
+import { types } from 'node:util';
+import { isObject, List, sparsePositions } from './safe.js';
 import type { Trust } from './trust.js';
 
 const { create } = Object;
@@ -94,6 +95,9 @@ const SPARE = 1000;
 /** Longer arrays mostly consist of holes. A list cannot be longer than an array, so there is no room for `start`. */
 const LONGEST_QUEUE = 2 ** 25;
 
+/** More elements than an answer looks at, and small enough for a field that takes no memory of its own. */
+export const NEVER_MOVED = 2 ** 30 - 1;
+
 /** Where the result of a promise, or the values handed out by a generator, come from. */
 export interface Cell {
   origin: number;
@@ -147,7 +151,10 @@ export class StepCell implements Cell {
   /** A call that is not recorded had the iterator. */
   passed(): void {
     if (this.isStepping) this.isStepping = false;
-    else this.isLost = true;
+    else {
+      this.isLost = true;
+      this.origin = 0;
+    }
   }
 }
 
@@ -190,8 +197,8 @@ export class Shadow {
   isReleased = false;
   /** Such code can still have it: only builtins of the language are known not to keep what they get. */
   isKept = false;
-  /** Elements have moved since the last description, so its positions say nothing any more. */
-  isMoved = false;
+  /** From this position on an array can have other elements than in the last description. */
+  movedFrom = NEVER_MOVED;
   /** Recorded code made the object, which cannot be seen from its origins yet: a constructor is running. */
   isMade = false;
   /** For functions: whether `new` works. Null when nobody has tried it. */
@@ -246,3 +253,14 @@ class Attached extends Identity {
 
 export const shadowOf = Attached.of;
 export const attach = (object: object, shadow: Shadow): void => void new Attached(object, shadow);
+
+export const cellOf = (value: unknown): Cell | null =>
+  isObject(value) ? (shadowOf(value)?.cell ?? null) : null;
+/** Generators and iterators have a cell as well, but `await` gives them as they are. */
+export const promiseCellOf = (value: unknown): Cell | null => (types.isPromise(value) ? cellOf(value) : null);
+/** The cell that another one takes its result from in the end. */
+export function sourceOf(cell: Cell): Cell {
+  let at = cell;
+  for (let steps = 0; at.link && steps < 1000; steps++) at = at.link;
+  return at;
+}

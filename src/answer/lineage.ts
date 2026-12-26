@@ -1,10 +1,9 @@
 import type { Node } from '../instrument/scope.js';
-import { EventKind, ObjectKind, Tag } from '../trace/kinds.js';
+import { isPrivateKey, isSymbolKey } from '../instrument/sites.js';
+import { EventKind, momentBeforeChange, ObjectKind, Tag } from '../trace/kinds.js';
 import type { EncodedValue } from '../trace/read.js';
 import type { Place } from './elements.js';
 import { type Graph, lastBefore } from './graph.js';
-import { addAll } from './lists.js';
-import type { ObjectState } from './objects.js';
 
 /** A place in an array, or the entry of a Set or Map with this number, after the event `moment`. */
 export interface Spot {
@@ -289,13 +288,12 @@ export class Lineage {
     const origin = trace.list(trace.c(change), 2 + position);
     const call = trace.decision(change);
     const method = this.graph.builtin(call);
-    const moment = change - 1;
+    const moment = momentBeforeChange(change);
+    const { size } = this.graph.objects.stateAt(object, moment);
+    // A hole that came later, with an element behind the end of the list.
+    if (position >= size) return null;
     if (method === 'reverse') {
-      const from = {
-        object,
-        position: this.graph.objects.stateAt(object, moment).size - 1 - position,
-        moment,
-      };
+      const from = { object, position: size - 1 - position, moment };
       return { way: 'moved', event: 0, origin, from: [from], arrangedBy: call };
     }
     if (method === 'sort') return this.reordered({ object, position: 0, moment }, value, origin, call);
@@ -524,7 +522,7 @@ export class Lineage {
       case 'Object.entries': {
         const from = graph.objectId(graph.arguments(call)[0] ?? 0);
         if (objects.kindOf(from) !== ObjectKind.Object) return null;
-        const names = namesIn(objects.stateAt(from, call));
+        const names = this.namesIn(from, call);
         const addedBy = this.additions(from, names, call);
         return names.length === size ? { how: 'properties', object: from, names, addedBy } : null;
       }
@@ -537,6 +535,13 @@ export class Lineage {
       default:
         return null;
     }
+  }
+
+  /** What `Object.keys` gives. */
+  private namesIn(object: number, moment: number): string[] {
+    const { objects } = this.graph;
+    const visible = objects.visible(object, objects.stateAt(object, moment).named, moment);
+    return [...visible.keys()].filter((name) => !isPrivateKey(name) && !isSymbolKey(name));
   }
 
   private wholeLayout(pieces: Piece[], size: number): Layout | null {
@@ -670,13 +675,6 @@ export class Lineage {
     return wanted < 0 ? Math.max(size + wanted, 0) : Math.min(wanted, size);
   }
 }
-
-/** Private fields are not listed by the language. */
-const namesIn = (state: ObjectState): string[] => {
-  const names: string[] = [];
-  addAll(names, state.named.keys());
-  return names.filter((name) => !name.startsWith('#'));
-};
 
 const isComplete = (pieces: Piece[], size: number): boolean =>
   pieces.reduce((sum, { length }) => sum + length, 0) === size;

@@ -1,11 +1,15 @@
 import { Module } from 'node:module';
 import { types } from 'node:util';
+import { FUNCTION_MARK } from '../instrument/sites.js';
 import { ASYNC_GENERATOR, GENERATOR, ObjectKind, Tag } from '../trace/kinds.js';
 import { Log } from './log.js';
 import {
   eachEntry,
   isArray,
+  isObject,
   List,
+  listedKeys,
+  listOf,
   partOfText,
   placeOfText,
   SafeMap,
@@ -14,23 +18,27 @@ import {
   valueIn,
 } from './safe.js';
 import { Comparison } from './compare.js';
-import { attach, Shadow, shadowOf } from './shadow.js';
+import { attach, NEVER_MOVED, Shadow, shadowOf } from './shadow.js';
 
 export {
   type Cell,
+  cellOf,
   CellState,
   close,
   type EntryOrigins,
+  NEVER_MOVED,
   newCell,
   newSlots,
   Origins,
+  promiseCellOf,
   type Shadow,
   shadowOf,
   type Slots,
+  sourceOf,
   StepCell,
 } from './shadow.js';
 
-const { getPrototypeOf, getOwnPropertyDescriptor, hasOwn, keys: ownKeys } = Object;
+const { getPrototypeOf, getOwnPropertyDescriptor, getOwnPropertySymbols, hasOwn, keys: textKeys } = Object;
 const { isView } = ArrayBuffer;
 const { min } = Math;
 const { apply } = Reflect;
@@ -67,9 +75,6 @@ const MOST_REFRESHED = 24;
 const REMEMBERED_CALLS = 8;
 const MOST_SEARCHED = 300;
 const toStringOfFunction = Function.prototype.toString;
-
-export const isReference = (value: unknown): value is object =>
-  (typeof value === 'object' && value !== null) || typeof value === 'function';
 
 /**
  * What objects looked like at certain moments. The first description is made before the first change, and recorded
@@ -211,7 +216,8 @@ export class Heap {
     const isCompared = !isKnown && this.canHaveChanged(shadow);
     const changed = isCompared ? this.compare.changes(object, shadow, kind, inside) : null;
     if (changed !== null) {
-      this.describe(object, shadow, level);
+      // A brief description would hide the next change until the program looks at the object itself.
+      this.describe(object, shadow, min(level, DESCRIBED_LEVELS - 1));
       for (let i = 0; i < changed.length; i++) this.onChange(object, shadow, changed[i]);
     }
     if (level === DESCRIBED_LEVELS || (kind === ObjectKind.Object && isModule(object))) return;
@@ -298,7 +304,7 @@ export class Heap {
     this.sizes.put(index, shadow.size);
     shadow.description = index;
     shadow.isBrief = isBrief;
-    shadow.isMoved = false;
+    shadow.movedFrom = NEVER_MOVED;
     shadow.isDeep = level === 0;
     shadow.epoch = this.epoch;
     shadow.level = level;
@@ -328,7 +334,7 @@ export class Heap {
       case ObjectKind.Map:
       case ObjectKind.Set:
         eachEntry(object, kind === ObjectKind.Map, DESCRIBED_PROPERTIES, (key, value) => {
-          this.property(0, key, inside);
+          this.property(this.log.entryKey(key), key, inside);
           if (kind === ObjectKind.Map) this.property(0, value, inside);
         });
         return;
@@ -354,7 +360,7 @@ export class Heap {
         // Functions are shown by name, and looking into a proxy would run the traps of the program.
         return;
     }
-    const names = ownKeys(object);
+    const names = describedKeys(object);
     const shown = min(names.length, DESCRIBED_PROPERTIES);
     for (let i = 0; i < shown; i++) this.own(object, names[i]!, this.log.key(names[i]!), inside);
   }
@@ -377,7 +383,7 @@ export class Heap {
 
   private property(key: number, value: unknown, inside: object[]): void {
     this.encodeInside(value);
-    if (isReference(value)) inside[inside.length] = value;
+    if (isObject(value)) inside[inside.length] = value;
     this.store(key);
   }
 
@@ -391,7 +397,7 @@ export class Heap {
   /** Encodes a value without looking into it when it is an object. */
   encodeInside(value: unknown): void {
     const { log } = this;
-    if (isReference(value)) {
+    if (isObject(value)) {
       const { id } = this.shadow(value);
       log.payload = id;
       log.tag = Tag.Object;
@@ -420,6 +426,9 @@ export class Heap {
           : types.isProxy(prototype)
             ? ''
             : tagFrom(prototype);
+      // An object can have the prototype of a generator without being one.
+      if (own === GENERATOR || own === ASYNC_GENERATOR)
+        return this.log.string(types.isGeneratorObject(object) ? own : 'Generator');
       name = this.log.string(typeof own === 'string' ? own : '');
       this.classNameOf.set(prototype, name);
     }
@@ -455,6 +464,51 @@ const isMadeByProgram = (shadow: Shadow): boolean =>
   shadow.shared !== null ||
   shadow.entries !== null;
 
+const { prototype: objectPrototype } = Object;
+/** Prototype → whether its class belongs to other code than the program and the language. */
+const otherClasses = new SafeWeakMap<object, boolean>();
+
+function isOfOtherClass(object: object): boolean {
+  const prototype = getPrototypeOf(object) as object | null;
+  if (prototype === null || prototype === objectPrototype || types.isProxy(prototype)) return false;
+  let isOther = otherClasses.get(prototype);
+  if (isOther === undefined) {
+    // A framework can put prototypes of its own between a request and the class of Node.
+    let owner = prototype;
+    while (!hasOwn(owner, 'constructor')) {
+      const above = getPrototypeOf(owner) as object | null;
+      if (above === null || types.isProxy(above)) break;
+      owner = above;
+    }
+    const constructor = valueIn(owner, 'constructor');
+    isOther = typeof constructor === 'function' && !types.isProxy(constructor);
+    if (isOther) {
+      const text = apply(toStringOfFunction, constructor, []) as string;
+      isOther = placeOfText(text, FUNCTION_MARK) < 0 && placeOfText(text, '[native code]') < 0;
+    }
+    otherClasses.set(prototype, isOther);
+  }
+  return isOther;
+}
+
+/**
+ * What `console.log` lists of an object. But the streams and requests of Node keep their whole state behind symbols,
+ * and looking through it after every call would cost more than anything else. So of an object with a class of other
+ * code, only the symbols count that the program has stored itself. The same goes for functions, which are shown by name.
+ */
+export function describedKeys(object: object): PropertyKey[] {
+  if (typeof object !== 'function' && !isOfOtherClass(object)) return listedKeys(object);
+  const names = textKeys(object);
+  const named = shadowOf(object)?.named;
+  if (!named) return names;
+  const symbols = getOwnPropertySymbols(named);
+  if (symbols.length === 0) return names;
+  const all = listOf<PropertyKey>(names);
+  for (let i = 0; i < symbols.length; i++)
+    if (getOwnPropertyDescriptor(object, symbols[i]!)?.enumerable) all[all.length] = symbols[i]!;
+  return all;
+}
+
 /** Calls `visit` with the objects in the first `most` places of another one, without running code of the program. */
 function forEachContent(object: object, most: number, visit: (value: object) => void): void {
   if (types.isProxy(object)) return;
@@ -464,22 +518,22 @@ function forEachContent(object: object, most: number, visit: (value: object) => 
       const shown = min(positions ? positions.length : object.length, most);
       for (let i = 0; i < shown; i++) {
         const value = valueIn(object, positions ? positions[i]! : i);
-        if (isReference(value)) visit(value);
+        if (isObject(value)) visit(value);
       }
       return;
     }
     if (isView(object) || object === env || types.isModuleNamespaceObject(object) || isModule(object)) return;
     if (types.isMap(object) || types.isSet(object))
       eachEntry(object, types.isMap(object), most, (key, value) => {
-        if (isReference(key)) visit(key);
-        if (isReference(value) && value !== key) visit(value);
+        if (isObject(key)) visit(key);
+        if (isObject(value) && value !== key) visit(value);
       });
   }
-  const names = ownKeys(object);
+  const names = describedKeys(object);
   const shown = min(names.length, most);
   for (let i = 0; i < shown; i++) {
     const value = valueIn(object, names[i]!);
-    if (isReference(value)) visit(value);
+    if (isObject(value)) visit(value);
   }
 }
 
@@ -509,7 +563,7 @@ export function sizeOf(object: object, kind: ObjectKind): number {
       return apply(setSize, object as Set<unknown>, []);
     case ObjectKind.Object:
     case ObjectKind.Error:
-      return ownKeys(object).length;
+      return describedKeys(object).length;
     default:
       return 0;
   }

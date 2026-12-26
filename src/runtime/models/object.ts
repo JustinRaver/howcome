@@ -4,7 +4,7 @@ import { type Frame, isObject } from '../core.js';
 import { newSlots, Origins, shadowOf } from '../heap.js';
 import type { Model } from '../calls.js';
 import type { Modules } from '../modules.js';
-import { eachEntry, eachPosition, isArray, List, listOf, SafeMap } from '../safe.js';
+import { eachEntry, eachPosition, isArray, List, listedKeys, listOf, SafeMap } from '../safe.js';
 import { Trust } from '../trust.js';
 import { elementOrigins, setElements } from './array.js';
 
@@ -43,7 +43,7 @@ const same: ObjectModel = (r, frame, run) => {
 };
 
 const { keys: keysOf } = Object;
-const NO_KEYS: string[] = [];
+const NO_KEYS: PropertyKey[] = [];
 const canLookInto = (r: Modules, value: unknown): value is object => isObject(value) && !r.isProxy(value);
 
 const objectModels: Record<string, ObjectModel> = {
@@ -57,10 +57,10 @@ const objectModels: Record<string, ObjectModel> = {
     if (hasProxy) r.handOver(frame, Trust.Changes);
     else if (canLookInto(r, target)) {
       /** The last source with a key gives its value. */
-      const last = new SafeMap<string, number>();
+      const last = new SafeMap<PropertyKey, number>();
       for (let i = 0; i < sources.length; i++) {
         const source = sources[i];
-        const keys = canLookInto(r, source) ? keysOf(source) : NO_KEYS;
+        const keys = canLookInto(r, source) ? listedKeys(source) : NO_KEYS;
         for (let j = 0; j < keys.length; j++) last.set(keys[j]!, i);
       }
       // A source can contain the target, which must not be compared before its changes are noted below.

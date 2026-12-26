@@ -1,3 +1,4 @@
+import { isPrivateKey, isSymbolKey } from '../instrument/sites.js';
 import { ObjectKind, Tag } from '../trace/kinds.js';
 import type { EncodedValue } from '../trace/read.js';
 import type { Place } from './elements.js';
@@ -208,7 +209,9 @@ export class Fingerprints {
   namedOf(object: number, { named }: ObjectState, moment: number): Map<string, Slot> {
     const visible = this.graph.objects.visible(object, named, moment);
     const counts = ([name, { value }]: [string, Slot]): boolean =>
-      !name.startsWith('#') && !(this.equality === 'lenient' && value?.tag === Tag.Undefined);
+      !isPrivateKey(name) &&
+      !(this.equality === 'loose' && isSymbolKey(name)) &&
+      !(this.equality === 'lenient' && value?.tag === Tag.Undefined);
     const all = [...visible];
     return all.every(counts) ? visible : new Map(all.filter(counts));
   }

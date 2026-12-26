@@ -2,7 +2,7 @@ import { types } from 'node:util';
 import { AssignmentEffect, ChangeReason, EventKind, ObjectKind } from '../trace/kinds.js';
 import { isObject, NO_TRIGGER } from './core.js';
 import { nameKey, RECORDER_CODE, withRoom } from './messages.js';
-import { env, newSlots, type Shadow, shadowOf } from './heap.js';
+import { env, NEVER_MOVED, newSlots, type Shadow, shadowOf } from './heap.js';
 import { positionIn } from './log.js';
 import { Operations } from './operations.js';
 import { Origins } from './shadow.js';
@@ -189,7 +189,7 @@ export class Properties extends Operations {
 
   /** Whether an array has changed its length since it was last described. */
   private isResized(shadow: Shadow, length: unknown): boolean {
-    return shadow.isMoved || this.heap.sizes.data[shadow.description] !== length;
+    return shadow.movedFrom !== NEVER_MOVED || this.heap.sizes.data[shadow.description] !== length;
   }
 
   /**

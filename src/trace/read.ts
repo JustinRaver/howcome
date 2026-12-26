@@ -92,9 +92,12 @@ export class Trace {
     const { offset, length } = section('strings');
     this.strings = ['… (not stored: too many texts)'];
     for (const stored of parsed<StoredString[]>(name, textAt(data, offset, length)).slice(1))
-      this.strings.push(
-        typeof stored === 'string' ? stored : `${this.strings[stored[0]]!}… (${stored[1]} characters)`,
-      );
+      this.strings.push(typeof stored === 'string' ? stored : this.cut(...stored));
+  }
+
+  private cut(start: number, length: number, hash?: number): string {
+    const more = hash === undefined ? '' : `, hash ${hash.toString(36)}`;
+    return `${this.strings[start]!}… (${length} characters${more})`;
   }
 
   get first(): number {

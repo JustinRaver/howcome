@@ -2,11 +2,10 @@ import { LineIndex, originalPosition } from '../instrument/layout.js';
 import { parse } from '../instrument/index.js';
 import { children, type FunctionNode, isFunction, type Node } from '../instrument/scope.js';
 import { SiteKind } from '../instrument/sites.js';
-import { isReference } from '../runtime/heap.js';
 import { CHUNK_SIZE } from '../runtime/log.js';
 import { OVERFLOW_MESSAGE } from '../runtime/messages.js';
 import type { Recorder } from '../runtime/recorder.js';
-import { SafeMap, valueIn } from '../runtime/safe.js';
+import { isObject, SafeMap, valueIn } from '../runtime/safe.js';
 import type { TraceFile } from '../trace/format.js';
 import { EventKind, ThrowWay } from '../trace/kinds.js';
 import type { Added } from './add-file.js';
@@ -343,7 +342,7 @@ const isIn = ({ siteBase, sites }: TraceFile, site: number): boolean =>
   site >= siteBase && site < siteBase + sites.length;
 
 const isOwn = (error: unknown): error is Error =>
-  isReference(error) &&
+  isObject(error) &&
   OWN_ERRORS.has(getPrototypeOf(error)) &&
   // The program can have put a getter there, which must not run.
   valueIn(error, 'message') !== OVERFLOW_MESSAGE;

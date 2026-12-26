@@ -63,6 +63,8 @@ export const types = {
     isView(value) && apply(arrayTag, value as never, []) !== undefined,
   isDataView: (value: unknown): value is DataView =>
     isView(value) && apply(arrayTag, value as never, []) === undefined,
+  /** The language has no test without an effect. */
+  isGeneratorObject: (_value: unknown): boolean => true,
   isModuleNamespaceObject(value: unknown): value is object {
     if (typeof value !== 'object' || value === null || isProxy(value) || getPrototypeOf(value) !== null)
       return false;

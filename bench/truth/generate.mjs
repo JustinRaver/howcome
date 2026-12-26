@@ -690,6 +690,160 @@ export function generate(seed) {
     },
   };
 
+  /** Values that a review found wrong answers for. */
+  const rare = {
+    /** Keys that are no names, and keys that are hard to tell apart. */
+    keys: () => {
+      const keys = fresh('k');
+      const same = `Symbol('${keys}of${seed}')`;
+      const long = `'q'.repeat(4500)`;
+      declare(
+        [[keys, 'any']],
+        `const ${keys} = [${same}, ${same}, ${long} + 'a', ${long} + 'b', '#n', '#fff', 'Symbol(${keys}of${seed})'];`,
+      );
+      const target = define('o', 'object', object());
+      const map = define('m', 'map', 'new Map()');
+      const key = () => `${keys}[${int(7)}]`;
+      const uses = [
+        () => line(`${target}[${key()}] = ${value(1)};`),
+        () => line(`${target}[${key()}] = ${value(1)};`),
+        () => line(`${map}.set(${key()}, ${value(1)});`),
+        () => line(`${map}.set(${key()}, ${value(1)});`),
+        () => line(`delete ${target}[${key()}];`),
+        () => line(`${map}.delete(${key()});`),
+        () => define('v', 'any', `${target}[${key()}]`),
+        () => define('v', 'any', `${map}.get(${key()})`),
+        () => define('o', 'object', `{ ...${target}, [${key()}]: ${value(1)} }`),
+        () => define('o', 'object', `Object.assign({}, ${target})`),
+        () => define('l', 'array', `Reflect.ownKeys(${target})`),
+        () => {
+          const [taken, rest] = [fresh('v'), fresh('o')];
+          declare(
+            [
+              [taken, 'any'],
+              [rest, 'object'],
+            ],
+            `const { [${key()}]: ${taken}, ...${rest} } = ${target};`,
+          );
+        },
+      ];
+      for (let i = 0; i < 8; i++) pick(uses)();
+    },
+    /** Two private fields with one name in one object. */
+    brands: () => {
+      const [base, child] = [fresh('C'), fresh('C')];
+      declare(
+        [[base, 'class']],
+        `class ${base} { #n = ${primitive()}; constructor(p) { this.#n = p; } get a() { return this.#n; } set a(v) { this.#n = v; } bump(by) { this.#n = by; return this; } }`,
+      );
+      declare(
+        [[child, 'class']],
+        `class ${child} extends ${base} { #n = [${primitive()}]; constructor(p, q) { super(q); this.q = p; } get own() { return this.#n; } keep(v) { this.#n = v; return this; } }`,
+      );
+      const one = define('i', 'instance', `new ${child}(${value(1)}, ${numeric()})`);
+      const uses = [`${one}.a = ${value(1)};`, `${one}.keep(${value(1)});`, `${one}.bump(${numeric()});`];
+      line(pick(uses));
+      line(pick(uses));
+      for (const name of ['a', 'own']) define('v', 'any', `${one}.${name}`);
+    },
+    /** A list whose elements have no origin of their own, in an object that other code has as well. */
+    released: () => {
+      const list = define(
+        'l',
+        'array',
+        pick([
+          `${text()}.split('')`,
+          `'a b c d'.split(' ')`,
+          `[...'xyz']`,
+          `JSON.parse('[1,[2],{"a":3}]')`,
+          `Object.keys(${some('object')})`,
+        ]),
+      );
+      const moves = [
+        'push(5)',
+        'push(5)',
+        'shift()',
+        'unshift(6)',
+        'pop()',
+        'splice(1, 1)',
+        'splice(1, 0, 7)',
+      ];
+      const move = () => line(`${list}.${pick([...moves, 'reverse()', 'sort()'])};`);
+      move();
+      line(`${make.revived()}.${pick(KEYS)} = ${list};`);
+      for (let i = 0; i < 2; i++) {
+        line(`' '.split('');`);
+        define('v', 'any', list);
+        move();
+      }
+    },
+    /** Iterators that are awaited, looped over and handed on. */
+    iterators: () => {
+      const from = some('array', 'set', 'map');
+      if (!from) return;
+      const [steps, pass, out] = [fresh('y'), fresh('g'), fresh('y')];
+      declare([[steps, 'proxy']], `const ${steps} = ${from}.${pick(['values', 'entries', 'keys'])}();`);
+      declare([[pass, 'function']], `function* ${pass}(it) { yield* it; yield 1; }`);
+      declare([[out, 'proxy']], `const ${out} = ${pass}(${steps});`);
+      const step = () => define('v', 'any', `${pick([steps, out])}.next()${pick(['', '.value'])}`);
+      step();
+      step();
+      block('(async () => {', [], () => {
+        const [same, item] = [fresh('y'), fresh('x')];
+        declare(
+          [[same, 'proxy']],
+          `const ${same} = await ${pick([steps, out, `Promise.resolve(${steps})`])};`,
+        );
+        define('v', 'any', `${same}.next().value`);
+        block(
+          `for await (const ${item} of ${pick([same, `[${steps}, ${value(1)}]`, `[Promise.resolve(${steps})]`])}) {`,
+          [{ name: item, type: 'any' }],
+          () => {
+            if (chance(0.5)) line('break;');
+            if (chance(0.5)) define('v', 'any', `${steps}.next().value`);
+          },
+        );
+        step();
+      });
+      lines.at(-1).code = '})();';
+    },
+    /** A promise that is awaited twice, and whose result changes in between. */
+    twice: () => {
+      block('(async () => {', [], () => {
+        const [promise, first, second] = [fresh('w'), fresh('l'), fresh('l')];
+        const inputs = `[${value(1)}, Promise.resolve(${value(1)})]`;
+        const how = pick(['allSettled', 'allSettled', 'all']);
+        const made = `Promise.${how}(${inputs})`;
+        declare([[promise, 'proxy']], `const ${promise} = ${pick([made, `(async () => ${made})()`])};`);
+        declare([[first, 'array', { frozen: true }]], `const ${first} = await ${promise};`);
+        const changes = [`${first}[${int(2)}] = ${value(1)};`, `${first}.push(5);`, `${first}.reverse();`];
+        if (how === 'allSettled') changes.push(`${first}[${int(2)}].value = ${value(1)};`);
+        line(pick(changes));
+        declare([[second, 'array', { frozen: true }]], `const ${second} = await ${promise};`);
+        define('v', 'any', `${second}[${int(2)}]${how === 'allSettled' ? '?.value' : ''}`);
+      });
+      lines.at(-1).code = '})();';
+    },
+    /** A property that is a value and a getter in turns. */
+    accessors: () => {
+      const target = define('o', 'object', object());
+      const key = pick(KEYS);
+      const redefine = (what) =>
+        `Object.defineProperty(${target}, '${key}', { ${what}, enumerable: true, configurable: true });`;
+      for (let i = 0; i < 4; i++) {
+        line(
+          pick([
+            redefine(`get: () => ${primitive()}`),
+            redefine(`value: ${value(1)}, writable: true`),
+            `${target}.${key} = ${value(1)};`,
+            `delete ${target}.${key};`,
+          ]),
+        );
+        define('v', 'any', target);
+      }
+    },
+  };
+
   const groups = [make, make, change, change, change, read, flow];
   for (const first of [make.array, make.object, make.parsedObject, make.class, make.map]) first();
   const wanted = 24 + int(20);
@@ -702,6 +856,11 @@ export function generate(seed) {
   random = randomFrom(seed ^ 0x2545f491);
   for (let i = 0; i < 4; i++) {
     pick(Object.values(lookups))();
+    if (chance(0.45)) make.alias();
+  }
+  random = randomFrom(seed ^ 0x9b05688c);
+  for (let i = 0; i < 3; i++) {
+    pick(Object.values(rare))();
     if (chance(0.45)) make.alias();
   }
   return lines;

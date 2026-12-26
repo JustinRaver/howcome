@@ -1,13 +1,14 @@
+import { NO_TEXT } from '../instrument/sites.js';
 import { EventKind, ObjectKind, Tag } from '../trace/kinds.js';
-import { DESCRIBED_PROPERTIES, dateTime, type Heap, isReference, sizeOf } from './heap.js';
-import { eachEntry, List, SafeMap } from './safe.js';
+import { DESCRIBED_PROPERTIES, dateTime, describedKeys, type Heap, sizeOf } from './heap.js';
+import { eachEntry, hasText, isObject, List, SafeMap } from './safe.js';
 import type { Shadow } from './shadow.js';
 
 const { ceil, min } = Math;
 const { apply } = Reflect;
 const { includes } = Array.prototype;
 
-const { getOwnPropertyDescriptor, hasOwn, is, keys: ownKeys } = Object;
+const { getOwnPropertyDescriptor, getOwnPropertySymbols, hasOwn, is } = Object;
 
 /** Finds out whether an object still is what its last description and the recorded changes after it say. */
 export class Comparison {
@@ -64,16 +65,19 @@ export class Comparison {
     const { length } = object as unknown[];
     const isDifferent = length !== shadow.size;
     const shown = min(length, DESCRIBED_PROPERTIES);
-    let isAnyGone = false;
+    let isAnyOther = false;
     for (let i = 0, row = start; i < shown; i++) {
-      const isDescribed = !shadow.isMoved && row < end && keys.data[row] === -(i + 1);
-      const own = isDescribed ? row++ : -1;
+      const isMoved = i >= shadow.movedFrom;
+      const own = !isMoved && row < end && keys.data[row] === -(i + 1) ? row++ : -1;
       const descriptor = getOwnPropertyDescriptor(object, i);
-      if (descriptor) {
-        if (!this.isKnown(shadow, i, descriptor, own)) changed[changed.length] = i;
-      } else if (this.wasThere(shadow, i, own)) isAnyGone = true;
+      if (!descriptor) isAnyOther ||= this.wasThere(shadow, i, own);
+      else if (!this.isKnown(shadow, i, descriptor, own, isMoved)) {
+        isAnyOther = true;
+        // An element without an origin can have moved here, and then it is not a change.
+        if (!isMoved || this.originOf(shadow, i) !== 0) changed[changed.length] = i;
+      }
     }
-    return isDifferent || isAnyGone;
+    return isDifferent || isAnyOther;
   }
 
   private compareNamed(
@@ -85,7 +89,7 @@ export class Comparison {
     changed: unknown[],
   ): boolean {
     const { keys, log } = this.heap;
-    const names = ownKeys(object);
+    const names = describedKeys(object);
     // The message of an error is described although it usually is hidden.
     const isHidden = kind === ObjectKind.Error && start < end && !apply(includes, names, ['message']);
     const shown = min(names.length, DESCRIBED_PROPERTIES);
@@ -115,9 +119,12 @@ export class Comparison {
     if (names.length > DESCRIBED_PROPERTIES) return false;
     // Properties that were stored after the description and are gone.
     const { named } = shadow;
-    for (const name in named)
-      if (named[name]! >= this.momentOf(shadow) && !hasOwn(object, name) && this.wasThere(shadow, name, -1))
-        isAnyGone ||= name[0] !== '#';
+    if (named === null) return isAnyGone;
+    const isGone = (name: PropertyKey): boolean =>
+      named[name]! >= this.momentOf(shadow) && !hasOwn(object, name) && this.wasThere(shadow, name, -1);
+    for (const name in named) if (isGone(name)) isAnyGone ||= !(name[0] === '#' && hasText(name, NO_TEXT));
+    const symbols = getOwnPropertySymbols(named);
+    for (let i = 0; i < symbols.length; i++) isAnyGone ||= isGone(symbols[i]!);
     return isAnyGone;
   }
 
@@ -163,13 +170,19 @@ export class Comparison {
     return origin > 0 && this.heap.log.kindOf(origin) === EventKind.Delete;
   }
 
-  private isKnown(shadow: Shadow, name: PropertyKey, now: PropertyDescriptor, row: number): boolean {
-    if (!hasOwn(now, 'value')) return row >= 0 && this.heap.tags.data[row] === Tag.Getter;
-    if (isReference(now.value)) this.inside[this.inside.length] = now.value;
+  private isKnown(
+    shadow: Shadow,
+    name: PropertyKey,
+    now: PropertyDescriptor,
+    row: number,
+    isMoved = false,
+  ): boolean {
     const origin = this.originOf(shadow, name);
+    const isStored = origin >= this.momentOf(shadow);
+    if (!hasOwn(now, 'value')) return !isStored && row >= 0 && this.heap.tags.data[row] === Tag.Getter;
+    if (isObject(now.value)) this.inside[this.inside.length] = now.value;
     // What was stored after the description, or came from somewhere else in an array, must fit its origin.
-    if (origin >= this.momentOf(shadow) || shadow.isMoved)
-      return this.recalls(origin, now.value) && !this.isDeletion(origin);
+    if (isStored || isMoved) return this.recalls(origin, now.value) && !this.isDeletion(origin);
     return row >= 0 && this.isRow(row, now.value);
   }
 

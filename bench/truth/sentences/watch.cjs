@@ -287,7 +287,13 @@ exports.watch = (turn = null) => {
             ? Object.prototype.toString.call(object).slice(8, -1)
             : 'other',
       hasEntry: isPlain && !types.isWeakMap(object) && typeof object.has === 'function' && object.has(name),
-      names: isPlain && object !== process.env ? Object.getOwnPropertyNames(object) : [],
+      names:
+        isPlain && object !== process.env
+          ? [
+              ...Object.getOwnPropertyNames(object),
+              ...Object.getOwnPropertySymbols(object).map(reference.symbolText),
+            ]
+          : [],
     });
     return result;
   };

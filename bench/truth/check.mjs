@@ -4,9 +4,12 @@ import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Run } from '../../dist/answer/run.js';
+import { isPrivateKey, isSymbolKey, plainKey } from '../../dist/instrument/sites.js';
 import { lastRun, readRecording } from '../../dist/trace/folder.js';
+import { hashOf } from '../../dist/runtime/log.js';
 import { EventKind, ObjectKind, Tag } from '../../dist/trace/kinds.js';
 import { generate, programText } from './generate.mjs';
+import { LONGEST, SYMBOL } from './reference.mjs';
 
 const CLI = fileURLToPath(new URL('../../dist/cli/main.js', import.meta.url));
 const REPORTER = new URL('./reporter.mjs', import.meta.url).href;
@@ -25,16 +28,28 @@ function assignedOn({ code }) {
 
 /**
  * A print from the outside cannot see the private field `#n` that some classes have. An answer lists it, or counts it
- * in the "… 2 more" at the end of an instance, which is then one more than the print has.
+ * in the "… 2 more" at the end of an instance, which is then one more than the print has. It can also make an instance
+ * so long that a list ends before it.
  */
 export function showsPrivate(said, truth) {
   if (said.includes('#n: ')) return true;
-  return [...said.matchAll(/, … (\d+) more(?= \})/g)].some(({ 0: text, 1: count, index }) => {
-    const start = openingBrace(said, index);
+  return [...said.matchAll(/, … (\d+) more/g)].some(({ 0: text, 1: count, index }) => {
+    const shown = said.slice(0, index);
+    if (truth.startsWith(`${shown}, `) && /\bC\d+ \{/.test(itemAt(truth, index + 2))) return true;
     const less = count === '1' ? '' : `, … ${count - 1} more`;
-    const corrected = said.slice(0, index) + less + said.slice(index + text.length);
-    return /\bC\d+ $/.test(said.slice(0, start)) && corrected === truth;
+    const corrected = shown + less + said.slice(index + text.length);
+    return /\bC\d+ $/.test(said.slice(0, openingBrace(said, index))) && corrected === truth;
   });
+}
+
+/** An element of a printed list, from its first character to the comma or the bracket behind it. */
+function itemAt(text, start) {
+  let depth = 0;
+  for (const { 0: found, index } of text.slice(start).matchAll(/"(?:[^"\\]|\\.)*"?|[[\](){},]/g))
+    if ('[({'.includes(found)) depth++;
+    else if (found === ',' ? depth === 0 : '])}'.includes(found) && depth-- === 0)
+      return text.slice(start, start + index);
+  return text.slice(start);
 }
 
 /** Where the braces begin that are open at a position. */
@@ -121,7 +136,7 @@ function compare(investigation, { seed, lines, name }, reports, found) {
         const recorded = event ? trace.value(event) : undefined;
         if (recorded?.tag === Tag.Object)
           equal(number, `${variable} in full`, JSON.stringify(treeOf(investigation, recorded, event)), [
-            JSON.stringify(truth.tree),
+            JSON.stringify(asRecorded(truth.tree)),
           ]);
       });
     }
@@ -146,8 +161,10 @@ function compare(investigation, { seed, lines, name }, reports, found) {
         // A parameter with a default, before the default is used.
         if (step.code.startsWith('function') && said.startsWith('undefined')) continue;
         const own = reports[step.line] ?? {};
-        const truths = [...(own.before ?? []), ...(own.after ?? [])].map((report) => report[subject]?.short);
-        const known = truths.filter((truth) => truth !== undefined && !showsPrivate(said, truth));
+        const known = [...(own.before ?? []), ...(own.after ?? [])]
+          .map((report) => report[subject]?.short)
+          .filter((truth) => truth !== undefined);
+        if (known.some((truth) => showsPrivate(said, truth))) continue;
         // "x is undefined: the object has no x" says more than the value.
         if (known.length)
           equal(
@@ -161,6 +178,21 @@ function compare(investigation, { seed, lines, name }, reports, found) {
       }
   });
 }
+
+/** Of long texts only the beginning is recorded, and for a key also a hash of all of it. */
+function asRecorded(tree) {
+  const cut = (text, more = '') =>
+    text.length > LONGEST ? `${text.slice(0, LONGEST)}… (${text.length} characters${more})` : text;
+  if (typeof tree === 'string') return cut(tree);
+  if (Array.isArray(tree)) return tree.map(asRecorded);
+  if (typeof tree !== 'object' || tree === null) return tree;
+  const exact = (key) => cut(key, `, hash ${hashOf(key).toString(36)}`);
+  return Object.fromEntries(
+    sorted(Object.entries(tree).map(([key, part]) => [exact(key), asRecorded(part)])),
+  );
+}
+
+const sorted = (entries) => entries.sort(([a], [b]) => (a < b ? -1 : 1));
 
 const KINDS = Object.fromEntries(Object.entries(ObjectKind).map(([name, kind]) => [kind, name]));
 
@@ -182,7 +214,7 @@ function treeOf(investigation, value, moment, level = 0) {
     case Tag.String:
       return ['string', trace.strings[value.payload]];
     case Tag.Symbol:
-      return ['symbol', trace.strings[value.payload]];
+      return ['symbol', plainKey(trace.strings[value.payload])];
     case Tag.BigInt:
       return ['bigint', trace.strings[value.payload]];
     case Tag.Getter:
@@ -217,10 +249,17 @@ function treeOf(investigation, value, moment, level = 0) {
       state.entries.map((e) => [inside({ value: e.key, origin: 0 }), inside(e)]),
     ];
   if (kind === 'Set') return [kind, state.className, state.entries.map((e) => inside(e))];
-  const names = [...state.named.keys()].filter((name) => name[0] !== '#').sort();
+  const names = [...state.named.keys()].filter((name) => !isPrivateKey(name));
   return [
     kind,
     state.className,
-    Object.fromEntries(names.map((name) => [name, inside(state.named.get(name))])),
+    Object.fromEntries(
+      sorted(
+        names.map((name) => [
+          (isSymbolKey(name) ? SYMBOL : '') + plainKey(name),
+          inside(state.named.get(name)),
+        ]),
+      ),
+    ),
   ];
 }

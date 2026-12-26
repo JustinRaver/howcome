@@ -1,10 +1,11 @@
 import type { Node } from '../instrument/scope.js';
-import { SiteKind } from '../instrument/sites.js';
+import { plainKey, SiteKind } from '../instrument/sites.js';
 import {
   AssignmentEffect,
   CallFlag,
   ChangeReason,
   EventKind,
+  momentBefore,
   ObjectKind,
   Tag,
   ThrowWay,
@@ -15,10 +16,11 @@ import {
   type ChangeCause,
   type Fact,
   type Hint,
+  keyText,
   type MissingReason,
   MONTHS,
+  quote,
   say,
-  MOST_OF_NAME,
   shorten,
 } from './facts.js';
 import { Formatter, nearest, oneLine } from './format.js';
@@ -157,9 +159,15 @@ export class Notes {
         return this.itemFact(id, value);
       case EventKind.ItemsEnd:
         return { kind: 'no more items', count: trace.c(id), isLoop: trace.siteKind(id) === SiteKind.ForOf };
-      case EventKind.Await:
-        if (trace.value(id)?.tag !== Tag.Open) return { kind: 'awaited', value };
-        return this.graph.throwFrom(id) ? { kind: 'rejected' } : { kind: 'awaited', value: null };
+      case EventKind.Await: {
+        const result = trace.value(id);
+        if (result?.tag === Tag.Open)
+          return this.graph.throwFrom(id) ? { kind: 'rejected' } : { kind: 'awaited', value: null };
+        const given = trace.a(id);
+        // `await` gives everything that is no promise as it is.
+        const isPlain = given < 0 || this.graph.objects.isSame(trace.value(given), result);
+        return { kind: isPlain ? 'gives' : 'awaited', value };
+      }
       case EventKind.Yield:
         return { kind: trace.b(id) ? 'sent' : 'yields', value };
       case EventKind.Delete:
@@ -179,7 +187,7 @@ export class Notes {
         };
       case EventKind.Splice:
       case EventKind.Refill:
-        return { kind: 'array', value: this.arrayAfter(id) };
+        return this.contentsFact(id);
       case EventKind.Print:
         return { kind: 'prints', value };
       default:
@@ -187,9 +195,13 @@ export class Notes {
     }
   }
 
-  private arrayAfter(id: number): string {
-    const object = this.graph.trace.list(this.graph.trace.c(id), 0);
-    return this.format.value({ tag: Tag.Object, payload: object }, id);
+  private contentsFact(id: number): Fact {
+    const { objects, trace } = this.graph;
+    const object = trace.list(trace.c(id), 0);
+    const kind = objects.kindOf(object);
+    if (kind === ObjectKind.Map || kind === ObjectKind.Set)
+      return { kind: 'cleared', type: kind === ObjectKind.Map ? 'Map' : 'Set' };
+    return { kind: 'array', value: this.format.value({ tag: Tag.Object, payload: object }, id) };
   }
 
   private staticFact(id: number): Fact {
@@ -249,8 +261,9 @@ export class Notes {
     const { trace } = this.graph;
     const operator = trace.extra(id).t ?? '';
     const hasThrown = trace.value(id)?.tag === Tag.Open;
-    const converted = this.isConversion(trace.a(id)) ? trace.a(id) : 0;
-    const a = this.format.origin(converted ? trace.a(converted) : trace.a(id), id, 32);
+    // `x++` goes on from the number that it has made of x, but tells the change from the value itself.
+    const isAfterConversion = trace.siteKind(id) === SiteKind.Update && this.isConversion(trace.a(id));
+    const a = this.format.origin(isAfterConversion ? trace.a(trace.a(id)) : trace.a(id), id, 32);
     switch (trace.siteKind(id)) {
       case SiteKind.Update:
         if (hasThrown) return { kind: 'unary', operator, a, value, hasThrown };
@@ -385,8 +398,8 @@ export class Notes {
           : null;
     const key = this.keyOf(id);
     const isComputed = target?.type === 'MemberExpression' && target.computed;
-    const name = target ? this.textOf(id, target, 40) : key;
-    return `${name}${isComputed ? ` (key ${shorten(JSON.stringify(key), MOST_OF_NAME)})` : ''}`;
+    const name = target ? this.textOf(id, target, 40) : plainKey(key);
+    return `${name}${isComputed ? ` (key ${keyText(key)})` : ''}`;
   }
 
   private paramFact(id: number, value: string): Fact {
@@ -482,13 +495,13 @@ export class Notes {
     const { trace } = this.graph;
     const origin = trace.a(id);
     if (origin < 0 && trace.siteKind(origin) === SiteKind.Global) return this.code(origin, 30);
-    const text = this.format.origin(origin, id - 1, 40);
+    const text = this.format.origin(origin, momentBefore(id), 40);
     return /^(?:function|class) ([\w$.#]+)$/.exec(text)?.[1] ?? '';
   }
 
   /** The call with the values of its arguments, like `shipping("eu", 1.3)`. */
   callText(id: number, most = 60): string {
-    const parts = this.graph.arguments(id).map((origin) => this.format.origin(origin, id - 1, 28));
+    const parts = this.graph.arguments(id).map((origin) => this.format.origin(origin, momentBefore(id), 28));
     const callee = this.graph.isCallback(id)
       ? this.functionName(id) || 'the function'
       : shorten(this.shownCallee(id), 36);
@@ -531,7 +544,7 @@ export class Notes {
     const takesTwo = /(reduce(Right)?|sort|toSorted)$/.test(this.calleeOf(id));
     const given = this.graph.arguments(id).slice(0, takesTwo ? 2 : 1);
     if (given.every((origin) => origin === 0)) return [];
-    return given.map((origin) => this.format.origin(origin, id - 1, 28));
+    return given.map((origin) => this.format.origin(origin, momentBefore(id), 28));
   }
 
   private callFact(id: number, value: string): Fact {
@@ -658,7 +671,7 @@ export class Notes {
     if (!/^(sort|toSorted)$/.test(method) || this.graph.arguments(id).length > 0 || !this.isArray(id))
       return null;
     const receiver = this.graph.objectId(this.graph.receiver(id));
-    const { className } = this.graph.objects.stateAt(receiver, id - 1);
+    const { className } = this.graph.objects.stateAt(receiver, momentBefore(id));
     return className === 'Array' ? { about: 'text order', method } : null;
   }
 
@@ -691,7 +704,7 @@ export class Notes {
     const receiver = this.graph.objectId(this.graph.receiver(id));
     if (!receiver || objects.kindOf(receiver) !== ObjectKind.Date) return null;
     this.timeZone ??= { name: timeZoneOf(trace.header) };
-    const time = objects.stateAt(receiver, id - 1).named.get('time')?.value;
+    const time = objects.stateAt(receiver, momentBefore(id)).named.get('time')?.value;
     if (this.timeZone.name === null || time?.tag !== Tag.Number || Number.isNaN(time.payload)) return null;
     const local = localTime(time.payload, this.timeZone.name);
     return local === null ? null : { about: 'local time', local };
@@ -703,7 +716,7 @@ export class Notes {
     const { trace, objects } = this.graph;
     const object = this.graph.objectId(this.graph.receiver(id));
     if (!object || objects.kindOf(object) !== ObjectKind.RegExp) return null;
-    const { named } = objects.stateAt(object, id - 1);
+    const { named } = objects.stateAt(object, momentBefore(id));
     const start = named.get('lastIndex');
     const source = named.get('source')?.value;
     if (start?.value?.tag !== Tag.Number || start.value.payload === 0) return null;
@@ -726,7 +739,7 @@ export class Notes {
       const kind = this.graph.objects.stateAt(value.payload, id).kind;
       if (kind !== ObjectKind.Array && kind !== ObjectKind.Date) return full;
     }
-    return `${this.format.value(value, id - 1, 30)}.${method}${full.slice(shorten(this.shownCallee(id), 36).length)}`;
+    return `${this.format.value(value, momentBefore(id), 30)}.${method}${full.slice(shorten(this.shownCallee(id), 36).length)}`;
   }
 
   /** Why a search found what it found: the comparison inside the callback, for each element. */
@@ -815,7 +828,7 @@ export class Notes {
     const call = trace.a(id);
     const what = this.isEntry(id)
       ? `the entry for ${this.format.origin(this.keyOrigin(id), id, 30)}`
-      : `"${shorten(this.keyOf(id), MOST_OF_NAME)}"`;
+      : quote(this.keyOf(id));
     const reason = trace.list(trace.c(id), 3);
     const hasCall = call > 0 && trace.has(call);
     const text = hasCall ? this.code(call, 40) : '';

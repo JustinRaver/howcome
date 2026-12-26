@@ -1,3 +1,5 @@
+import { isPrivateKey, isSymbolKey, plainKey } from '../instrument/sites.js';
+
 /**
  * What an answer states, as data. `Notes` finds the facts in the trace, `say` puts them into words, and
  * `bench/truth` compares them with what the program does without howcome. Values are texts in the form of the answer.
@@ -78,11 +80,14 @@ export type Fact =
   | { kind: 'used up'; place: string }
   | { kind: 'shadowed'; name: string; place: string }
   /** The last change, by a call that was still running or waiting when the value was used. */
-  | { kind: 'later'; name: string; value: string; place: string }
+  /** `isOutside`: code that is not recorded has made the change, and got the object at that place. */
+  | { kind: 'later'; name: string; value: string; place: string; isOutside: boolean }
   | { kind: 'changed'; what: string; value: string; reason: ChangeCause; call: string }
   | { kind: 'caught'; value: string }
   | { kind: 'case'; a: string; b: string; value: string }
   | { kind: 'array'; value: string }
+  /** `clear()` of a Map or a Set. */
+  | { kind: 'cleared'; type: string }
   | { kind: 'prints'; value: string }
   | { kind: 'started here'; text: string }
   | { kind: 'started by'; name: string; args: string[] }
@@ -174,11 +179,25 @@ const CONSTANT_ROLES: Record<BindingRole, string> = {
 
 export const shorten = (text: string, most: number): string =>
   text.length > most ? `${text.slice(0, Math.max(1, most - 1))}…` : text;
+/** `Symbol(name)`, also when that is too long. */
+export function symbolText(key: string, most: number): string {
+  const text = plainKey(key);
+  return text.length > most ? `${shorten(text.slice(0, -1), most - 1)})` : text;
+}
 /** Keys can be whole texts, such as the JSON that a cache uses. */
 export const MOST_OF_NAME = 60;
 /** So much of what two names have in common is shown in front of the place where they part. */
 const SHOWN_BEFORE = 20;
-const quote = (name: string): string => `"${shorten(name, MOST_OF_NAME)}"`;
+/** A key as code writes it. Private names and symbols are no texts, so they stand without quotes. */
+export const keyText = (key: string): string =>
+  isSymbolKey(key)
+    ? symbolText(key, MOST_OF_NAME)
+    : shorten(isPrivateKey(key) ? plainKey(key) : JSON.stringify(key), MOST_OF_NAME);
+/** A key as an object literal has it. */
+export const keyName = (key: string): string =>
+  /^[\w$]+$/.test(key) ? shorten(key, MOST_OF_NAME) : keyText(key);
+export const quote = (name: string): string =>
+  isSymbolKey(name) || isPrivateKey(name) ? keyText(name) : `"${shorten(name, MOST_OF_NAME)}"`;
 
 /** Two names that differ. When they are long, only the parts around the first difference. */
 function quotedApart(a: string, b: string): [string, string] {
@@ -193,17 +212,13 @@ function quotedApart(a: string, b: string): [string, string] {
 const isPosition = (key: string): boolean => /^\d+$/.test(key);
 /** A variable or a property in the middle of a sentence. */
 const named = (key: string): string =>
-  isPosition(key)
-    ? `element ${key}`
-    : /^#?[\p{ID_Start}$_][\p{ID_Continue}$]*$/u.test(key)
-      ? key
-      : quote(key);
+  isPosition(key) ? `element ${key}` : /^[\p{ID_Start}$_][\p{ID_Continue}$]*$/u.test(key) ? key : quote(key);
 const counted = (count: number, name: string): string => `${count} ${name}${count === 1 ? '' : 's'}`;
 /** As many names as there is place for; an object can have very many. */
 function quoted(names: string[]): string {
   let text = '';
   for (let i = 0; i < names.length && text.length <= MOST_OF_NAME; i++)
-    text += `${i > 0 ? ', ' : ''}"${names[i]!}"`;
+    text += `${i > 0 ? ', ' : ''}${quote(names[i]!)}`;
   return shorten(text, MOST_OF_NAME);
 }
 const nullHint = (isNullKept: boolean): string => (isNullKept ? ', and null does not use the default' : '');
@@ -350,7 +365,7 @@ export function say(fact: Fact): string {
     case 'shadowed':
       return `${fact.place} sets another variable that is also called ${fact.name}`;
     case 'later':
-      return `later: ${fact.name} becomes ${fact.value} in ${fact.place}`;
+      return `later: ${fact.name} becomes ${fact.value} ${fact.isOutside ? 'through the call ' : ''}in ${fact.place}`;
     case 'changed':
       return sayChange(fact);
     case 'caught':
@@ -359,6 +374,8 @@ export function say(fact: Fact): string {
       return `${fact.a} === ${fact.b} is ${fact.value}`;
     case 'array':
       return `the array becomes ${fact.value}`;
+    case 'cleared':
+      return `the ${fact.type} becomes empty`;
     case 'prints':
       return `prints ${fact.value}`;
     case 'started here':

@@ -1,4 +1,4 @@
-import { EventKind, ObjectKind, Tag } from '../trace/kinds.js';
+import { EventKind, momentBefore, momentBeforeChange, ObjectKind, Tag } from '../trace/kinds.js';
 import type { EncodedValue, Trace } from '../trace/read.js';
 import type { Elements } from './elements.js';
 import { Groups } from './groups.js';
@@ -138,9 +138,9 @@ export class Objects {
   slotBefore(id: number): Slot | undefined {
     const { trace } = this;
     const at = trace.c(id);
-    const [object, key, moment] = [trace.list(at, 0), trace.list(at, 1), id - 1];
+    const [object, key, moment] = [trace.list(at, 0), trace.list(at, 1), momentBefore(id)];
     if (trace.kind(id) === EventKind.EntryWrite)
-      return this.timelineOf(object).entryAt(trace.value(trace.list(at, 2)), moment);
+      return this.timelineOf(object).entryAt(trace.value(trace.list(at, 2)), key, moment);
     if (key < 0 && this.kindOf(object) === ObjectKind.Array)
       return this.stateAt(object, moment).elements.at(-key - 1) ?? undefined;
     return this.propertyAt(object, this.keyText(key), moment);
@@ -181,7 +181,7 @@ export class Objects {
       if (given) {
         if (isTruthy(given.value, trace)) hidden.delete(name);
         else hidden.add(name);
-      } else if (!this.propertyAt(objectId, name, change - 1)) hidden.add(name);
+      } else if (!this.propertyAt(objectId, name, momentBeforeChange(change))) hidden.add(name);
     }
     return hidden;
   }

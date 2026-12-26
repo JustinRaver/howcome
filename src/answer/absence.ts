@@ -1,4 +1,4 @@
-import { EventKind, ObjectKind, Tag } from '../trace/kinds.js';
+import { EventKind, momentBeforeChange, ObjectKind, Tag } from '../trace/kinds.js';
 import type { EncodedValue } from '../trace/read.js';
 import type { Fingerprints } from './fingerprints.js';
 import { type Edge, type Graph, lastBefore } from './graph.js';
@@ -120,9 +120,10 @@ class Search {
     let looked = 0;
     const isTaken = (change: number, start: number, end: number): boolean => {
       if (++looked > MOST_CANDIDATES) return false;
-      const { elements } = objects.stateAt(object, change - 1);
+      const moment = momentBeforeChange(change);
+      const { elements } = objects.stateAt(object, moment);
       const gone = elements.slice(start, Math.min(end, start + MOST_CANDIDATES));
-      if (!gone.some((place) => this.isWanted(place?.value, change - 1, isConverted))) return false;
+      if (!gone.some((place) => this.isWanted(place?.value, moment, isConverted))) return false;
       this.certain.push(because(change, 'run'));
       return true;
     };
@@ -131,7 +132,7 @@ class Search {
       const kind = trace.kind(change);
       if (kind === EventKind.Refill) {
         after = -1;
-        before = objects.stateAt(object, change - 1).elements.length;
+        before = objects.stateAt(object, momentBeforeChange(change)).elements.length;
       } else if (kind === EventKind.Splice) {
         const { start, removed, added } = this.lineage.spliceAt(change);
         if (
@@ -144,7 +145,7 @@ class Search {
         if (after >= start) after = after < start + added ? start - 1 : after - added + removed;
         if (before >= start) before = before < start + added ? start + removed : before - added + removed;
       } else if (kind === EventKind.Write && objects.keyOfWrite(change) === 'length') {
-        const { length } = objects.stateAt(object, change - 1).elements;
+        const { length } = objects.stateAt(object, momentBeforeChange(change)).elements;
         const end = trace.value(change)!.payload;
         if (before < end || length <= end) continue;
         if (isTaken(change, end, length)) return null;

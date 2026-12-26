@@ -39,7 +39,7 @@ export function reference(
     g.site(SiteKind.MemberWrite, writeNode, extra === undefined ? undefined : { t: extra });
   if (node.object.type === 'Super') {
     const key = g.fn.temporary();
-    const setup = `${key}=${node.computed ? g.registered(expression(g, node.property as Node)) : quote(propertyName(node))}`;
+    const setup = `${key}=${node.computed ? g.registered(expression(g, node.property as Node)) : quote(propertyName(g, node))}`;
     const s = g.site(SiteKind.Member, node);
     return {
       setup,
@@ -60,15 +60,16 @@ export function reference(
   let setup = `${value}=${object.c},${origin}=${object.o}`;
   const target: Code = { c: value, o: origin };
   if (node.property.type === 'PrivateIdentifier') {
-    const name = node.property.name;
+    const key = g.privateKey(node.property);
+    const { name } = node.property;
     return {
       setup,
       read: () => read(g, node, target),
       write: (code) => {
-        const s = writeSite(`#${name}`);
+        const s = writeSite(key);
         const store = `${value}.#${name}${writePlace}=${code.c}`;
         return {
-          c: `${h}.privateWrite(${s},${g.decision},${value},${origin},"#${name}",${store},${code.o})`,
+          c: `${h}.privateWrite(${s},${g.decision},${value},${origin},${quote(key)},${store},${code.o})`,
           o,
         };
       },
@@ -77,7 +78,7 @@ export function reference(
   const suffix = g.strict ? '' : 'Sloppy';
   const readPosition = lastPositionOfTarget(g, node) ?? writeNode.start;
   if (!node.computed) {
-    const name = propertyName(node);
+    const name = propertyName(g, node);
     return {
       setup,
       read: () => read(g, node, target, false, readPosition),
@@ -175,9 +176,13 @@ export function assignment(g: Generator, node: acorn.AssignmentExpression, used:
       return { c: `(${g.at(left)}${target.setup},${target.write(expression(g, node.right)).c})`, o };
     }
     const method = (member.computed ? 'put' : 'set') + (g.strict ? '' : 'Sloppy');
-    const s = g.site(SiteKind.MemberWrite, node, member.computed ? undefined : { t: propertyName(member) });
+    const s = g.site(
+      SiteKind.MemberWrite,
+      node,
+      member.computed ? undefined : { t: propertyName(g, member) },
+    );
     const object = g.operands(expression(g, member.object));
-    const key = member.computed ? keyCode(g, member) : quote(propertyName(member));
+    const key = member.computed ? keyCode(g, member) : quote(propertyName(g, member));
     const value = expression(g, node.right);
     const place = g.mapToOperator(left, '=');
     return { c: `${place}${h}.${method}(${s},${g.decision},${object},${key},${g.operands(value)})`, o };

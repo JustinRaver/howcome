@@ -98,6 +98,11 @@ export class Graph {
     const count = this.trace.list(at, 2);
     return Array.from({ length: count }, (_, i) => this.trace.list(at, 3 + i));
   }
+  /** Whether a call got an object from the program. */
+  takes(call: number, object: number): boolean {
+    if (!this.trace.has(call)) return false;
+    return [this.receiver(call), ...this.arguments(call)].some((origin) => this.objectId(origin) === object);
+  }
 
   /**
    * Name of the builtin that was called: `Array.from`, or `filter` for a method of an array, a Set or a Map. Null for

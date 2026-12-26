@@ -5,7 +5,7 @@ import { type Edge, type Graph, lastBefore } from './graph.js';
 import { Kept, type Skipped } from './kept.js';
 import { addAll } from './lists.js';
 import { Readers } from './readers.js';
-import type { Arms, Member, SourceFile } from './source.js';
+import type { Arms, Change, Member, Moment, SourceFile } from './source.js';
 import { ENTERS, LOOPS } from './variables.js';
 
 interface BranchSite {
@@ -25,8 +25,17 @@ interface BranchIndex {
   byHolder: Map<Binding | string, BranchSite[]>;
 }
 
-/** Whether skipped code would have changed what is asked for; `maybe` when that is not certain. */
-type Verdict = 'yes' | 'maybe' | 'no';
+/**
+ * Whether skipped code would have changed what is asked for; `maybe` when that is not certain. `late`: only after a
+ * wait, so it depends on the code that uses the value.
+ */
+type Verdict = 'yes' | 'late' | 'maybe' | 'no';
+const VERDICTS: Verdict[] = ['yes', 'late', 'maybe', 'no'];
+const stronger = (a: Verdict, b: Verdict): Verdict => (VERDICTS.indexOf(a) < VERDICTS.indexOf(b) ? a : b);
+const BY_MOMENT: Record<Moment, Verdict> = { 'at once': 'yes', 'after a wait': 'late', sometime: 'maybe' };
+const verdictOf = (changes: Change[]): Verdict =>
+  changes.reduce<Verdict>((all, { comes }) => stronger(all, BY_MOMENT[comes]), 'no');
+
 /** The verdict for one run of the decision that skipped the code. */
 type Judge = (at: number) => Verdict;
 /** Judges a part of the skipped code. */
@@ -155,7 +164,10 @@ export class Omissions {
     if (use === 0) return [];
     const sites = this.branchIndex().byBinding.get(binding);
     const from = definition > 0 ? definition : this.startOfVariable(source, binding, use);
-    const changesIt: Changes = (part, by) => (by.source.changes(part).bindings.has(binding) ? 'yes' : 'no');
+    const changesIt: Changes = (part, by) => {
+      const { bindings, sets } = by.source.changes(part);
+      return bindings.has(binding) ? verdictOf(sets.filter((set) => set.binding === binding)) : 'no';
+    };
     const found = this.skipped(sites, from, use, changesIt, binding.name);
     if (found.length === 0) return found;
     // The same variable of another call or of another round is not this one.
@@ -200,7 +212,10 @@ export class Omissions {
           const holder = this.graph.variables.valueBefore(events[i]!, member.object.node, source);
           if (holder && (holder.tag !== Tag.Object || holder.payload !== object)) continue;
           const edge: Omission = { to: events[i]!, kind: 'omission', mode: 'run' };
-          if (holder && isSure) edge.skips = key;
+          const isInTime =
+            member.comes === 'at once' ||
+            (member.comes === 'after a wait' && this.isWaitedFor(events[i]!, use));
+          if (holder && isSure && isInTime) edge.skips = key;
           found.push(edge);
         }
       }
@@ -267,7 +282,7 @@ export class Omissions {
     // Only these have the methods that the source shows; other classes can call anything `push` or `sort`.
     const isSure = key !== null || COLLECTIONS.has(this.graph.objects.kindOf(object));
     let verdict: Verdict = 'no';
-    const open: Node[] = [];
+    const open: { node: Node; comes: Moment }[] = [];
     for (const member of source.changes(part).members) {
       if (member.key !== key) continue;
       const { node } = member.object;
@@ -275,18 +290,19 @@ export class Omissions {
       if (known && !known.has(object)) continue;
       const isOther = key === null && source.holder(node) !== holder;
       // The skipped code can change another object than the one that the variable holds at the decision.
-      if (isOther || this.kept.finds(member.object, member, skipped) !== 'the same') verdict = 'maybe';
-      else if (isSure && known?.isOnly && isOnlyOne(node, source)) return 'yes';
-      else open.push(node);
+      if (isOther || this.kept.finds(member.object, member, skipped) !== 'the same')
+        verdict = stronger(verdict, 'maybe');
+      else if (isSure && known?.isOnly && isOnlyOne(node, source))
+        verdict = stronger(verdict, BY_MOMENT[member.comes]);
+      else open.push({ node, comes: member.comes });
     }
-    if (open.length === 0) return verdict;
+    if (open.length === 0 || verdict === 'yes') return verdict;
     return (at) => {
-      let one = verdict;
-      for (const node of open) {
+      let one: Verdict = verdict;
+      for (const { node, comes } of open) {
         const value = this.graph.variables.valueBefore(at, node, source);
         const isIt = value?.tag === Tag.Object && value.payload === object;
-        if (isIt && isSure) return 'yes';
-        if (isIt || !value) one = 'maybe';
+        if (isIt || !value) one = stronger(one, isIt && isSure ? BY_MOMENT[comes] : 'maybe');
       }
       return one;
     };
@@ -305,11 +321,12 @@ export class Omissions {
         isOnly: objects.events.length === 1 || objects.events[1]! >= moment,
       };
     }
-    if (node.type !== 'MemberExpression' || node.computed || node.property.type !== 'Identifier') return null;
+    const key = node.type === 'MemberExpression' ? source.keyOf(node) : null;
+    if (key === null || node.type !== 'MemberExpression') return null;
     let known = this.members.get(node);
     if (known?.moment !== moment) {
       const holders = this.holdersIn(node.object, source, moment);
-      known = { moment, objects: holders && this.membersOf(holders, node.property.name, moment) };
+      known = { moment, objects: holders && this.membersOf(holders, key, moment) };
       this.members.set(node, known);
     }
     const found = known.objects;
@@ -325,9 +342,10 @@ export class Omissions {
       const count = lastBefore(objects.events, moment) + 1;
       return count > 0 ? objects.events.slice(0, count).map((id) => this.graph.objectId(id)) : null;
     }
-    if (node.type !== 'MemberExpression' || node.computed || node.property.type !== 'Identifier') return null;
+    const key = node.type === 'MemberExpression' ? source.keyOf(node) : null;
+    if (key === null || node.type !== 'MemberExpression') return null;
     const holders = this.holdersIn(node.object, source, moment);
-    return holders && this.membersOf(holders, node.property.name, moment);
+    return holders && this.membersOf(holders, key, moment);
   }
 
   /** What a property of some objects held; null when that was no object everywhere. */
@@ -496,19 +514,25 @@ export class Omissions {
         const last = lastBefore(events, to);
         if (last < 0 || events[last]! <= from) return;
         const skipped = this.skippedBy(site, parts);
+        const firstWait = parts.findIndex((part) => skipped.source.changes(part).waits);
         const judges = parts
-          .map((part) => ({ judge: changesIt(part, skipped), isSure: !arms.unsure?.has(part) }))
+          .map((part, i) => ({
+            judge: changesIt(part, skipped),
+            isSure: !arms.unsure?.has(part),
+            isLate: firstWait >= 0 && i > firstWait,
+          }))
           .filter(({ judge }) => judge !== 'no');
         if (judges.length === 0) return;
         let count = 0;
         for (let i = last; i >= 0 && i > last - MOST_JUDGED && events[i]! > from; i--) {
           const at = events[i]!;
-          const verdicts = judges.map(({ judge, isSure }) => {
+          const verdicts = judges.map(({ judge, isSure, isLate }): Verdict => {
             const one = typeof judge === 'string' ? judge : judge(at);
-            return one === 'yes' && !isSure ? 'maybe' : one;
+            const isInTime = one === 'late' || (one === 'yes' && isLate) ? this.isWaitedFor(at, to) : true;
+            return one === 'no' || (one !== 'maybe' && isSure && isInTime) ? one : 'maybe';
           });
           const edge: Omission = { to: at, kind: 'omission', mode: 'run' };
-          if (verdicts.includes('yes')) edge.skips = name;
+          if (verdicts.includes('yes') || verdicts.includes('late')) edge.skips = name;
           else if (!verdicts.includes('maybe')) continue;
           found.push(edge);
           if (++count >= MOST_OMISSIONS) break;
@@ -518,6 +542,34 @@ export class Omissions {
       add(taken, arms.no);
     }
     return found;
+  }
+
+  private around: { use: number; calls: Set<number> } | null = null;
+  /** The calls that were running at an event, from the innermost one on. */
+  private callsAround(use: number): Set<number> {
+    if (this.around?.use === use) return this.around.calls;
+    const calls = new Set<number>();
+    for (let call = this.graph.callAround(use); !calls.has(call); call = this.callOutside(call))
+      calls.add(call);
+    this.around = { use, calls };
+    return calls;
+  }
+
+  private callOutside(call: number): number {
+    const { trace } = this.graph;
+    return trace.has(call) ? this.graph.callAround(trace.decision(call)) : call;
+  }
+
+  /** Whether the code around `use` goes on only after the end of the calls that a decision was made in. */
+  private isWaitedFor(decision: number, use: number): boolean {
+    const { trace } = this.graph;
+    const around = this.callsAround(use);
+    for (let call = this.graph.callAround(decision); !around.has(call); call = this.callOutside(call)) {
+      const file = trace.has(call) ? trace.fileOfSite(trace.siteId(call)) : undefined;
+      const node = file && this.graph.node(call);
+      if (!node || !this.graph.source(file).waitsFor(node)) return false;
+    }
+    return true;
   }
 
   private readonly outcomesOf = new Map<number, Outcomes>();

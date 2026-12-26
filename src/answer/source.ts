@@ -9,7 +9,7 @@ import {
   type Node,
   patternNames,
 } from '../instrument/scope.js';
-import { SiteKind } from '../instrument/sites.js';
+import { privateKey, SiteKind } from '../instrument/sites.js';
 import type { TraceFile } from '../trace/format.js';
 import { addAll } from './lists.js';
 
@@ -32,12 +32,18 @@ export interface Changes {
   contents: Set<Binding | string>;
   members: Member[];
   throws: boolean;
+  /** The code waits for something before its end. */
+  waits: boolean;
 }
+
+/** `sometime`: after a wait in an async function, and the code that has called it goes on before. */
+export type Moment = 'at once' | 'after a wait' | 'sometime';
 
 /** Where some code changes something. */
 export interface Change {
   /** The assignment, the loop or the call that makes the change. */
   at: Node;
+  comes: Moment;
   /** The calls that lead from the code to the function with the change; none when it is in the code itself. */
   calls: Node[];
 }
@@ -55,6 +61,14 @@ export interface Member extends Change {
   object: Expression;
   /** The name of the property when the code calculates it. */
   computed: Expression | null;
+}
+
+/** The way of the code through its own nodes and those of the functions that it calls. */
+interface Walk {
+  calls: Node[];
+  comes: Moment;
+  /** In an async function whose end nobody waits for. */
+  isAlone: boolean;
 }
 
 /** A change of something that a function was given, in the words of this function. */
@@ -89,12 +103,17 @@ const NODE_TYPES: Partial<Record<SiteKind, string[]>> = {
 export class SourceFile {
   readonly program: acorn.Program;
   readonly bindings: Map<Node, Binding | null>;
+  private readonly privateNames: Map<Node, Node>;
+  private readonly usesArguments: Set<Node>;
   private readonly nodes = new Map<string, Node[]>();
   private readonly parents = new Map<Node, Node>();
 
   constructor(readonly file: TraceFile) {
     this.program = parse(file.source, file.goal);
-    this.bindings = analyze(this.program).references;
+    const { privateNames, references, usesArguments } = analyze(this.program);
+    this.bindings = references;
+    this.privateNames = privateNames;
+    this.usesArguments = usesArguments;
     this.index(this.program);
   }
 
@@ -263,10 +282,23 @@ export class SourceFile {
       case 'LogicalExpression':
         return node.operator === '&&' ? { yes: [node.right], no: [] } : { yes: [], no: [node.right] };
       case 'SwitchCase':
-        return { yes: node.consequent, no: [] };
+        return {
+          yes: node.consequent,
+          no: [],
+          unsure: new Set(this.isReachedFromDefault(node) ? node.consequent : []),
+        };
       default:
         return null;
     }
+  }
+
+  /** Whether a `default` in front of a case goes on into it, so that its code runs although it does not fit. */
+  private isReachedFromDefault(node: acorn.SwitchCase): boolean {
+    const all = this.parents.get(node);
+    if (all?.type !== 'SwitchStatement') return false;
+    const before = all.cases.slice(0, all.cases.indexOf(node));
+    const start = before.findLastIndex(({ consequent }) => consequent.some(alwaysJumps)) + 1;
+    return before.slice(start).some(({ test }) => !test);
   }
 
   /** The statements after `node` that do not run when `arm`, a part of it, jumps over them. */
@@ -323,23 +355,35 @@ export class SourceFile {
         contents: new Set(),
         members: [],
         throws: false,
+        waits: false,
         followed: new Map(),
       };
       this.changesOf.set(node, changes);
+      const walk: Walk = { calls: [], comes: 'at once', isAlone: false };
       const loop = this.parents.get(node);
       const isHead =
         (loop?.type === 'ForOfStatement' || loop?.type === 'ForInStatement') && loop.left === node;
-      if (isHead) this.addTarget(setIn(loop)!, changes, loop, []);
-      this.collectChanges(node, changes, []);
+      if (isHead) this.addTarget(setIn(loop)!, changes, loop, walk);
+      this.collectChanges(node, changes, walk);
+      changes.waits = walk.comes !== 'at once';
     }
     return changes;
   }
 
-  /** The variable or the name of the property that an expression reads. */
+  /** The key of the property that a node names; null when the code calculates it. */
+  keyOf(
+    node: acorn.MemberExpression | acorn.PropertyDefinition | acorn.Property | acorn.AssignmentProperty,
+  ): string | null {
+    const key = node.type === 'MemberExpression' ? node.property : node.key;
+    if (key.type === 'PrivateIdentifier')
+      return privateKey(key.name, this.file.siteBase, this.privateNames.get(key)?.start ?? 0);
+    return !node.computed && key.type === 'Identifier' ? key.name : null;
+  }
+
+  /** The variable or the key of the property that an expression reads. */
   holder(node: Node): Binding | string | null {
     if (node.type === 'Identifier') return this.bindings.get(node) ?? null;
-    if (node.type !== 'MemberExpression' || node.computed) return null;
-    return node.property.type === 'Identifier' ? node.property.name : null;
+    return node.type === 'MemberExpression' ? this.keyOf(node) : null;
   }
 
   /** The variable or property that an object literal or the result of a call is stored in. */
@@ -347,9 +391,7 @@ export class SourceFile {
     const parent = this.parents.get(node);
     if (parent?.type === 'VariableDeclarator') return this.holder(parent.id);
     if (parent?.type === 'AssignmentExpression') return this.holder(parent.left);
-    if (parent?.type === 'Property' && !parent.computed && parent.key.type === 'Identifier')
-      return parent.key.name;
-    return null;
+    return parent?.type === 'Property' || parent?.type === 'PropertyDefinition' ? this.keyOf(parent) : null;
   }
 
   private readonly readAt = new Map<number, Set<Binding>>();
@@ -403,19 +445,14 @@ export class SourceFile {
   }
 
   /** `pattern`: what gets another value at a node. */
-  private addTarget(pattern: Node, into: Changes, at: Node, calls: Node[]): void {
+  private addTarget(pattern: Node, into: Changes, at: Node, { calls, comes }: Walk): void {
     if (pattern.type === 'MemberExpression') {
-      const { computed, object, property } = pattern;
-      const key =
-        !computed && property.type === 'Identifier'
-          ? property.name
-          : property.type === 'PrivateIdentifier'
-            ? `#${property.name}`
-            : null;
+      const { object, property } = pattern;
+      const key = this.keyOf(pattern);
       if (key !== null) into.properties.add(key);
       const one = { node: object, calls };
       this.addMember(
-        { key, object: one, computed: key === null ? named(property, calls) : null, at, calls },
+        { key, object: one, computed: key === null ? named(property, calls) : null, at, calls, comes },
         into,
       );
       return;
@@ -424,23 +461,32 @@ export class SourceFile {
       const binding = this.bindings.get(name);
       if (!binding) continue;
       into.bindings.add(binding);
-      into.sets.push({ binding, at, calls });
+      into.sets.push({ binding, at, calls, comes });
     }
   }
 
-  private collectChanges(node: Node, into: Changes, calls: Node[]): void {
+  private collectChanges(node: Node, into: Changes, walk: Walk): void {
     if (isFunction(node)) return;
+    const isWait = /^(Await|Yield)Expression$/.test(node.type);
+    const wait = (): void => void (walk.comes = walk.isAlone ? 'sometime' : 'after a wait');
+    if (node.type === 'ForOfStatement' && node.await) wait();
+    // What is inside of an assignment or a call comes before it.
+    for (const child of children(node)) this.collectChanges(child, into, walk);
+    if (isWait) wait();
+    const { calls, comes } = walk;
     const set = setIn(node);
-    if (set) this.addTarget(set, into, node, calls);
+    if (set) this.addTarget(set, into, node, walk);
     else if (node.type === 'UnaryExpression' && node.operator === 'delete')
-      this.addTarget(node.argument, into, node, calls);
+      this.addTarget(node.argument, into, node, walk);
     else if (node.type === 'CallExpression' && node.callee.type === 'MemberExpression') {
       const { object, property } = node.callee;
       if (property.type === 'Identifier' && MUTATORS.has(property.name))
-        this.addMember({ key: null, object: { node: object, calls }, computed: null, at: node, calls }, into);
-    } else if (node.type === 'CallExpression') this.followCall(node, into, calls);
-    else if (node.type === 'ThrowStatement') into.throws = true;
-    for (const child of children(node)) this.collectChanges(child, into, calls);
+        this.addMember(
+          { key: null, object: { node: object, calls }, computed: null, at: node, calls, comes },
+          into,
+        );
+    } else if (node.type === 'CallExpression') this.followCall(node, into, walk);
+    else if (node.type === 'ThrowStatement' && !walk.isAlone) into.throws = true;
   }
 
   /** The function of this file whose code a call runs, when its name never stands for another one. */
@@ -449,17 +495,52 @@ export class SourceFile {
     const binding = this.bindings.get(call.callee);
     if (!binding || binding.assigned || binding.isUntracked || binding.declarations !== 1) return null;
     const called = binding.value;
-    // The call of a generator only makes an iterator.
-    return called && isFunction(called) && !called.generator ? called : null;
+    // The call of a generator only makes an iterator, and `arguments[0] = x` gives a parameter another value.
+    const isPlain = called && isFunction(called) && !called.generator && !this.usesArguments.has(called);
+    return isPlain ? called : null;
   }
 
-  private followCall(call: Node, into: Changes, calls: Node[]): void {
+  /** Whether the code around a call goes on only when a promise that the call gives is settled, or hands it on. */
+  waitsFor(call: Node): boolean {
+    for (let at = call; ;) {
+      const parent = this.parents.get(at);
+      switch (parent?.type) {
+        case 'AwaitExpression':
+        case 'ReturnStatement':
+          return true;
+        case 'ArrowFunctionExpression':
+          return parent.body === at;
+        case 'ArrayExpression':
+        case 'ConditionalExpression':
+        case 'LogicalExpression':
+          break;
+        case 'MemberExpression':
+          // `call().catch(…)` is settled later than the promise of the call.
+          if (parent.object !== at || !SETTLES.test(this.keyOf(parent) ?? '')) return false;
+          break;
+        case 'CallExpression': {
+          const { callee } = parent;
+          const isAll =
+            callee.type === 'MemberExpression' && /^all(Settled)?$/.test(this.keyOf(callee) ?? '');
+          if (callee !== at && !isAll) return false;
+          break;
+        }
+        default:
+          return false;
+      }
+      at = parent;
+    }
+  }
+
+  private followCall(call: Node, into: Changes, walk: Walk): void {
+    const { calls } = walk;
     const called = this.calledBy(call);
     if (!called) return;
+    const isAlone = walk.isAlone || (!!called.async && !this.waitsFor(call));
     const known = into.followed.get(called);
     if (!known) {
       into.followed.set(called, []);
-      this.collectChanges(called.body, into, [...calls, call]);
+      this.collectChanges(called.body, into, { calls: [...calls, call], comes: walk.comes, isAlone });
     } else if (!calls.some((one) => this.calledBy(one) === called)) {
       // The code of the function is known, but this call can give it something else.
       for (const { member, depth } of [...known]) {
@@ -469,7 +550,9 @@ export class SourceFile {
         const [object, computed] = [member.object, member.computed].map(
           (one) => one && { node: one.node, calls: again(one.calls) },
         );
-        const added = { ...member, object: object!, computed: computed!, calls: again(member.calls) };
+        const isLater = member.comes !== 'at once';
+        const comes = !isLater ? walk.comes : isAlone ? 'sometime' : member.comes;
+        const added = { ...member, object: object!, computed: computed!, calls: again(member.calls), comes };
         this.addMember(added, into, calls.length);
       }
     }
@@ -583,6 +666,8 @@ function hidesCalls(node: Node): boolean {
   return key?.type === 'Identifier' && CONVERTS.test(key.name);
 }
 
+/** The promise of such a call is settled after the one that has the method. */
+const SETTLES = /^(then|catch|finally)$/;
 const JUMP = /^(Return|Throw|Break|Continue)Statement$/;
 
 function* jumpsIn(node: Node): Generator<Node> {

@@ -102,5 +102,16 @@ export class SiteTable {
   }
 }
 
+/** Stands behind a private name or a symbol in a recording, which are other keys than the texts '#a' or 'Symbol(a)'. */
+export const NO_TEXT = '\0';
+/** Two classes can have the same private name for different fields of one object. */
+export const privateKey = (name: string, siteBase: number, start: number): string =>
+  `#${name}${NO_TEXT}${siteBase}.${start}`;
+export const isPrivateKey = (key: string): boolean => key.startsWith('#') && key.includes(NO_TEXT);
+export const isSymbolKey = (key: string): boolean => key.endsWith(NO_TEXT) && !key.startsWith('#');
+/** A key as a person writes it. */
+export const plainKey = (key: string): string =>
+  isPrivateKey(key) ? key.slice(0, key.indexOf(NO_TEXT)) : isSymbolKey(key) ? key.slice(0, -1) : key;
+
 /** Marks the text of an instrumented function, so that the recorder can recognise it later. */
 export const FUNCTION_MARK = '/*howcome#';

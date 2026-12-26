@@ -1,8 +1,19 @@
 import { EventKind } from '../trace/kinds.js';
-import { Calls, Spread } from './calls.js';
+import { Calls, notePassed, Spread } from './calls.js';
 import { isObject, NO_TRIGGER } from './core.js';
 import { notAFunction, notAsyncIterable, notIterable, typeError } from './messages.js';
-import { type Cell, CellState, close, Origins, type Shadow, shadowOf } from './heap.js';
+import {
+  type Cell,
+  cellOf,
+  CellState,
+  close,
+  Origins,
+  promiseCellOf,
+  type Shadow,
+  shadowOf,
+  sourceOf,
+  StepCell,
+} from './heap.js';
 import { types } from 'node:util';
 import { define, isArray, List, listOf, SafeMap } from './safe.js';
 
@@ -112,6 +123,7 @@ export class Iteration extends Calls {
     let next: () => Item | null;
     let close: () => unknown = () => ({});
     let count = 0;
+    this.meet(value);
     if (this.isPlainArray(value)) {
       const shadow = this.heap.shadow(value);
       next = () => {
@@ -290,8 +302,14 @@ export class Iteration extends Calls {
     return values;
   }
 
+  /** Unrecorded code may have changed what is inside since the last look, and the events only have the elements. */
+  private meet(value: unknown): void {
+    if (isObject(value)) this.heap.see(value);
+  }
+
   spread(s: number, d: number, value: unknown, origin: number): Spread {
     if (this.isPlainArray(value)) {
+      this.meet(value);
       const shadow = this.heap.shadow(value);
       const values: unknown[] = new List();
       const origins: number[] = new List();
@@ -338,6 +356,7 @@ export class Iteration extends Calls {
   /** What the engine gets instead of `value`, so that errors do not name the recorder. */
   private openAsync(s: number, d: number, value: unknown, origin: number, text: string): unknown {
     if (value === null || value === undefined) return this.fails(s, d, origin, notAsyncIterable(text, value));
+    this.meet(value);
     const source = value as { [Symbol.asyncIterator]?: unknown; [Symbol.iterator]?: unknown };
     const method = source[Symbol.asyncIterator];
     if (method === undefined || method === null) {
@@ -356,27 +375,33 @@ export class Iteration extends Calls {
     if (Turns.is(source)) {
       const { list, position } = source;
       const element = list[position];
-      const cell = isObject(element) ? shadowOf(element)?.cell : null;
-      if (cell) {
-        cell.settle?.(value);
-        from = this.cellOrigin(cell);
-      } else from = this.elementOrigin(list, this.heap.shadow(list), position, element, s, d);
-      if (!this.fits(from, value)) from = 0;
+      const cell = promiseCellOf(element);
+      from = cell
+        ? this.promiseOrigin(cell, value)
+        : this.elementOrigin(list, this.heap.shadow(list), position, element, s, d);
     } else {
       const opened = Opened.is(source) ? source.source : source;
-      const cell = isObject(opened) ? shadowOf(opened)?.cell : null;
+      notePassed(opened);
+      const cell = cellOf(opened);
       if (cell) from = this.cellOrigin(cell);
-      if (!this.fits(from, value)) from = 0;
     }
+    if (!this.fits(from, value)) from = 0;
     return this.log.write(EventKind.Item, s, d, origin, from, -1, value);
   }
 
   // Generators and promises
 
   cellOrigin(cell: Cell): number {
-    let at = cell;
-    for (let steps = 0; at.link && steps < 1000; steps++) at = at.link;
-    return at.origin;
+    return sourceOf(cell).origin;
+  }
+
+  /** Origin of the result of a promise, which is there now. The program can change that object after the first look. */
+  promiseOrigin(cell: Cell, value: unknown): number {
+    const source = sourceOf(cell);
+    const { settle } = source;
+    source.settle = null;
+    settle?.(value);
+    return source.origin;
   }
 
   yielding(s: number, d: number, value: unknown, origin: number, cell: Cell): unknown {
@@ -408,11 +433,13 @@ export class Iteration extends Calls {
 
   /** From now on the values of a generator are those of another one. False when that is not recorded. */
   private follow(s: number, d: number, value: unknown, origin: number, cell: Cell): boolean {
-    const inner = isObject(value) ? shadowOf(value)?.cell : undefined;
-    cell.link = inner ?? null;
-    if (!inner) cell.origin = this.log.write(EventKind.Yield, s, d, origin, 0, 0, value);
+    const inner = cellOf(value);
+    // The engine itself takes the steps of an iterator that is no generator.
+    notePassed(value);
+    cell.link = inner instanceof StepCell ? null : inner;
+    if (!cell.link) cell.origin = this.log.write(EventKind.Yield, s, d, origin, 0, 0, value);
     this.o = cell.origin;
-    return !!inner;
+    return inner !== null;
   }
 
   private readonly awaits = new SafeMap<number, unknown>();
@@ -436,15 +463,15 @@ export class Iteration extends Calls {
     this.awaits.delete(id);
     this.native = 0;
     this.pending = null;
-    const cell = isObject(promise) ? shadowOf(promise)?.cell : null;
-    cell?.settle?.(value);
+    const cell = promiseCellOf(promise);
+    const origin = cell ? this.promiseOrigin(cell, value) : 0;
     if (cell) close(cell, CellState.Resolved, value);
     this.heap.epoch++;
     if (isObject(value) && !cell && !shadowOf(value)?.description) {
       this.heap.release(value, 0, true);
       this.inherit(id, value);
     }
-    this.log.finish(id, cell ? this.cellOrigin(cell) : 0, value);
+    this.log.finish(id, origin, value);
     this.o = id;
     return value;
   }

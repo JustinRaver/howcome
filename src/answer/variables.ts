@@ -179,10 +179,11 @@ export class Variables {
       return this.graph.trace.value(store || this.firstValue(binding, source)) ?? null;
     }
     if (node.type === 'ThisExpression') return this.thisIn(id, node, source);
-    if (node.type !== 'MemberExpression' || node.computed || node.property.type !== 'Identifier') return null;
+    const key = node.type === 'MemberExpression' ? source.keyOf(node) : null;
+    if (key === null || node.type !== 'MemberExpression') return null;
     const holder = this.valueBefore(id, node.object, source);
     if (holder?.tag !== Tag.Object) return null;
-    return this.graph.objects.propertyAt(holder.payload, node.property.name, id)?.value ?? null;
+    return this.graph.objects.propertyAt(holder.payload, key, id)?.value ?? null;
   }
 
   /** The text of a key just before an event. */

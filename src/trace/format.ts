@@ -4,10 +4,10 @@ import type { Mapping } from '../instrument/layout.js';
 
 export const TRACE_MAGIC = 'HOWCOME2';
 /** Goes up with every change of the format. */
-export const TRACE_VERSION = 5;
+export const TRACE_VERSION = 6;
 
-/** A text, or for a long one the number of the text that it starts with and its length. */
-export type StoredString = string | [start: number, length: number];
+/** A text, or for a long one the number of the text that it starts with, its length and, for a key, its hash. */
+export type StoredString = string | [start: number, length: number, hash?: number];
 
 export interface TraceFile {
   path: string;

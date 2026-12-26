@@ -69,6 +69,14 @@ export const EventKind = {
 } as const;
 export type EventKind = (typeof EventKind)[keyof typeof EventKind];
 
+/** The moment just before an event. What it uses has been looked at by then. */
+export const momentBefore = (id: number): number => id - 0.5;
+/**
+ * The moment at which an object still was as a change has found it. A builtin has changed the object before the event
+ * is written, so a description from in between already shows the new contents.
+ */
+export const momentBeforeChange = (change: number): number => change - 1;
+
 export const Tag = {
   Undefined: 0,
   Null: 1,

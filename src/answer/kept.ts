@@ -48,8 +48,8 @@ export class Kept {
         return isKept || !this.runsOthers(change, skipped) ? 'the same' : 'unknown';
       }
       case 'MemberExpression': {
-        if (node.computed || node.property.type !== 'Identifier') return 'unknown';
-        const { name } = node.property;
+        const name = source.keyOf(node);
+        if (name === null) return 'unknown';
         const changes = this.before(change, skipped, 'members');
         if (changes.some(({ key }) => key === name)) return 'something else';
         const isUnknown = changes.some(({ computed }) => computed) || this.runsOthers(change, skipped);
@@ -96,7 +96,7 @@ function isBefore(one: Change, other: Change, code: Node[], source: SourceFile):
   if (a === b) {
     const called = one.calls[0] && other.calls[0] ? source.calledBy(a) : null;
     if (!called) return false;
-    const [inner, end] = [one, other].map(({ at, calls }) => ({ at, calls: calls.slice(1) }));
+    const [inner, end] = [one, other].map((change) => ({ ...change, calls: change.calls.slice(1) }));
     return isBefore(inner!, end!, [called.body], source);
   }
   const [first, second] = [a, b].map((node) => code.findIndex((part) => isInside(node, part)));
@@ -110,6 +110,9 @@ function isBefore(one: Change, other: Change, code: Node[], source: SourceFile):
 
 const isInside = (node: Node, outer: Node | null): boolean =>
   !!outer && node.start >= outer.start && node.end <= outer.end;
+
+/** Whether some code can run code that stands somewhere else. */
+export const canRunOthers = (node: Node, source: SourceFile): boolean => runsBefore([node], null, source);
 
 /** Whether a part of some code that comes before `end` can run other code. */
 function runsBefore(code: Node[], end: Node | null, source: SourceFile): boolean {

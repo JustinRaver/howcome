@@ -3,7 +3,18 @@ import { types } from 'node:util';
 import { CallFlag, EventKind, type ThrowWay } from '../trace/kinds.js';
 import { restoreAssertMessage } from './assertions.js';
 import { type EscapedError, type Frame, isObject, NO_TRIGGER } from './core.js';
-import { type Cell, CellState, close, newCell, Origins, type Shadow, shadowOf, StepCell } from './heap.js';
+import {
+  type Cell,
+  cellOf,
+  CellState,
+  close,
+  newCell,
+  Origins,
+  promiseCellOf,
+  type Shadow,
+  shadowOf,
+  StepCell,
+} from './heap.js';
 import { joined, List, listOf, SafeMap, valueIn } from './safe.js';
 import { Literals, type SpreadValues } from './literals.js';
 import { Trust, Trusted } from './trust.js';
@@ -659,7 +670,7 @@ export class Calls extends Literals {
   private fulfil(cell: Cell, value: unknown): void {
     close(cell, CellState.Resolved, value);
     cell.origin = this.o;
-    cell.link = isObject(value) ? (shadowOf(value)?.cell ?? null) : null;
+    cell.link = promiseCellOf(value);
   }
 
   thrown(s: number, d: number, value: unknown, origin: number): unknown {
@@ -718,8 +729,8 @@ export const originAt = (origins: readonly number[], position: number): number =
   position < origins.length ? origins[position]! : 0;
 
 /** An iterator that a builtin got may have moved on. */
-function notePassed(value: unknown): void {
-  const cell = isObject(value) ? shadowOf(value)?.cell : null;
+export function notePassed(value: unknown): void {
+  const cell = cellOf(value);
   if (cell instanceof StepCell) cell.passed();
 }
 

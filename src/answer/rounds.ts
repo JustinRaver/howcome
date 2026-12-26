@@ -1,29 +1,52 @@
 import type { Binding, Node } from '../instrument/scope.js';
 import { SiteKind } from '../instrument/sites.js';
-import { EventKind } from '../trace/kinds.js';
+import { EventKind, ObjectKind } from '../trace/kinds.js';
 import type { Graph } from './graph.js';
+import { canRunOthers } from './kept.js';
 import type { Notes } from './notes.js';
+import type { SourceFile } from './source.js';
 
-/** Events of a loop that are looked at. */
-const MOST_SEARCHED = 200_000;
-const LOOPS = new Set<SiteKind | undefined>([SiteKind.Loop, SiteKind.ForOf, SiteKind.ForIn]);
-const STORES = new Set<EventKind>([EventKind.Assign, EventKind.Operation, EventKind.Item]);
+/** `key` is null when it is about the contents. */
+interface ChangedObject {
+  id: number;
+  key: string | null;
+}
 
-/** What a decision looks at. */
-function testOf(node: Node): Node | null | undefined {
+/** What a statement evaluates before it decides for the first time. */
+function headOf(node: Node, source: SourceFile): Node[] {
   switch (node.type) {
     case 'IfStatement':
     case 'WhileStatement':
     case 'DoWhileStatement':
-    case 'ForStatement':
     case 'ConditionalExpression':
-      return node.test;
+      return [node.test];
+    case 'ForStatement':
+      return [node.init, node.test].filter((part) => !!part);
+    case 'ForOfStatement':
+    case 'ForInStatement':
+      return [node.right];
     case 'LogicalExpression':
-      return node.left;
+      return [node.left];
+    case 'SwitchStatement':
+      return [node.discriminant, ...node.cases.map((one) => one.test).filter((test) => !!test)];
+    case 'SwitchCase': {
+      const all = source.parent(node);
+      return all ? headOf(all, source) : [];
+    }
     default:
-      return null;
+      return [];
   }
 }
+
+/** Whether the code of a node itself changes something of this name. */
+function changes(node: Node, name: string, source: SourceFile): boolean {
+  const { bindings, contents, properties } = source.changes(node);
+  const isIt = (one: Binding | string): boolean => (typeof one === 'string' ? one : one.name) === name;
+  return properties.has(name) || [...bindings, ...contents].some(isIt);
+}
+
+const LOOPS = new Set<SiteKind | undefined>([SiteKind.Loop, SiteKind.ForOf, SiteKind.ForIn]);
+const NAMES_KEY = new Set<EventKind>([EventKind.Write, EventKind.Delete, EventKind.Foreign]);
 
 /** Tells whether something was changed just before a decision: by its condition, or by the rounds of the loop. */
 export class Rounds {
@@ -39,50 +62,50 @@ export class Rounds {
    */
   changed(end: number, name: string, use: number): boolean | null {
     const { trace } = this.graph;
-    const test = this.testThatChanges(end, name);
-    const firstRound = LOOPS.has(trace.siteKind(end)) ? this.firstRound(end) : 0;
-    if (firstRound === 0 && !test) return false;
-    if (firstRound === null || use <= 0 || !trace.has(use)) return null;
-    const first = firstRound || Math.max(trace.decision(end), 0);
-    const isBefore = (id: number): boolean =>
-      id > first &&
-      id < end &&
-      ((firstRound > 0 && this.isInRound(id, end)) || (!!test && this.isInTest(id, end, test)));
-    const object = this.objectWith(name, end, use);
-    if (object) {
-      const isOwn = (id: number): boolean => object.key === null || this.keyOf(id) === object.key;
-      return this.graph.objects.changesOf(object.id).some((id) => isOwn(id) && isBefore(id));
-    }
-    const binding = this.bindingOf(end, name);
-    if (!binding || end - first > MOST_SEARCHED) return null;
-    for (let id = end - 1; id > first; id--)
-      if (STORES.has(trace.kind(id)) && this.stores(id, binding) && isBefore(id)) return true;
-    return false;
-  }
-
-  /** The condition of a decision, when its code can change something of this name. */
-  private testThatChanges(end: number, name: string): Node | null {
-    const { trace } = this.graph;
     const file = trace.fileOfSite(trace.siteId(end));
     const node = this.graph.node(end);
-    const test = node && testOf(node);
-    if (!file || !test) return null;
-    const { bindings, contents, properties } = this.graph.source(file).changes(test);
-    const isIt = (one: Binding | string | null): boolean =>
-      (one === null || typeof one === 'string' ? one : one.name) === name;
-    return properties.has(name) || [...bindings, ...contents].some(isIt) ? test : null;
+    if (!file || !node) return null;
+    const source = this.graph.source(file);
+    const head = headOf(node, source);
+    const firstRound = LOOPS.has(trace.siteKind(end)) ? this.firstRound(end) : 0;
+    if (firstRound === 0 && !head.some((part) => changes(part, name, source) || canRunOthers(part, source)))
+      return false;
+    if (firstRound === null || use <= 0 || !trace.has(use)) return null;
+    const last = this.lastChange(end, name, use, source);
+    if (last === null || last <= 0) return last === null ? null : false;
+    return this.isInHead(last, firstRound || end, head) || (firstRound > 0 && this.isInRound(last, end));
   }
 
-  /** Whether an event belongs to the condition of this run of a decision, or to a call that the condition made. */
-  private isInTest(id: number, end: number, test: Node): boolean {
+  /** The last change before a decision; 0 when there was none, and null when it is not known. */
+  private lastChange(end: number, name: string, use: number, source: SourceFile): number | null {
+    const { objects, variables } = this.graph;
+    const object = this.objectWith(name, end, use);
+    if (object) {
+      const isIt = (id: number): boolean => id < end && this.isOf(id, object);
+      return objects.changesOf(object.id).findLast(isIt) ?? 0;
+    }
+    const binding = this.bindingOf(end, name);
+    return binding && variables.storeBefore(end, binding, source);
+  }
+
+  /** Whether a change of an object is one of its property `key`. */
+  private isOf(change: number, { id, key }: ChangedObject): boolean {
+    const { objects, trace } = this.graph;
+    if (key === null || !NAMES_KEY.has(trace.kind(change))) return true;
+    const isLength = key === 'length' && objects.kindOf(id) === ObjectKind.Array;
+    return isLength || objects.keyText(trace.list(trace.c(change), 1)) === key;
+  }
+
+  /** Whether an event belongs to what a statement has done before its first decision, or to a call made there. */
+  private isInHead(id: number, first: number, head: Node[]): boolean {
     const { trace } = this.graph;
-    const file = trace.fileOfSite(trace.siteId(end));
-    const start = trace.decision(end);
+    const file = trace.fileOfSite(trace.siteId(first));
+    const start = trace.decision(first);
     for (let at = id; trace.has(at) && at > start; at = trace.decision(at)) {
       if (trace.decision(at) !== start) continue;
       const siteId = trace.siteId(at);
       const [, from, to] = trace.site(siteId) ?? [0, -1, -1];
-      return trace.fileOfSite(siteId) === file && from >= test.start && to <= test.end;
+      return trace.fileOfSite(siteId) === file && head.some((part) => from >= part.start && to <= part.end);
     }
     return false;
   }
@@ -115,7 +138,7 @@ export class Rounds {
   }
 
   /** The object of a skipped change; `key` is null when its contents would have changed. */
-  private objectWith(name: string, end: number, use: number): { id: number; key: string | null } | null {
+  private objectWith(name: string, end: number, use: number): ChangedObject | null {
     const { graph } = this;
     const { trace } = graph;
     const kind = trace.kind(use);
@@ -131,10 +154,6 @@ export class Rounds {
     return null;
   }
 
-  private keyOf(change: number): string | null {
-    return this.graph.objects.keyOfWrite(change);
-  }
-
   /** The variable of this name that the skipped code changes. */
   private bindingOf(end: number, name: string): Binding | null {
     const { trace } = this.graph;
@@ -145,14 +164,5 @@ export class Rounds {
     const { yes, no } = source.arms(node) ?? { yes: [], no: [] };
     const found = [...yes, ...no].flatMap((part) => [...source.changes(part).bindings]);
     return found.find((binding) => binding.name === name) ?? null;
-  }
-
-  private stores(id: number, binding: Binding): boolean {
-    const { trace } = this.graph;
-    const siteId = trace.siteId(id);
-    const file = trace.fileOfSite(siteId);
-    const source = file && this.graph.source(file);
-    const name = source?.boundName(siteId);
-    return !!name && source!.bindings.get(name) === binding;
   }
 }

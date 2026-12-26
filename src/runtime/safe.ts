@@ -1,4 +1,4 @@
-const { hasOwn, setPrototypeOf } = Object;
+const { getOwnPropertySymbols, hasOwn, keys, setPrototypeOf } = Object;
 const { apply, defineProperty, getOwnPropertyDescriptor, getPrototypeOf, ownKeys } = Reflect;
 const { floor } = Math;
 type AnyClass = new (...args: never[]) => object;
@@ -24,6 +24,8 @@ export const SafeMap = protect(Map);
 export type SafeMap<K, V> = Map<K, V>;
 export const SafeWeakMap = protect(WeakMap);
 export const { isArray } = Array;
+export const isObject = (value: unknown): value is object =>
+  (typeof value === 'object' && value !== null) || typeof value === 'function';
 
 /**
  * A list for the state of the recorder. A setter for `5` on `Array.prototype` would run when an ordinary list grows,
@@ -82,6 +84,17 @@ export function valueIn(object: object, key: PropertyKey): unknown {
   return descriptor !== undefined && hasOwn(descriptor, 'value') ? descriptor.value : undefined;
 }
 
+/** What `console.log` lists of an object: its enumerable properties, and those with a symbol as their key at the end. */
+export function listedKeys(object: object): PropertyKey[] {
+  const names = keys(object);
+  const symbols = getOwnPropertySymbols(object);
+  if (symbols.length === 0) return names;
+  const all = listOf<PropertyKey>(names);
+  for (let i = 0; i < symbols.length; i++)
+    if (getOwnPropertyDescriptor(object, symbols[i]!)!.enumerable) all[all.length] = symbols[i]!;
+  return all;
+}
+
 /** Gives an object a property that can be changed and deleted. */
 export function define(object: object, key: PropertyKey, value: unknown, enumerable: boolean): void {
   // Without a prototype, for the program can have defined `get` for all objects.
@@ -89,10 +102,11 @@ export function define(object: object, key: PropertyKey, value: unknown, enumera
   defineProperty(object, key, descriptor as PropertyDescriptor);
 }
 
-const { includes, indexOf, slice, startsWith } = String.prototype;
+const { charCodeAt, includes, indexOf, slice, startsWith } = String.prototype;
 // The methods of texts, also when the program has replaced them.
 export const partOfText = (text: string, start: number, end?: number): string =>
   apply(slice, text, [start, end]);
+export const codeInText = Function.prototype.call.bind(charCodeAt) as (text: string, at: number) => number;
 /** Puts `other` where a part of the text is. */
 export function withPart(text: string, part: string, other: string): string {
   const start = placeOfText(text, part);

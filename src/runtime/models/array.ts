@@ -101,7 +101,7 @@ function arePrimitive(values: unknown[], from = 0, to = values.length): boolean 
 function moved(r: Modules, list: unknown[], origins: number[]): void {
   const shadow = r.heap.shadow(list);
   shadow.elements = new Origins(origins);
-  shadow.isMoved = true;
+  shadow.movedFrom = 0;
   r.resized(list, shadow);
 }
 
@@ -116,7 +116,7 @@ function inserted(
 ): void {
   const shadow = r.heap.shadow(list);
   r.resized(list, shadow);
-  shadow.isMoved = true;
+  shadow.movedFrom = min(shadow.movedFrom, start);
   r.noteChange(shadow, EventKind.Splice, frame, [start, removed, origins.length], origins);
   for (let i = 0; i < origins.length; i++) r.shares(shadow, list[start + i]);
 }

@@ -7,7 +7,7 @@ import { printLikeV8 } from './text.js';
 
 /** The name of a property. In a chain of calls every name may be on a line of its own. */
 const nameCode = (g: Generator, node: acorn.MemberExpression): string =>
-  g.part(node.property, quote(propertyName(node)));
+  g.part(node.property, quote(propertyName(g, node)));
 
 /** Code for the key of a member access as two operands: the key and its origin. */
 export function keyCode(g: Generator, node: acorn.MemberExpression): string {
@@ -29,7 +29,7 @@ export function read(
   position = errorPosition(g, node),
 ): Code {
   const { h, register: o } = g;
-  const s = g.site(SiteKind.Member, node, node.computed ? undefined : { t: propertyName(node) });
+  const s = g.site(SiteKind.Member, node, node.computed ? undefined : { t: propertyName(g, node) });
   if (!object) {
     const t = g.fn.temporary();
     const key = node.computed ? g.registered(expression(g, node.property as Node)) : nameCode(g, node);
@@ -50,9 +50,9 @@ export function read(
   return { c: `${place}${h}.${method}(${s},${g.decision},${g.operands(object)},${nameCode(g, node)})`, o };
 }
 
-export function propertyName(node: acorn.MemberExpression): string {
+export function propertyName(g: Generator, node: acorn.MemberExpression): string {
   const property = node.property;
-  if (property.type === 'PrivateIdentifier') return `#${property.name}`;
+  if (property.type === 'PrivateIdentifier') return g.privateKey(property);
   return (property as acorn.Identifier).name;
 }
 

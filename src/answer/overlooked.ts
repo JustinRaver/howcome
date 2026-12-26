@@ -1,8 +1,8 @@
 import type { Binding, Node } from '../instrument/scope.js';
 import type { TraceFile } from '../trace/format.js';
-import { EventKind, ObjectKind, Tag } from '../trace/kinds.js';
+import { EventKind, momentBefore, ObjectKind, Tag } from '../trace/kinds.js';
 import { type Cause, lineOf } from './explain.js';
-import { type Fact, MOST_OF_NAME, shorten } from './facts.js';
+import { type Fact, keyText } from './facts.js';
 import { type Graph, lastBefore } from './graph.js';
 import { addAll } from './lists.js';
 import type { Notes } from './notes.js';
@@ -68,7 +68,7 @@ export class Overlooked {
     const tag = before > 0 ? this.graph.trace.value(before)?.tag : undefined;
     const isNothing = tag === undefined || tag === Tag.Undefined || tag === Tag.Null;
     if (isNothing || this.comesFrom(id, before)) return null;
-    const value = this.notes.valueAt(before, id - 1);
+    const value = this.notes.valueAt(before, momentBefore(id));
     const place = this.where(before, file);
     if (!place || value === this.notes.valueAt(id, id)) return null;
     return { kind: 'replaced', value, place, isHere: place === this.where(id, file) };
@@ -162,7 +162,7 @@ export class Overlooked {
     if (node?.type !== 'MemberExpression' || !node.computed) return this.notes.code(read, 40);
     const { objects } = this.graph;
     const isArray = objects.kindOf(this.notes.objectOf(read)) === ObjectKind.Array;
-    return `${this.notes.partText(read, node.object)}[${isArray ? key : shorten(JSON.stringify(key), MOST_OF_NAME)}]`;
+    return `${this.notes.partText(read, node.object)}[${isArray ? key : keyText(key)}]`;
   }
 
   /** An array that got shorter or longer while a loop or a method went over it. */
@@ -281,7 +281,8 @@ export class Overlooked {
     if (last && this.isStartedBefore(last, use)) {
       const name = this.bindingOf(cause)!.name;
       const place = this.where(last, cause.file);
-      return place ? { kind: 'later', name, value: this.notes.valueAt(last, last), place } : null;
+      const value = this.notes.valueAt(last, last);
+      return place ? { kind: 'later', name, value, place, isOutside: false } : null;
     }
     const isRead = cause.id > 0 && READS.has(trace.kind(cause.id));
     const node = isRead ? this.graph.node(cause.id) : undefined;
@@ -294,6 +295,9 @@ export class Overlooked {
     const since = isRead ? cause.id : use;
     if (change <= since || !this.isStartedBefore(change, since)) return null;
     if (isRead && !this.concerns(change, cause.id)) return null;
+    const isOutside = trace.kind(change) === EventKind.Foreign;
+    // Such code can change its own objects at any time, which is no sign of a call that nobody waited for.
+    if (isOutside && !this.graph.takes(trace.decision(change), object)) return null;
     const place = this.where(change, cause.file);
     const shown = { tag: Tag.Object, payload: object };
     const value = this.notes.format.value(shown, change);
@@ -301,7 +305,7 @@ export class Overlooked {
     if (!place || value === this.notes.format.value(shown, since)) return null;
     const text =
       name ?? (node?.type === 'MemberExpression' ? this.notes.partText(cause.id, node.object) : '');
-    return { kind: 'later', name: text, value, place };
+    return { kind: 'later', name: text, value, place, isOutside };
   }
 
   /** Whether a change of an object can have an effect on what an event has read from it. */

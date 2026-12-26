@@ -1,6 +1,14 @@
 import type * as acorn from 'acorn';
 import { type Analysis, type Binding, type Node, children, isFunction } from './scope.js';
-import { type LiteralValue, type Mark, MarkKind, type SiteExtra, SiteKind, type SiteTable } from './sites.js';
+import {
+  type LiteralValue,
+  type Mark,
+  MarkKind,
+  privateKey,
+  type SiteExtra,
+  SiteKind,
+  type SiteTable,
+} from './sites.js';
 
 const { isFinite } = Number;
 
@@ -144,6 +152,12 @@ export class Generator {
 
   unique(): string {
     return `${this.prefix}u${this.counter++}`;
+  }
+
+  /** The key of a private name in the recording. */
+  privateKey(node: acorn.PrivateIdentifier): string {
+    const owner = this.analysis.privateNames.get(node);
+    return privateKey(node.name, this.table.base, owner?.start ?? 0);
   }
 
   site(kind: SiteKind, node: { start: number; end: number }, extra?: SiteExtra): number {

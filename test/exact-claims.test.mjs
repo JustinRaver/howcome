@@ -1,0 +1,394 @@
+// Sentences that are easy to get slightly wrong. Each question has what its answer says, and what it must not say.
+import assert from 'node:assert/strict';
+import { after, test } from 'node:test';
+import { investigate, temporaryFolder } from './helpers/record.mjs';
+
+/** Source, and questions about it: line, expression or null, what the answer says, what it must not say. */
+const programs = {
+  'x++ gives a number to the expression around it': [
+    `let version = '3', b = '7', x = '2';
+if (version++ === '3') console.log('same');
+const type = typeof b++;
+const sum = x++ + x;`,
+    [2, null, /3 === "3" is false/, /"3" === "3"/],
+    [3, 'type', /typeof 7 is "number"/, /typeof "7"/],
+    [4, 'sum', /2 \+ 3 = 5/, /"2" \+/],
+  ],
+
+  'symbols with the same description are different keys': [
+    `const box = {}, map = new Map(), names = [Symbol('id'), Symbol('id'), Symbol()];
+const put = (key, value) => { box[key] = value; map.set(key, value); };
+put(names[0], 1);
+put(names[1], 2);
+const first = box[names[0]];
+const sizes = [Reflect.ownKeys(box).length, map.size];
+delete box[names[1]];
+const left = box;`,
+    [5, 'first', /becomes 1/, /replaces/],
+    [6, 'box', /box is \{ Symbol\(id\): 1, 2nd Symbol\(id\): 2 \}/, /replaces/],
+    [6, 'map', /map is Map \{ Symbol\(id\) → 1, 2nd Symbol\(id\) → 2 \}/, /replaces/],
+    [8, 'left', /left is \{ Symbol\(id\): 1 \}.*deletes 2nd Symbol\(id\)/],
+  ],
+
+  'a symbol is another key than a text that looks like it': [
+    `const name = Symbol('mark'), box = { [name]: 1, last: 2 };
+box['Symbol(mark)'] = 3;
+const all = box;
+const copy = Object.assign({}, box);
+const one = copy[name];
+const [first, second] = Object.keys(copy);`,
+    [3, 'all', /all is \{ last: 2, "Symbol\(mark\)": 3, Symbol\(mark\): 1 \}/, /replaces/],
+    [4, 'copy', /copy is \{ last: 2, "Symbol\(mark\)": 3, Symbol\(mark\): 1 \}/],
+    [5, 'one', /copy\[name\] is 1/, /is 3/],
+    [6, 'second', /"Symbol\(mark\)"/],
+  ],
+
+  'what a package does to its own objects': [
+    `const { request, renew, rename } = require('other');
+const before = request;
+renew();
+const after = request;
+rename('/a');
+rename('/b');
+const last = request.part.name;
+delete request[Object.getOwnPropertySymbols(request)[0]];
+const end = request;`,
+    [2, 'before', /before is \{ part: \{ name: "\/" \}, Symbol\(state\): \{ n: 1 \} \}/, /later/],
+    [4, 'after', /after is \{ part: \{ name: "\/" \}, Symbol\(state\): \{ n: 2 \} \}.*not recorded/, /later/],
+    [7, 'last', /"name" is "\/b": it was changed by code that is not recorded/],
+    [9, 'end', /end is \{ part: \{ name: "\/b" \} \}/],
+  ],
+
+  'changes deep inside of an object belong to the calls that made them': [
+    `const other = require('other');
+const { part } = other.request;
+other.rename('/c');
+other.rename('/d');
+other.rename('/e');
+other.renew();
+const { name } = part;`,
+    [7, 'name', /"name" is "\/e": it was changed .* through other\.rename\('\/e'\)/, /through other\.renew/],
+  ],
+
+  'what the class of a package keeps behind symbols, and what the program does': [
+    `const { Page } = require('other');
+class Own { [Symbol('own')] = 1; }
+const mine = Symbol('mine'), page = new Page(), own = new Own();
+page[mine] = 1;
+const seen = page;
+page.open();
+const open = page;
+const other = own;`,
+    [5, 'seen', /seen is Page \{ isOpen: false, Symbol\(mine\): 1 \}/],
+    [7, 'open', /open is Page \{ isOpen: true, Symbol\(mine\): 1 \}/],
+    [8, 'other', /other is Own \{ (\d+\w+ )?Symbol\(own\): 1 \}/],
+  ],
+
+  'a package that changes later what it got': [
+    `const other = require('other');
+const page = { items: [] };
+other.load(page);
+const seen = page.items.length;
+setTimeout(() => page.items.length, 1);`,
+    [4, 'seen', /later: page becomes \{ items: \[1, 2\] \} through the call in line 3/],
+  ],
+
+  'long keys that begin with the same text are different keys': [
+    `const start = 'k'.repeat(5000), cache = {}, map = new Map();
+const put = (key, value) => { cache[key] = value; map.set(key, value); };
+put(start + 'a', 1);
+put(start + 'b', 2);
+put(start + 'b', 3);
+const first = cache[start + 'a'] + map.get(start + 'a');
+const second = cache[start + 'b'] + map.get(start + 'b');`,
+    [6, 'first', /1 \+ 1 = 2/, /replaces/],
+    [6, 'cache', /cache is \{ "k+…: 1, … 1 more \}.*replaces 2/, /replaces 1/],
+    [6, 'map', /map is Map \{ "k+… → 1, … 1 more \}.*replaces 2/, /replaces 1/],
+    [7, 'second', /3 \+ 3 = 6.*replaces 2/, /replaces 1/],
+  ],
+
+  'a condition that changes the value itself': [
+    `let total = 5;
+if ([1].forEach((v) => { total += v; })) total = 0;
+const out = total;
+const reg = { items: [], take(v) { this.items.push(v); return false; } };
+if (reg.take(1)) reg.items.push(2);
+const count = reg.items.length;`,
+    [3, 'out', /5 \+ 1 = 6/, /total was not changed here/],
+    [6, 'count', /count is 1/, /items was not changed here/],
+  ],
+
+  'a case that is reached from the one above': [
+    `const list = [];
+const kind = 'z';
+switch (kind) {
+  default:
+    list.push('d');
+  case 'b':
+    list.push('b');
+}
+const count = list.length;`,
+    [9, 'count', /count is 2/, /so list was not changed/],
+  ],
+
+  'clear says what is empty now': [
+    `const seen = new Set([1, 2]), ages = new Map([['a', 1]]);
+seen.clear();
+ages.clear();
+const sizes = [seen.size, ages.size];`,
+    [4, 'seen.size', /the Set becomes empty/, /array/],
+    [4, 'ages.size', /the Map becomes empty/, /array/],
+  ],
+
+  'a change behind an await would have come too late': [
+    `const list = [], now = [], flag = false;
+async function add(to) { await null; to.push(1); }
+async function addNow(to) { to.push(1); await null; }
+if (flag) add(list);
+if (flag) addNow(now);
+const counts = [list.length, now.length];`,
+    [6, 'list.length', /list\.length is 0/, /so list was not changed here/],
+    [6, 'now.length', /the condition is false, so now was not changed here/],
+  ],
+
+  'private names belong to their class': [
+    `class Base { #id = 'base'; get baseId() { return this.#id; } }
+class Child extends Base { #id = 'child'; get childId() { return this.#id; } }
+const one = new Child();
+const ids = [one.baseId, one.childId];
+class Cart {
+  #items = [];
+  add(item, count) { if (count) this.#items.push(item); }
+  get size() { return this.#items.length; }
+}
+const cart = new Cart();
+cart.add('tea');
+const size = cart.size;`,
+    [4, 'one.baseId', /one\.baseId is "base"/, /replaces/],
+    [4, 'one.childId', /one\.childId is "child"/, /replaces/],
+    [4, 'one', /one is Child \{ #id: "base", #id: "child" \}/],
+    [12, 'size', /so #items was not changed here/],
+  ],
+
+  'a key that begins with # is no private name': [
+    `const colors = { a: 1 };
+colors['#fff'] = 'white';
+delete colors.a;
+const names = Object.keys(colors), copy = { ...colors };`,
+    [4, 'colors', /colors is \{ "#fff": "white" \}/],
+    [4, 'names', /names is \["#fff"\]/],
+    [4, 'copy', /copy is \{ "#fff": "white" \}/],
+  ],
+
+  'the changes that a class field did not get': [
+    `class Cart {
+  items = [];
+  add(item, count) { if (count) this.items.push(item); }
+}
+const cart = new Cart();
+cart.add('tea');
+const size = cart.items.length;`,
+    [7, 'size', /so items was not changed here/],
+  ],
+
+  'an object that is no generator': [
+    `function* ids() { yield 1; }
+const real = ids(), other = Object.create(ids.prototype);
+const both = [real, other];`,
+    [3, 'both', /\[a generator, Generator \{\}\]/],
+  ],
+
+  'a parameter that arguments replaces': [
+    `const a = [1], b = [2], flag = false;
+function add(list) { arguments[0] = b; list.push(1); }
+if (flag) add(a);
+const size = a.length;`,
+    [4, 'size', /size is 1/, /so a was not changed/],
+  ],
+
+  'what a list holds when a loop goes over it': [
+    `const inner = { port: 1 }, list = [2, inner], set = new Set(list);
+const proxy = new Proxy(inner, {});
+proxy.port = 2;
+for (const x of list) void x;
+proxy.port = 3;
+for (const x of set) void x;
+proxy.port = 4;
+const [first] = list;`,
+    [4, 'list', /list is \[2, \{ port: 2 \}\]/],
+    [6, 'set', /set is Set \{ 2, \{ port: 3 \} \}/],
+    [8, 'list', /list is \[2, \{ port: 4 \}\]/],
+  ],
+
+  'iterators are no promises': [
+    `const list = [10, 20, 30], out = [];
+async function main() {
+  const it = list.values();
+  const same = await it;
+  const first = same.next().value;
+  for await (const x of [list.values()]) out.push(typeof x);
+  const from = await (async () => list.values())();
+  const second = from.next().value;
+}
+main();`,
+    [4, 'same', /gives an Array Iterator/, /promise|element/],
+    [5, 'first', /same\.next\(\)\.value is 10/, /element/],
+    [6, 'x', /x is an Array Iterator/, /element/],
+    [8, 'second', /from\.next\(\)\.value is 10/, /element/],
+  ],
+
+  'an iterator that a generator passes on': [
+    `const list = [1, 2, 3], it = list.values();
+function* pass() { yield* it; }
+const out = pass();
+out.next();
+const second = out.next().value;
+const third = it.next().value;`,
+    [5, 'second', /second is 2/, /element [02]/],
+    [6, 'third', /third is 3/, /element [01]/],
+  ],
+
+  'a promise that is awaited twice': [
+    `async function main() {
+  const all = Promise.all([1, 2]);
+  const a = await all;
+  a[0] = 5;
+  const again = (await all)[0];
+  const settled = Promise.allSettled([1, 2]);
+  const b = await settled;
+  b[1] = 'x';
+  b[0].value = 7;
+  const c = await settled;
+  const value = c[0].value;
+}
+main();`,
+    [5, 'again', /again is 5.*a\[0\] \(key "0"\) becomes 5/],
+    [11, 'value', /value is 7.*b\[0\]\.value becomes 7/],
+  ],
+
+  'elements that moved are not changed by others': [
+    `const parsed = JSON.parse('{"a":1}', (key, value) => value);
+const words = 'a/b/c'.split('/');
+words.shift();
+parsed.words = words;
+' '.split('');
+const one = words;
+const more = 'd e'.split(' ');
+more.push('f');
+parsed.more = more;
+' '.split('');
+const two = more;`,
+    [6, 'one', /one is \["b", "c"\]/, /not recorded/],
+    [11, 'two', /two is \["d", "e", "f"\]/, /not recorded/],
+  ],
+
+  'a getter that replaces a value': [
+    `const user = { get name() { return 1; } };
+Object.defineProperty(user, 'name', { value: 4, enumerable: true, configurable: true });
+Object.defineProperty(user, 'name', { get: () => 2, enumerable: true, configurable: true });
+const copy = user;`,
+    [4, 'copy', /copy is \{ name: \[Getter\] \}/],
+  ],
+
+  'a hole that came after the list was turned round': [
+    `const list = [];
+(async () => {
+  const got = await null;
+  for await (const x of list) if (gone > 9) break;
+})().catch(() => {});
+list.reverse();
+const same = list;
+same[5] = true;
+const none = list.splice(2, 0, {});`,
+    [4, 'x', /x is undefined/],
+  ],
+
+  'an object that is seen deep inside before it is asked for': [
+    `const inner = { a: 1 }, list = [1, inner], outer = { list };
+const proxy = new Proxy(inner, {});
+proxy.c = 2;
+const same = outer;
+const copy = list;`,
+    [5, 'list', /list is \[1, \{ a: 1, c: 2 \}\]/],
+  ],
+};
+
+/** A package that is not recorded. */
+const OTHER = `const state = Symbol('state');
+exports.request = { part: { name: '/' }, [state]: { n: 1 } };
+exports.renew = () => { exports.request[state] = { n: 2 }; };
+exports.rename = (name) => { exports.request.part.name = name; };
+exports.Page = class Page { isOpen = false; [state] = { size: 1 }; open() { this.isOpen = true; this[state].size++; } };
+exports.load = async (page) => { await null; page.items = [1, 2]; };`;
+
+const names = Object.keys(programs);
+const fileOf = (name) => `p${names.indexOf(name)}.js`;
+let run = null;
+/** All programs run in one process. */
+function recorded() {
+  if (run) return run;
+  const files = Object.fromEntries(names.map((name) => [fileOf(name), programs[name][0]]));
+  const main = names.map((name) => `require('./${fileOf(name)}');`).join('\n');
+  const folder = temporaryFolder(
+    { after },
+    { ...files, 'main.js': main, 'node_modules/other/index.js': OTHER },
+  );
+  const { status, stderr, investigation } = investigate(folder, 'node', 'main.js');
+  assert.equal(status, 0, stderr);
+  return (run = investigation);
+}
+
+for (const [name, [, ...asks]] of Object.entries(programs))
+  test(name, () => {
+    const investigation = recorded();
+    const path = fileOf(name);
+    const [file] = investigation.files(path);
+    for (const [line, text, says, never] of asks) {
+      const { summary, steps } = investigation.at(file, { path, line, column: null }, text);
+      const answer = [summary, ...steps.flatMap(({ notes }) => notes)].join('; ');
+      assert.match(answer, says);
+      if (never) assert.doesNotMatch(answer, never);
+    }
+  });
+
+/** Records a program and gives a function that lists the values of an expression on a line. */
+function valuesIn(t, source) {
+  const { investigation } = investigate(temporaryFolder(t, { 'main.js': source }), 'node', 'main.js');
+  const [file] = investigation.files('main.js');
+  return (line, text) =>
+    investigation
+      .values(file, { path: 'main.js', line, column: null }, text, 9)
+      .values.map(({ value }) => value);
+}
+
+test('values of a failed call leave out an argument that changed on the way', (t) => {
+  const source = `let from = { name: 'x' };
+const swap = () => { from = { name: 'y' }; return 0; };
+try { swap.nope(from, swap(), 1); } catch {}
+let i = 1;
+try { swap.nope(i, i++, i); } catch {}
+try { swap.nope(from, i); } catch {}
+const p = {};
+try { p.a.b.c(); } catch {}`;
+  const valuesOn = valuesIn(t, source);
+  assert.throws(() => valuesOn(3, 'from'), /No value was recorded for from on line 3, which failed/);
+  assert.deepEqual(valuesOn(5, 'i'), ['2']);
+  assert.deepEqual([valuesOn(6, 'from'), valuesOn(6, 'i')], [['{ name: "y" }'], ['2']]);
+  assert.throws(() => valuesOn(8, 'p.a.b'), /No value was recorded for p\.a\.b on line 8, which failed/);
+});
+
+test('an object that gets itself through a proxy or a setter is used before it changes', (t) => {
+  const valuesOn = valuesIn(
+    t,
+    `const box = { n: 1 }, proxy = new Proxy(box, {});
+proxy.n = box;
+proxy.list = [box.n, 2];
+const own = { set v(to) { this.w = to; } };
+own.v = own;
+box.n = 3;`,
+  );
+  assert.deepEqual(valuesOn(2, 'box'), ['{ n: 1 }']);
+  assert.deepEqual(valuesOn(3, 'box'), ['{ n: { n: {…} } }']);
+  assert.deepEqual(valuesOn(5, 'own').at(-1), '{ v: [Getter] }');
+  assert.deepEqual(valuesOn(6, 'box'), ['{ n: { n: {…}, list: [2 elements] }, list: [{…}, 2] }']);
+});

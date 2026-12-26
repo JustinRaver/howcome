@@ -1,4 +1,4 @@
-import { SiteKind } from '../instrument/sites.js';
+import { isPrivateKey, isSymbolKey, SiteKind } from '../instrument/sites.js';
 import { EventKind, ObjectKind, Tag } from '../trace/kinds.js';
 import type { EncodedValue, Trace } from '../trace/read.js';
 import { Elements, type Place } from './elements.js';
@@ -88,9 +88,10 @@ export class Timeline {
   }
 
   /** Its entry for a key. */
-  entryAt(key: EncodedValue | undefined, moment: number): Slot | undefined {
+  /** `exact`: see `entryKey`. */
+  entryAt(key: EncodedValue | undefined, exact: number, moment: number): Slot | undefined {
     const segment = this.segmentAt(moment);
-    const text = this.entryKey(key);
+    const text = this.entryKey(key, exact);
     if (text === null || segment < 0 || this.missesChange(this.descriptions[segment]!)) return undefined;
     this.moveTo(moment);
     return this.entries.get(text)?.slot;
@@ -124,11 +125,13 @@ export class Timeline {
     return (this.listedEntries ??= this.line.slice());
   }
 
-  /** The language lists the properties of an object with whole numbers as names first, in ascending order. */
+  /** The language lists whole numbers first, in ascending order, and symbols last. */
   private inOrder(named: [string, Placed][]): [string, Placed][] {
-    if (this.kind === ObjectKind.Array || !named.some(([name]) => isWhole(name))) return named;
+    if (this.kind === ObjectKind.Array || !named.some(([name]) => isWhole(name) || isSymbolKey(name)))
+      return named;
     const whole = named.filter(([name]) => isWhole(name)).sort(([x], [y]) => Number(x) - Number(y));
-    return [...whole, ...named.filter(([name]) => !isWhole(name))];
+    const texts = named.filter(([name]) => !isWhole(name) && !isSymbolKey(name));
+    return [...whole, ...texts, ...named.filter(([name]) => isSymbolKey(name))];
   }
 
   // Moving
@@ -174,7 +177,7 @@ export class Timeline {
       this.origins[known] = this.originsFor(this.descriptions[known]!);
     }
     this.open(segment);
-    this.goTo(Math.max(this.positionOf(moment + 1), this.startOf(segment)));
+    this.goTo(Math.max(this.positionOf(Math.floor(moment) + 1), this.startOf(segment)));
   }
 
   private open(segment: number): void {
@@ -235,7 +238,8 @@ export class Timeline {
     if (kind === ObjectKind.Map || kind === ObjectKind.Set) {
       const width = kind === ObjectKind.Map ? 2 : 1;
       for (let i = 0; i < count; i += width) {
-        const known = this.entries.get(this.entryKey(this.valueAt(start + i)) ?? '')?.slot;
+        const text = this.entryKey(this.valueAt(start + i), heap.keys[start + i]!);
+        const known = this.entries.get(text ?? '')?.slot;
         const isSame = known && this.objects.isSame(known.value, this.valueAt(start + i + width - 1));
         if (isSame) rows[i] = known.origin;
       }
@@ -246,7 +250,7 @@ export class Timeline {
       if (known && this.objects.isSame(known.value, this.valueAt(start + i))) rows[i] = known.origin;
     }
     // Private names are not part of a description.
-    const hidden = [...this.named].filter(([name]) => name.startsWith('#'));
+    const hidden = [...this.named].filter(([name]) => isPrivateKey(name));
     return {
       rows,
       hidden: hidden.sort(([, x], [, y]) => byOrder(x, y)).map(([name, { slot }]) => [name, slot]),
@@ -282,9 +286,7 @@ export class Timeline {
         const key = this.valueAt(start + i);
         const slot = { key, value: this.valueAt(start + i + width - 1), origin: rows?.[i] ?? 0 };
         const order = this.placed++;
-        const text = this.entryKey(key);
-        // Two symbols, or two long texts, can look the same in a recording: the first one is found by its key.
-        this.entries.set(text === null || this.entries.has(text) ? `${order}` : text, { slot, order });
+        this.entries.set(this.entryKey(key, heap.keys[start + i]!) ?? `${order}`, { slot, order });
       }
       return;
     }
@@ -336,7 +338,7 @@ export class Timeline {
     const name = this.objects.keyText(key);
     const before = this.named.get(name);
     const { size } = this;
-    if (!before && !name.startsWith('#')) this.size++;
+    if (!before && !isPrivateKey(name)) this.size++;
     this.name(name, slot);
     return () => {
       this.setName(name, before);
@@ -449,7 +451,7 @@ export class Timeline {
     }
     const key = trace.value(keyOrigin);
     // An entry whose key was not kept is never found again.
-    const text = this.entryKey(key) ?? `${this.placed}`;
+    const text = this.entryKey(key, trace.list(trace.c(id), 1)) ?? `${this.placed}`;
     const before = entries.get(text);
     const isAdded = !before && trace.kind(id) !== EventKind.Delete;
     if (!isAdded) this.line = null;
@@ -474,11 +476,14 @@ export class Timeline {
     };
   }
 
-  /** Equal for keys that are the same; see `Objects.isSame`. */
-  private entryKey(key: EncodedValue | undefined): string | null {
+  /**
+   * Equal for keys that are the same; see `Objects.isSame`. `exact` is the text of a key that is too long to be stored,
+   * otherwise 0. Null for a key that is not known.
+   */
+  private entryKey(key: EncodedValue | undefined, exact: number): string | null {
     if (!key) return null;
     const { tag, payload } = key;
-    if (HOLDS_TEXT.has(tag)) return `${tag}:${this.trace.strings[payload]}`;
+    if (HOLDS_TEXT.has(tag)) return payload === 0 ? null : `${tag}:${this.trace.strings[exact || payload]}`;
     return `${tag}:${Object.is(payload, -0) ? '-0' : payload}`;
   }
 
