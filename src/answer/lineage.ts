@@ -42,6 +42,14 @@ export interface Piece {
   origin: number;
 }
 
+/** Neighbouring elements that were moved together by the changes of an array. */
+interface Moved {
+  start: number;
+  end: number;
+  /** What to add to their positions to get those before the changes. */
+  shift: number;
+}
+
 /** What a new list was made of. */
 export type Layout =
   /** Those elements of a list for which a condition was true. */
@@ -59,6 +67,8 @@ export type Layout =
   | { how: 'members'; source: Spot };
 
 const MOST_NESTED = 100;
+/** Insertions and removals at more places than this are not followed for elements that were not described. */
+const MOST_MOVED = 300;
 const COLLECTIONS = new Set<ObjectKind>([ObjectKind.Set, ObjectKind.Map]);
 
 /** Follows the elements of arrays through the builtins that made the arrays or changed them. */
@@ -93,13 +103,56 @@ export class Lineage {
       if (state.kind !== ObjectKind.Array) return state.entries[position];
       const place = state.elements.at(position);
       if (place !== undefined || position >= state.size) return place;
-      if (lastBefore(objects.changesOf(object), moment + 1) >= 0) return undefined;
-      const { origin, from } = this.fromMaker(object, position, undefined) ?? { origin: 0, from: [] };
+      const made = this.madeAt(object, position, moment);
+      const { origin, from } = this.fromMaker(object, made, undefined) ?? { origin: 0, from: [] };
       if (origin !== 0) return { origin, value: this.graph.trace.value(origin) };
       if (!from[0]) return undefined;
       ({ object, position, moment } = from[0]);
     }
     return undefined;
+  }
+
+  /**
+   * The position that an element had when its array was made; -1 when it is not known. Only for an element that
+   * nothing is known about: no change has put it there, but changes at other places can have moved it.
+   */
+  private madeAt(object: number, position: number, moment: number): number {
+    let moves = this.moves.get(object);
+    if (moves?.moment !== moment) {
+      moves = { moment, stretches: this.movesOf(object, moment) };
+      this.moves.set(object, moves);
+    }
+    const stretch = moves.stretches.find(({ end }) => position < end);
+    return stretch && position >= stretch.start ? position + stretch.shift : -1;
+  }
+
+  private readonly moves = new Map<number, { moment: number; stretches: Moved[] }>();
+  /** Where the elements that are there since an array was made came from. */
+  private movesOf(object: number, moment: number): Moved[] {
+    const { trace, objects } = this.graph;
+    if (objects.isDescribedAgain(object, moment)) return [];
+    const changes = objects.changesOf(object);
+    const found: Moved[] = [{ start: 0, end: objects.stateAt(object, moment).size, shift: 0 }];
+    /** Index of the first stretch that was at a position or behind it at that time. */
+    const cutAt = (position: number): number => {
+      const index = found.findIndex(({ end, shift }) => end + shift > position);
+      if (index < 0) return found.length;
+      const { start, end, shift } = found[index]!;
+      if (start + shift >= position) return index;
+      const middle = position - shift;
+      found.splice(index, 1, { start, end: middle, shift }, { start: middle, end, shift });
+      return index + 1;
+    };
+    for (let i = lastBefore(changes, moment + 1); i >= 0 && found.length > 0; i--) {
+      const kind = trace.kind(changes[i]!);
+      if (kind === EventKind.Refill || found.length > MOST_MOVED) return [];
+      if (kind !== EventKind.Splice) continue;
+      const { start, removed, added } = this.spliceAt(changes[i]!);
+      const first = cutAt(start);
+      found.splice(first, cutAt(start + added) - first);
+      for (let k = first; k < found.length; k++) found[k]!.shift += removed - added;
+    }
+    return found;
   }
 
   /** Origin of the value at a place; 0 when it is not known. */

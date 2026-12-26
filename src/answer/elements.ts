@@ -9,6 +9,8 @@ type Stretch =
 
 /** Shorter gaps are kept as places, and so much of a longer one is when something is stored inside. */
 const PIECE = 64;
+/** More places in one stretch would make every insertion and removal at the start of a long array move them all. */
+const MOST_PLACES = 1024;
 /** More values at once could be too many arguments for a call. */
 const MOST_ARGUMENTS = 10_000;
 
@@ -26,7 +28,8 @@ export class Elements {
   /** The array becomes the owner of `places`. */
   static of(places: Place[]): Elements {
     const elements = new Elements();
-    if (places.length > 0) elements.stretches.push({ start: 0, places });
+    if (places.length > 0) elements.stretches = piecesOf(places);
+    elements.number(0);
     elements.length = places.length;
     return elements;
   }
@@ -114,6 +117,8 @@ export class Elements {
     if (around?.places && !(added instanceof Elements) && at + count <= around.start + around.places.length) {
       const places = replacePart(around.places, at - around.start, count, added);
       if (around.places.length === 0) stretches.splice(index, 1);
+      else if (around.places.length > 2 * MOST_PLACES)
+        replacePart(stretches, index, 1, piecesOf(around.places));
       else index++;
       this.length += added.length - count;
       this.number(index);
@@ -124,16 +129,20 @@ export class Elements {
     gone.length = count;
     gone.number(0);
     const more = added instanceof Elements ? added : Elements.of(added);
+    const last = first + more.stretches.length;
     replacePart(stretches, first, 0, more.stretches);
     this.length += more.length - count;
-    this.number(first);
+    // Otherwise every change over a border, and every return from it, would leave shorter stretches.
+    this.join(last);
+    this.join(first);
+    this.number(Math.max(first - 1, 0));
     return gone;
   }
 
   /** The last stretch that has places; made when there is none at the end. */
   private lastPlaces(): Place[] {
     const last = this.stretches.at(-1);
-    if (last?.places) return last.places;
+    if (last?.places && last.places.length < MOST_PLACES) return last.places;
     const places: Place[] = [];
     this.stretches.push({ start: this.length, places });
     return places;
@@ -150,6 +159,14 @@ export class Elements {
       else high = middle - 1;
     }
     return low;
+  }
+
+  /** Makes one stretch of a short one and the one before it. */
+  private join(index: number): void {
+    const [before, after] = [this.stretches[index - 1]?.places, this.stretches[index]?.places];
+    if (!before || !after || before.length + after.length > MOST_PLACES) return;
+    before.push(...after);
+    this.stretches.splice(index, 1);
   }
 
   /** Puts the starts right after a change, from a stretch on. */
@@ -190,11 +207,20 @@ export class Elements {
     this.split(from + length);
     const places: Place[] = new Array<Place>(length).fill(all);
     const before = this.stretches[first - 1];
-    if (before?.places) {
+    if (before?.places && before.places.length < MOST_PLACES) {
       before.places.push(...places);
       this.stretches.splice(first, 1);
     } else this.stretches[first] = { start: from, places };
   }
+}
+
+/** Stretches of neighbouring places; their starts are not right yet. */
+function piecesOf(places: Place[]): Stretch[] {
+  if (places.length <= MOST_PLACES) return [{ start: 0, places }];
+  return Array.from({ length: Math.ceil(places.length / MOST_PLACES) }, (_, i) => ({
+    start: 0,
+    places: places.slice(i * MOST_PLACES, (i + 1) * MOST_PLACES),
+  }));
 }
 
 /** `splice` for any number of values. */

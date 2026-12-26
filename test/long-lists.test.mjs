@@ -2,6 +2,7 @@
 // so that a slow computer changes nothing.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { Elements } from '../dist/answer/elements.js';
 import { Trace } from '../dist/trace/read.js';
 import { investigate, temporaryFolder } from './helpers/record.mjs';
 
@@ -92,4 +93,36 @@ for (const [name, program] of Object.entries(PROGRAMS))
       return workOf(() => assert.ok(investigation.explainer.slice([event]).events.size > 1));
     });
     assert.ok(many <= MOST * few, `from ${few} to ${many} steps`);
+  });
+
+/** How many values `splice` has to move to other places. */
+function movesOf(run) {
+  const { splice } = Array.prototype;
+  let moves = 0;
+  Array.prototype.splice = function (start, ...rest) {
+    moves += Math.max(0, this.length - start);
+    return splice.call(this, start, ...rest);
+  };
+  try {
+    run();
+  } finally {
+    Array.prototype.splice = splice;
+  }
+  return moves;
+}
+
+for (const [name, removed, added] of [
+  ['put in front', 0, [null]],
+  ['taken from the front', 1, []],
+])
+  test(`elements that are ${name} move few others, forwards and backwards`, () => {
+    const length = 100_000;
+    const steps = 2000;
+    const list = Elements.of(Array.from({ length }, () => null));
+    const moves = movesOf(() => {
+      const changes = Array.from({ length: steps }, () => list.replace(0, removed, added));
+      for (const gone of changes.reverse()) list.replace(0, added.length, gone);
+    });
+    assert.equal(list.length, length);
+    assert.ok(moves < steps * 10_000, `${moves} moves`);
   });

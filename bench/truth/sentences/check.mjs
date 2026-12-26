@@ -9,7 +9,7 @@ import { say } from '../../../dist/answer/facts.js';
 import { Run } from '../../../dist/answer/run.js';
 import { lastRun, readRecording } from '../../../dist/trace/folder.js';
 import { EventKind, ThrowWay } from '../../../dist/trace/kinds.js';
-import { OTHER, sentences } from './generate.mjs';
+import { CAUSE, OTHER, sentences } from './generate.mjs';
 import { instrument } from './instrument.mjs';
 
 const CLI = fileURLToPath(new URL('../../../dist/cli/main.js', import.meta.url));
@@ -469,6 +469,12 @@ function listClaims(fact, compared) {
   return [
     [fact.type, type],
     [Boolean(fact.first ?? fact.second), true],
+    // Both sentences would seem to be false.
+    [
+      fact.first?.elements.some(({ value }) => fact.second?.elements.some((one) => one.value === value)) ??
+        false,
+      false,
+    ],
     ...[fact.first, fact.second].flatMap((only, i) => {
       if (!only) return [];
       const isOnly = ({ own, other }) => own > other && other > 0 === only.isRepeated;
@@ -704,6 +710,28 @@ function checkCalls({ trace, investigation, file, records }, seed, source, found
   }
 }
 
+/** When only one line makes two long lists different, the answer has to contain it. */
+function checkCauses({ trace, investigation, file }, ids, seed, lines, found) {
+  if (trace.first > 1) return;
+  const lineOf = (id) => trace.placeAt(file, trace.site(trace.siteId(id))[1]).line;
+  for (const id of ids) {
+    if (trace.kind(id) !== EventKind.Throw) continue;
+    const line = lineOf(id);
+    if (!lines[line - 2]?.endsWith(CAUSE)) continue;
+    found.sentences['the cause'] = (found.sentences['the cause'] ?? 0) + 1;
+    const told = investigation.rows.rows([id], 16).map((row) => row.line);
+    if (!told.includes(line - 1))
+      found.wrong.push({
+        seed,
+        line,
+        code: lines[line - 1],
+        note: 'the cause',
+        said: told.join(),
+        truth: line - 1,
+      });
+  }
+}
+
 /** All statements of a program, also those in functions. */
 function statementsOf(node) {
   const found = [];
@@ -769,6 +797,7 @@ function checkProgram(investigation, { seed, name, source }, records, found) {
   }
   checkEngineErrors(matcher, ids, seed, lines, found);
   checkRaces(matcher, seed, source, found);
+  checkCauses(matcher, ids, seed, lines, found);
   notes.onFact = check;
   checkUpdates(matcher, ids, seed, source, found);
   checkCalls(matcher, seed, source, found);

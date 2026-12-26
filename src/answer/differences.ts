@@ -1,9 +1,9 @@
-import { EventKind, ObjectKind, Tag } from '../trace/kinds.js';
+import { EventKind, ObjectKind, Tag, ThrowWay } from '../trace/kinds.js';
 import type { EncodedValue } from '../trace/read.js';
 import { Absence, because, type Reasons } from './absence.js';
 import { align, type Alignment, countsOf, type Single } from './alignment.js';
 import type { Fact, OnlyIn } from './facts.js';
-import { Fingerprints } from './fingerprints.js';
+import { type Equality, type Fingerprint, Fingerprints } from './fingerprints.js';
 import { difference, type Focus } from './focus.js';
 import type { Edge, Graph } from './graph.js';
 import type { Lineage, Spot } from './lineage.js';
@@ -44,6 +44,9 @@ const MOST_ELEMENTS = 200_000;
 /** The causes are searched for so many extra and missing elements. */
 const MOST_SINGLES = 5;
 const MOST_TOLD = 2;
+/** So many parts of all elements of two lists are looked at to align them. */
+const MOST_COMPARED = 1_000_000;
+const FEWEST_PARTS = 100;
 const MOST_CHANGES = 400;
 const MOST_STEPS = 50;
 /** Two values with less in common probably do not stand for each other. */
@@ -52,8 +55,6 @@ const ALIKE = 0.5;
 /** Explains why two values are not equal: only the parts that differ matter. */
 export class Differences {
   private readonly lineage: Lineage;
-  private readonly fingerprints: Fingerprints;
-  private readonly absence: Absence;
   private readonly known = new Map<number, Difference>();
 
   constructor(
@@ -61,8 +62,6 @@ export class Differences {
     private readonly notes: Notes,
   ) {
     this.lineage = graph.lineage;
-    this.fingerprints = new Fingerprints(graph, this.lineage);
-    this.absence = new Absence(graph, this.lineage, this.fingerprints);
   }
 
   /**
@@ -85,14 +84,10 @@ export class Differences {
       return place === null ? 'empty' : format.value(place?.value, id, 40);
     };
     const type = this.graph.objects.kindOf(lists[0]) === ObjectKind.Set ? 'Set' : 'list';
-    if (moved !== null)
-      return {
-        kind: 'other order',
-        path,
-        position: moved,
-        first: show(lists[0], moved),
-        second: show(lists[1], moved),
-      };
+    if (moved !== null) {
+      const [one, other] = [show(lists[0], moved), show(lists[1], moved)];
+      return one === other ? null : { kind: 'other order', path, position: moved, first: one, second: other };
+    }
     const only = (list: number, all: Only[]): OnlyIn | null => {
       const isRepeated = all.every((one) => one.isRepeated);
       const own = all.filter((one) => one.isRepeated === isRepeated);
@@ -102,13 +97,11 @@ export class Differences {
       }));
       return own.length ? { elements, others: own.length - elements.length, isRepeated } : null;
     };
-    return {
-      kind: 'other elements',
-      type,
-      path,
-      first: only(lists[0], first),
-      second: only(lists[1], second),
-    };
+    const [one, other] = [only(lists[0], first), only(lists[1], second)];
+    // The text of a value does not tell all of it, and "only the first list has [1]" would seem to be false.
+    if (one?.elements.some(({ value }) => other?.elements.some((element) => element.value === value)))
+      return null;
+    return { kind: 'other elements', type, path, first: one, second: other };
   }
 
   private of(id: number): Difference {
@@ -122,7 +115,7 @@ export class Differences {
     const { trace } = graph;
     const none: Difference = { edges: null, told: null };
     if (id < 0 || !trace.has(id) || trace.kind(id) !== EventKind.NativeCall) return none;
-    if (!/deep|equal|same|like|eql|\.is$/i.test(trace.extra(id).t ?? '')) return none;
+    if (!/deep|equal|same|like|eql|\.is$/i.test(trace.extra(id).t ?? '') || !this.hasJudged(id)) return none;
     const [first = 0, second = 0] = this.compared(id);
     const texts = [first, second].map((origin) => trace.stringOf(trace.value(origin)));
     if (texts[0] && texts[1]) {
@@ -135,13 +128,61 @@ export class Differences {
     const a = graph.objectId(first);
     const b = graph.objectId(second);
     if (!a || !b) return none;
-    const comparison = new Comparison(graph, this.lineage, this.fingerprints, this.absence, id);
-    comparison.compare(a, b, '', 0);
-    const { found, told } = comparison;
+    const comparisons: Comparison[] = [];
+    let isEqual = true;
+    for (const equality of this.equalitiesOf(id)) {
+      const fingerprints = new Fingerprints(graph, this.lineage, equality);
+      const absence = new Absence(graph, this.lineage, fingerprints);
+      const comparison = new Comparison(graph, this.lineage, fingerprints, absence, id);
+      comparison.compare(a, b, '', 0);
+      // The sentence for a stricter function is only right when this one would have found no difference.
+      if (!isEqual) comparison.told = comparisons.at(-1)!.told;
+      comparisons.push(comparison);
+      if (comparison.found.length > 0) break;
+      isEqual = fingerprints.areEqual(a, b, id);
+    }
+    const { found, told } = comparisons.at(-1)!;
     if (found.length === 0) return none;
     const access = [first, second].map((to): Edge => ({ to, kind: 'access', mode: 'value' }));
     const decision = graph.edges(id).filter((edge) => edge.kind === 'decision');
     return { edges: [...found, ...access.filter(({ to }) => to !== 0), ...decision], told };
+  }
+
+  /** Whether a call told that its values differ: it threw, gave a boolean, or gave a promise that was rejected. */
+  private hasJudged(id: number): boolean {
+    const value = this.graph.trace.value(id);
+    if (value?.tag === Tag.Object) return this.rejected().has(value.payload);
+    return value?.tag === Tag.Open || value?.tag === Tag.True || value?.tag === Tag.False;
+  }
+
+  private knownRejected: Set<number> | null = null;
+  /** The promises that some code waited for and that were rejected. */
+  private rejected(): Set<number> {
+    if (this.knownRejected) return this.knownRejected;
+    const found = (this.knownRejected = new Set());
+    const { trace } = this.graph;
+    for (let id = trace.first; id < trace.end; id++) {
+      if (trace.kind(id) !== EventKind.Throw) continue;
+      const waiting = trace.b(id);
+      if (!waiting || !trace.has(waiting)) continue;
+      const isAwait = trace.kind(waiting) === EventKind.Await;
+      if (!isAwait && trace.c(id) !== ThrowWay.Rejected) continue;
+      const promise = trace.value(isAwait ? trace.a(waiting) : this.graph.receiver(waiting));
+      if (promise?.tag === Tag.Object) found.add(promise.payload);
+    }
+    return found;
+  }
+
+  /** What a function can have taken for equal; a later one counts when the ones before show no difference. */
+  private equalitiesOf(id: number): Equality[] {
+    const { trace, objects } = this.graph;
+    const text = trace.extra(id).t ?? '';
+    if (/\.toEqual$/.test(text)) return ['lenient'];
+    const { className } = objects.stateAt(this.graph.objectId(trace.a(id)), id);
+    // `assert.strict.deepEqual` is the function `deepStrictEqual`.
+    const name = /^function (.+)$/.exec(className)?.[1] ?? text;
+    // Other packages have strict functions with this name.
+    return /\bdeepEqual$/.test(name) && !/strict/i.test(text) ? ['loose', 'strict'] : ['strict'];
   }
 
   /** The two values: both arguments, or the one of `expect(…)` and that of the call at the end of the chain. */
@@ -184,6 +225,13 @@ class AllReasons implements Reasons {
       addAll(this.possible, possible);
     }
   }
+
+  /** The same for a difference that perhaps does not exist, because something is not known. */
+  addUncertain(...reasons: Reasons[]): void {
+    this.isOpen = true;
+    for (const { certain, likely, possible } of reasons)
+      addAll(this.possible, [...certain, ...likely, ...possible]);
+  }
 }
 
 /** One comparison of two objects. */
@@ -208,26 +256,30 @@ class Comparison {
     const { objects } = this.graph;
     const left = objects.stateAt(a, this.moment);
     const right = objects.stateAt(b, this.moment);
-    const keys = new Set([...left.named.keys(), ...right.named.keys()]);
+    const [ownNamed, otherNamed] = [
+      this.fingerprints.namedOf(a, left, this.moment),
+      this.fingerprints.namedOf(b, right, this.moment),
+    ];
+    const keys = new Set([...ownNamed.keys(), ...otherNamed.keys()]);
     const isList = left.kind === ObjectKind.Array && right.kind === ObjectKind.Array;
     const isLong = !(Math.max(left.size, right.size) <= MOST_ELEMENTS);
     if (isList && !isLong) this.compareLists(a, b, path, depth);
     else this.compareByPosition(left, right, path, depth);
     this.compareEntries([a, b], [left, right], path, depth);
     for (const key of keys) {
-      const [one, other] = [left.named.get(key), right.named.get(key)];
+      const [one, other] = [ownNamed.get(key), otherNamed.get(key)];
       if (one && other && this.isOther(one, other))
         for (const object of [a, b]) addAll(found, this.omittedSince(object, key));
       this.compareSlots(one, other, `${path}.${key}`, depth);
     }
-    const missing = [...keys].filter((key) => !left.named.has(key) || !right.named.has(key));
-    for (const [object, state] of [
-      [a, left],
-      [b, right],
+    const missing = [...keys].filter((key) => !ownNamed.has(key) || !otherNamed.has(key));
+    for (const [object, named] of [
+      [a, ownNamed],
+      [b, otherNamed],
     ] as const) {
       const [creation = 0] = objects.changesOf(object);
       for (const key of missing) {
-        if (state.named.has(key)) continue;
+        if (named.has(key)) continue;
         addAll(found, this.graph.omissions.ofProperty(key, object, creation, this.moment));
       }
       if (missing.length || (isList && isLong && left.size !== right.size))
@@ -240,7 +292,7 @@ class Comparison {
   /** Whether two values are different; what differs inside of two objects is another question. */
   private isOther(one: Slot, other: Slot): boolean {
     const areObjects = one.value?.tag === Tag.Object && other.value?.tag === Tag.Object;
-    return !areObjects && !this.graph.objects.isSame(one.value, other.value);
+    return !areObjects && !this.fingerprints.isSame(one.value, other.value);
   }
 
   /** Decisions that kept a property from getting another value after its last change. */
@@ -268,13 +320,13 @@ class Comparison {
   }
 
   private compareSlots(one: Slot | undefined, other: Slot | undefined, path: string, depth: number): void {
-    const { trace, objects } = this.graph;
+    const { trace } = this.graph;
     if (one && other) {
       if (one.value?.tag === Tag.Object && other.value?.tag === Tag.Object) {
         this.compare(one.value.payload, other.value.payload, path, depth + 1);
         return;
       }
-      if (objects.isSame(one.value, other.value)) return;
+      if (this.fingerprints.isSame(one.value, other.value)) return;
     }
     const texts = [one, other].map((slot) => trace.stringOf(slot?.value));
     const focuses = texts[0] && texts[1] ? difference(texts[0], texts[1]) : null;
@@ -297,42 +349,55 @@ class Comparison {
 
   private compareLists(a: number, b: number, path: string, depth: number): void {
     const { found, moment } = this;
-    const { objects, omissions } = this.graph;
-    const numbers = new Map<string, number>();
-    let isCertain = true;
+    const { objects } = this.graph;
     const spot = (object: number, position: number): Spot => ({ object, position, moment });
     const slotAt = (object: number, position: number): Slot | undefined => {
       const place = this.lineage.at(spot(object, position)) ?? undefined;
       if (!place || place.origin !== 0) return place;
       return { ...place, origin: this.lineage.originAt(spot(object, position)) };
     };
-    const print = (object: number): number[] =>
-      Array.from({ length: objects.stateAt(object, moment).size }, (_, position) => {
+    const sizes = [a, b].map((object) => objects.stateAt(object, moment).size);
+    const most = Math.max(FEWEST_PARTS, Math.floor(MOST_COMPARED / (sizes[0]! + sizes[1]!)));
+    const prints = new Map<number, Fingerprint[]>();
+    for (const [i, object] of [a, b].entries()) {
+      const own: Fingerprint[] = [];
+      for (let position = 0; position < sizes[i]!; position++) {
         const place = this.lineage.at(spot(object, position));
-        const known = place === null ? null : this.fingerprints.of(place?.value, moment);
-        isCertain &&= known?.isCertain ?? true;
-        const text = known?.text ?? 'empty';
-        const number = numbers.get(text) ?? numbers.size;
-        numbers.set(text, number);
-        return number;
-      });
-    const [first, second] = [print(a), print(b)];
+        if (place !== null && (!place?.value || place.value.tag === Tag.Getter)) {
+          this.compareInPlace([a, b], sizes as [number, number], slotAt, path, depth);
+          return;
+        }
+        own.push(place === null ? this.fingerprints.hole : this.fingerprints.of(place.value, moment, most));
+      }
+      prints.set(object, own);
+    }
+    const [first, second] = [a, b].map((object) => prints.get(object)!.map(({ hash }) => hash)) as [
+      number[],
+      number[],
+    ];
+    const everything = [...prints.values()].flat();
+    const isKnown = everything.every((one) => one.isKnown);
+    const isWhole = everything.every((one) => one.isWhole);
     const likeness = (i: number, j: number): number =>
       this.likeness(this.lineage.at(spot(a, i))?.value, this.lineage.at(spot(b, j))?.value);
     const { pairs, extra, missing, isReordered } = align(first, second, likeness);
-    if (isCertain && !this.told)
-      this.tell([a, b], [first, second], { pairs, extra, missing, isReordered }, path);
+    if (isKnown && !this.told)
+      this.tell([a, b], [first, second], { pairs, extra, missing, isReordered }, path, isWhole);
     const all = new AllReasons();
     const single = (own: number, other: number, { position, gap }: Single): void => {
       const reasons = this.presence(spot(own, position));
       const slot = slotAt(own, position);
-      all.add(reasons, ...(slot ? [this.absent(other, gap - 1, gap, slot)] : []));
+      const found = [reasons, ...(slot ? [this.absent(other, gap - 1, gap, slot)] : [])];
+      if (prints.get(own)![position]!.isKnown) all.add(...found);
+      else all.addUncertain(...found);
       if (reasons.certain.length === 0) this.compareSlots(slot, undefined, path, depth);
     };
     for (const one of extra.slice(0, MOST_SINGLES)) single(a, b, one);
     for (const one of missing.slice(0, MOST_SINGLES)) single(b, a, one);
     if (isReordered) {
-      all.add(this.order(a, first, second), this.order(b, second, first));
+      const found = [this.order(a, first, second), this.order(b, second, first)];
+      if (isKnown) all.add(...found);
+      else all.addUncertain(...found);
     }
     for (const [i, j] of pairs) {
       if (found.length > MOST_FOUND) break;
@@ -351,12 +416,36 @@ class Comparison {
           addAll(all.possible, [...certain, ...likely, ...possible]);
       }
     }
-    const isElsewhere = all.areComplete;
     this.addReasons(all);
-    if (first.length === second.length) return;
-    this.addChanges([a, b], isElsewhere);
-    for (const list of [a, b])
-      for (const edge of omissions.ofContents(list, moment)) found.push({ ...edge, isElsewhere });
+    if (first.length !== second.length) this.addAllChanges([a, b], all.areComplete);
+  }
+
+  private addAllChanges(lists: number[], isElsewhere: boolean): void {
+    this.addChanges(lists, isElsewhere);
+    for (const list of lists)
+      for (const edge of this.graph.omissions.ofContents(list, this.moment))
+        this.found.push({ ...edge, isElsewhere });
+  }
+
+  /** Lists with elements that are not known cannot be aligned. Those that are known on both sides are compared. */
+  private compareInPlace(
+    [a, b]: [number, number],
+    [sizeA, sizeB]: [number, number],
+    slotAt: (object: number, position: number) => Slot | undefined,
+    path: string,
+    depth: number,
+  ): void {
+    for (let i = 0; i < Math.max(sizeA, sizeB) && this.found.length <= MOST_FOUND; i++) {
+      const [one, other] = [a, b].map((object) =>
+        this.lineage.at({ object, position: i, moment: this.moment }),
+      );
+      const isEither = i >= sizeA || i >= sizeB;
+      if (!isEither && (one === undefined || other === undefined)) continue;
+      if (one?.value && other?.value && this.fingerprint(one.value) === this.fingerprint(other.value))
+        continue;
+      this.compareSlots(slotAt(a, i), slotAt(b, i), `${path}[${i}]`, depth);
+    }
+    if (sizeA !== sizeB) this.addAllChanges([a, b], false);
   }
 
   private addReasons({ certain, likely, possible, areComplete }: AllReasons): void {
@@ -396,8 +485,8 @@ class Comparison {
     return equal / Math.max(1, own.size, other.size);
   }
 
-  private fingerprint(value: EncodedValue): string {
-    return this.fingerprints.of(value, this.moment).text;
+  private fingerprint(value: EncodedValue): number {
+    return this.fingerprints.of(value, this.moment).hash;
   }
 
   /** Why an element is in a list. */
@@ -479,7 +568,7 @@ class Comparison {
     const all = new AllReasons();
     const [first, second]: [Only[], Only[]] = [[], []];
     const others = [left, right].map(({ entries }) => {
-      const byText = new Map<string, (typeof entries)[number]>();
+      const byText = new Map<number, (typeof entries)[number]>();
       for (const entry of entries) if (entry.key) byText.set(this.fingerprint(entry.key), entry);
       return byText;
     });
@@ -503,7 +592,11 @@ class Comparison {
       }
     }
     const isKnown = left.isKnown && right.isKnown && left.kind === right.kind;
-    const isAll = [left, right].every(({ size, entries }) => size === entries.length);
+    const isAll = [left, right].every(
+      ({ size, entries }) =>
+        size === entries.length &&
+        entries.every(({ key }) => key && this.fingerprints.of(key, this.moment).isKnown),
+    );
     if (isSet && isKnown && isAll && first.length + second.length > 0)
       this.told ??= { path, lists: [a, b], first, second, moved: null };
     this.addReasons(all);
@@ -515,11 +608,13 @@ class Comparison {
     [first, second]: [number[], number[]],
     { pairs, extra, missing, isReordered }: Alignment,
     path: string,
+    isWhole: boolean,
   ): void {
     const counts = [countsOf(first), countsOf(second)] as const;
     const isPermutation =
       first.length === second.length && [...counts[0]].every(([one, count]) => counts[1].get(one) === count);
     if (isReordered && isPermutation) {
+      if (!isWhole) return;
       const moved = first.findIndex((one, i) => one !== second[i]);
       this.told = { path, lists, first: [], second: [], moved };
       return;
@@ -531,7 +626,9 @@ class Comparison {
         .sort((x, y) => x - y)
         .flatMap((position) => {
           const count = other.get(list[position]!) ?? 0;
-          return count < own.get(list[position]!)! ? [{ position, isRepeated: count > 0 }] : [];
+          return count < (isWhole ? own.get(list[position]!)! : 1)
+            ? [{ position, isRepeated: count > 0 }]
+            : [];
         });
     const onlyFirst = only(
       extra,

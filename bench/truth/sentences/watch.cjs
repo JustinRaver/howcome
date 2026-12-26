@@ -1,5 +1,6 @@
 // Loaded into the plain run: the functions that `instrument.mjs` calls. They do what the program does and note it.
 // This file is not in strict mode, because the programs are not either: failed assignments stay silent.
+const assert = require('node:assert');
 const { writeFileSync } = require('node:fs');
 const { isDeepStrictEqual, types } = require('node:util');
 const { show } = require('../reference.mjs');
@@ -58,13 +59,23 @@ function foundOther(self, method, args, result) {
   return !isIn(wanted) && isIn(other) && result !== true ? [show(wanted), show(other)] : null;
 }
 
+function isLooselyEqual(a, b) {
+  try {
+    assert.deepEqual(a, b);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** For all lists and Sets at the same places of two values: how often each element is in both of them. */
-function comparedLists(a, b, path = '', found = {}) {
+function comparedLists(a, b, isLoose, path = '', found = {}) {
   if (!isObject(a) || !isObject(b)) return found;
   const isList = Array.isArray(a) && Array.isArray(b);
   if (isList || (types.isSet(a) && types.isSet(b))) {
     const [first, second] = [[...a], [...b]];
-    const count = (list, wanted) => list.filter((one) => isDeepStrictEqual(one, wanted)).length;
+    const areEqual = isLoose ? isLooselyEqual : isDeepStrictEqual;
+    const count = (list, wanted) => list.filter((one) => areEqual(one, wanted)).length;
     const counts = (list, other) =>
       list.map((one) => ({ shown: show(one, 40), own: count(list, one), other: count(other, one) }));
     const lists = [counts(first, second), counts(second, first)];
@@ -72,12 +83,12 @@ function comparedLists(a, b, path = '', found = {}) {
       type: isList ? 'list' : 'Set',
       lists,
       isPermutation: lists.flat().every(({ own, other }) => own === other),
-      moved: first.findIndex((one, i) => !isDeepStrictEqual(one, second[i])),
+      moved: first.findIndex((one, i) => !areEqual(one, second[i])),
     };
   }
   for (const key of Object.keys(a)) {
     const step = isList ? `[${key}]` : `.${key}`;
-    if (Object.hasOwn(b, key)) comparedLists(a[key], b[key], path + step, found);
+    if (Object.hasOwn(b, key)) comparedLists(a[key], b[key], isLoose, path + step, found);
   }
   return found;
 }
@@ -130,7 +141,9 @@ globalThis.__watch = (file) => {
       callbacks: [],
       clock: LOCAL.test(callee.split('.').at(-1)) && isDate(self) ? clock(self) : null,
       after: null,
-      compared: /^assert\.deep/.test(callee) ? comparedLists(...args) : null,
+      compared: /^assert\.(strict\.)?deep/.test(callee)
+        ? comparedLists(...args, callee === 'assert.deepEqual')
+        : null,
     });
     const before = sizeOf(self);
     const method = callee.split('.').at(-1);
