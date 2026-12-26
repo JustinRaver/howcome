@@ -38,6 +38,8 @@ export interface Known {
   /** Values that the place itself got (or was assigned without effect), or else those that the code around it took from there, by the site. */
   own: Had[];
   used: Map<number, Had[]>;
+  /** Values that only one event has used, such as one that ended a chain with `?.` or made the code around it fail. */
+  single: Had[];
   /** Whether `own` holds what was stored there. */
   isTarget: boolean;
 }
@@ -98,10 +100,11 @@ export class Places {
   }
 
   /** In the order of the run. */
-  valuesOf({ own, used }: Known): Had[] {
+  valuesOf({ own, used, single }: Known): Had[] {
     let had = own;
-    // A receiver is used by the access of the method and by the call.
+    // Each part of a pattern uses the value that the pattern takes apart.
     if (had.length === 0) for (const list of used.values()) if (list.length > had.length) had = list;
+    if (own.length === 0) had = [...had, ...single];
     return had.toSorted((x, y) => x.id - y.id);
   }
 
@@ -130,7 +133,10 @@ export class Places {
   private knownAt({ start, end }: Node): Known {
     const key = `${start}:${end}`;
     let known = this.known.get(key);
-    if (!known) this.known.set(key, (known = { start, end, own: [], used: new Map(), isTarget: false }));
+    if (!known) {
+      known = { start, end, own: [], used: new Map(), single: [], isTarget: false };
+      this.known.set(key, known);
+    }
     return known;
   }
 
@@ -147,14 +153,20 @@ export class Places {
     );
     const stored: number[] = [];
     let target: Node | null = null;
+    if (this.file.sites[siteId - this.file.siteBase]![0] === SiteKind.Optional) this.addEnds(node, events);
     for (const id of events) {
       const kind = trace.kind(id);
       if (kind === EventKind.Print || this.investigation.isCallbackOf(id)) continue;
       // The event itself can change the value.
       const before = this.startOf(id) - 1;
       for (const [part, origin] of this.parts(id, node, siteId)) {
-        this.addUse(siteId, part, { id: before, origin });
+        const isReceiver = node.type === 'CallExpression' && this.isObjectOf(node.callee, part);
+        // The access of the method has used it already, unless it was found without one.
+        if (isReceiver && trace.has(trace.a(id)) && graph.node(trace.a(id)) === node.callee) continue;
+        this.addUse(part, { id: before, origin }, isReceiver ? null : siteId);
       }
+      if (kind === EventKind.Throw && trace.b(id) === 0 && engineOffset(trace, id) === null)
+        this.addFailed(id, node);
       const value = trace.value(id);
       if (value?.tag === Tag.Open) continue;
       if (this.investigation.targetOf(id, node) !== null) {
@@ -179,15 +191,72 @@ export class Places {
     for (const id of final) own.push({ id, origin: id, isAttempt: trace.kind(id) === EventKind.Attempt });
   }
 
-  private addUse(siteId: number, node: Node, had: Had): void {
+  /** `node`: an access or a call with `?.`, which has events only when it ends the chain. */
+  private addEnds(node: Node, events: number[]): void {
+    const { trace, graph } = this.investigation;
+    const source = graph.source(this.file);
+    const base =
+      node.type === 'MemberExpression' ? node.object : node.type === 'CallExpression' ? node.callee : null;
+    let chain: Node | undefined = node;
+    while (chain && chain.type !== 'ChainExpression') chain = source.parent(chain);
+    const isPart = !!chain && (chain.start !== node.start || chain.end !== node.end);
+    for (const id of events) {
+      const kind = trace.kind(id);
+      if (kind === EventKind.Branch && base) this.addUse(base, { id: id - 1, origin: trace.a(id) }, null);
+      // The chain as a whole is undefined, too.
+      if (kind === EventKind.Pick && isPart) this.knownAt(chain!).own.push({ id, origin: id });
+    }
+  }
+
+  /** The parts of an expression that had a value before the expression failed. */
+  private addFailed(id: number, node: Node): void {
+    const { graph, trace } = this.investigation;
+    const culprit = this.culprit(node);
+    if (culprit) this.addUse(culprit, { id: id - 1, origin: trace.a(id) }, null);
+    const target = node.type === 'AssignmentExpression' ? node.left : node;
+    const others: Node[] = target.type === 'MemberExpression' && target.computed ? [target.property] : [];
+    if (node.type === 'AssignmentExpression') others.push(node.right);
+    if (node.type === 'CallExpression' || node.type === 'NewExpression') others.push(...node.arguments);
+    const source = graph.source(this.file);
+    for (const other of others) {
+      const binding = source.bindings.get(other);
+      const origin = binding && graph.variables.storeBefore(id, binding, source);
+      if (origin) this.addUse(other, { id: id - 1, origin }, null);
+    }
+  }
+
+  /** The part of an expression that an error is about when the expression itself has failed. */
+  private culprit(node: Node): Node | null {
+    switch (node.type) {
+      case 'AssignmentExpression':
+        return node.left.type === 'MemberExpression' ? node.left.object : null;
+      case 'CallExpression':
+      case 'NewExpression':
+        return node.callee;
+      case 'ForOfStatement':
+        return node.right;
+      case 'ObjectPattern':
+      case 'ArrayPattern':
+        return this.takenApart(node);
+      default:
+        return null;
+    }
+  }
+
+  private isObjectOf(access: Node, node: Node): boolean {
+    return access.type === 'MemberExpression' && access.object === node;
+  }
+
+  /** `siteId`: the place of the event that used the value; null when no other event has used it at this time. */
+  private addUse(node: Node, had: Had, siteId: number | null): void {
     // An origin of 0 says that it is not known where the value comes from.
     if (had.origin === 0 || !isExpression(node)) return;
     // `Math` and `console` always are the same.
     if (this.investigation.trace.site(-had.origin)?.[0] === SiteKind.Global) return;
-    const { used } = this.knownAt(node);
-    const list = used.get(siteId);
+    const { single, used } = this.knownAt(node);
+    const list = siteId === null ? single : used.get(siteId);
     if (list) list.push(had);
-    else used.set(siteId, [had]);
+    else used.set(siteId!, [had]);
   }
 
   /** The parts of an expression whose values an event has used. */
@@ -257,10 +326,17 @@ export class Places {
       : this.investigation.operands(id);
   }
 
-  /** The first event of an access: a setter or the trap of a proxy runs before the event of the assignment. */
+  /** The first event of an access: a getter, a setter or the trap of a proxy runs before the event of the access. */
   private startOf(id: number): number {
     const { trace } = this.investigation;
-    if (trace.kind(id) !== EventKind.Attempt) return id;
+    const kind = trace.kind(id);
+    if (kind === EventKind.Read || kind === EventKind.ReadComputed) {
+      const from = trace.b(id);
+      const entry = trace.has(from) && trace.kind(from) === EventKind.Return ? trace.b(from) : 0;
+      const isGetter = trace.has(entry) && trace.kind(entry) === EventKind.Entry && trace.b(entry) === 1;
+      return isGetter && trace.decision(entry) === trace.decision(id) ? entry : id;
+    }
+    if (kind !== EventKind.Attempt) return id;
     const effect = trace.list(trace.c(id), 3);
     if (effect !== AssignmentEffect.Setter && effect !== AssignmentEffect.Proxy) return id;
     for (let at = id - 1; at > 0 && trace.has(at); at--)

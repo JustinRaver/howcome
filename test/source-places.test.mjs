@@ -89,6 +89,64 @@ test('every expression and variable that had a value is a place, with its last v
   );
 });
 
+/** The values of the parameters and expressions on a line, each with their number. */
+function valuesOn(t, line, source) {
+  return placesIn(t, source)
+    .places.filter((place) => place.line === line)
+    .map(({ text, value, count }) => `${text} is ${value} (${count})`);
+}
+
+test('a value counts also when it ended a chain or made the code fail', (t) => {
+  const source = `const get = (user, key) => user[key];
+const add = (list, x) => list?.push(x);
+const set = (box, x) => { box.n = x; };
+const each = (list) => { for (const x of list) x; };
+const call = (box, x) => box.run(x);
+const attempt = (code) => { try { code(); } catch {} };
+attempt(() => get({ id: 1 }, 'id'));
+attempt(() => get(null, 'name'));
+attempt(() => add([], 1));
+attempt(() => add(undefined, 2));
+attempt(() => set({}, 1));
+attempt(() => set(undefined, 2));
+attempt(() => each([]));
+attempt(() => each(5));
+attempt(() => call({ run: (x) => x }, 1));
+attempt(() => call({}, 2));`;
+  assert.deepEqual(valuesOn(t, 1, source).slice(2), [
+    'user[key] is 1 (1)',
+    'user is null (2)',
+    'key is "name" (2)',
+  ]);
+  assert.deepEqual(valuesOn(t, 2, source).slice(2), [
+    'list?.push(x) is undefined (2)',
+    'list?.push is undefined (1)',
+    'list is undefined (2)',
+    'x is 1 (1)',
+  ]);
+  assert.deepEqual(valuesOn(t, 3, source).slice(2), [
+    'box.n = x is 1 (1)',
+    'box.n is 1 (1)',
+    'box is undefined (2)',
+    'x is 2 (2)',
+  ]);
+  assert.ok(valuesOn(t, 4, source).includes('list is 5 (2)'));
+  assert.deepEqual(valuesOn(t, 5, source).slice(2), [
+    'box.run(x) is 1 (1)',
+    'box.run is undefined (2)',
+    'box is {} (2)',
+    'x is 2 (2)',
+  ]);
+});
+
+test('an object is shown as it was before its getter or setter changed it', (t) => {
+  const source = `const box = { n: 0, get next() { return ++this.n; }, set last(x) { this.n = x; } };
+const one = box.next;
+box.last = 9;`;
+  assert.ok(valuesOn(t, 2, source).some((text) => /^box is \{ n: 0, /.test(text)));
+  assert.ok(valuesOn(t, 3, source).some((text) => /^box is \{ n: 1, /.test(text)));
+});
+
 test('the lines that did not run', (t) => {
   const { investigation, file } = placesIn(t, LOST_UPDATE);
   assert.deepEqual(investigation.reach(file).skipped(), [10, 11, 12, 19, 20, 22, 23]);

@@ -71,8 +71,13 @@ export function watched(source) {
     }
     return result + source.slice(from, node.end);
   };
+  /** With a report in the middle of `a?.b.c`, the end of the chain would not be skipped any more. */
+  const inChains = new WeakSet();
   /** `isTarget`: the node gets a value, or its value is not used by itself. */
   const go = (node, isTarget = false) => {
+    if (node.type === 'ChainExpression') inChains.add(node.expression);
+    const inner = inChains.has(node) && (node.type === 'MemberExpression' ? node.object : node.callee);
+    if (inner && /^(Member|Call)Expression$/.test(inner.type)) inChains.add(inner);
     if (node.type === 'Property' && node.shorthand)
       return isTarget ? text(node) : `${node.key.name}: ${go(node.value)}`;
     if (node.type === 'VariableDeclarator' && node.init && node.id.type === 'Identifier') {
@@ -92,7 +97,7 @@ export function watched(source) {
       const isPart = /^(ObjectPattern|ArrayPattern|RestElement)$/.test(node.type);
       const isBound = node.type === 'Property' && isTarget && key === 'value';
       const hasNone = !!NO_VALUE[node.type]?.includes(key);
-      return go(child, isName || isOperand || isPart || isBound || hasNone);
+      return go(child, isName || isOperand || isPart || isBound || hasNone || inChains.has(child));
     });
     if (isTarget || !isValue(node)) return code;
     if (node.type === 'UpdateExpression') {
@@ -102,7 +107,8 @@ export function watched(source) {
     const isSimple = node.type === 'AssignmentExpression' && !/^(&&|\|\||\?\?)/.test(node.operator);
     if (isSimple && node.left.type === 'Identifier')
       return `__p.stored(${at(node)}, ${at(node.left)}, ${code})`;
-    return `__p.value(${at(node)}, ${code})`;
+    // `a, b` would be two arguments.
+    return `__p.value(${at(node)}, ${node.type === 'SequenceExpression' ? `(${code})` : code})`;
   };
   return go(acorn.parse(source, { ecmaVersion: 'latest', sourceType: 'script' }));
 }
@@ -160,6 +166,8 @@ const isSame = (said, truth) =>
   said === truth ||
   showsPrivate(said, truth) ||
   leavesOut(said, truth) ||
+  // An answer can show the source of a function that has no name.
+  (truth.endsWith('a function') && said.includes('=>')) ||
   truth.includes('__p.') ||
   truth.includes('"class ') ||
   truth.includes('=>');
